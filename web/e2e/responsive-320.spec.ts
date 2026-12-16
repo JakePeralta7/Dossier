@@ -296,6 +296,14 @@ async function mockApi(page: Page) {
       // 404 from /setup/status is how a completed setup signals itself.
       return json({ code: "HTTPError", detail: "Not Found" }, 404);
     }
+    if (path === "/api/auth/session") {
+      return json({
+        auth_enabled: false,
+        authenticated: false,
+        user: null,
+        csrf_token: null,
+      });
+    }
     if (path === "/readyz") {
       return json({ status: "ok", checks: { database: "ok", valkey: "ok" } });
     }
@@ -413,6 +421,34 @@ test("dashboard: no h-scroll at 320, recent episodes reachable", async ({ page }
   await expect(page.getByRole("link", { name: /Pilot/ }).first()).toBeVisible();
   await expectNoPageHorizontalScroll(page);
   if (testInfo.project.name === "chromium-mobile-320") await shot(page, "dashboard-320");
+});
+
+test("login: auth-enabled sign-in screen fits 320 and meets touch target", async ({
+  page,
+}, testInfo) => {
+  await page.route("**/api/auth/session", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        auth_enabled: true,
+        authenticated: false,
+        user: null,
+        csrf_token: null,
+      }),
+    }),
+  );
+  await page.goto("/ui/shows");
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  const link = page.getByRole("link", { name: "Continue with single sign-on" });
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute("href", "/api/auth/oidc/login?next=%2Fshows");
+  await expectMinHeight44(link, "Continue with single sign-on");
+  await expectNoPageHorizontalScroll(page);
+  if (testInfo.project.name === "chromium-mobile-320") {
+    await shot(page, "login-320");
+    await expectNoSeriousAxe(page);
+  }
 });
 
 test("shows: grid stacks at 320, New show meets touch target", async ({ page }, testInfo) => {

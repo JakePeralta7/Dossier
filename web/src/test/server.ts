@@ -1,12 +1,23 @@
+import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { vi } from "vitest";
 
 /**
  * Shared MSW server. Tests register handlers with `server.use(...)`; the setup
  * file fails a test that reaches an unhandled request, so no test can quietly
- * hit the real network.
+ * hit the real network. The default session probe reports auth disabled so
+ * every existing suite keeps rendering the app exactly as before.
  */
-export const server = setupServer();
+export const server = setupServer(
+  http.get("/api/auth/session", () =>
+    HttpResponse.json({
+      auth_enabled: false,
+      authenticated: false,
+      user: null,
+      csrf_token: null,
+    }),
+  ),
+);
 /**
  * jsdom's FormData is rejected by Node's fetch when a test uploads a file
  * through the episode upload endpoint. Wrap fetch so a FormData body for

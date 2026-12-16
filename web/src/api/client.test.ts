@@ -2,7 +2,8 @@ import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EPISODE_ID, makeSeason, SHOW_ID } from "../test/fixtures";
 import { server } from "../test/server";
-import { API_FETCH_TIMEOUT_MS, ApiError, api } from "./client";
+import { API_FETCH_TIMEOUT_MS, ApiError, api, setUnauthorizedHandler } from "./client";
+import { getCsrfToken, setCsrfToken } from "./csrf";
 
 describe("api.readyz", () => {
   it("returns the ok payload from the root /readyz path", async () => {
@@ -459,5 +460,112 @@ describe("api client F2 contract (fake fetch)", () => {
     caller.abort(reason);
 
     await expect(request).rejects.toBe(reason);
+  });
+});
+
+describe("api client auth/CSRF handling", () => {
+  it("adds X-CSRF-Token only on mutating methods when a token is present", async () => {
+    const seen: Array<{ method: string; header: string | null }> = [];
+    server.use(
+      http.get("/api/shows", ({ request }) => {
+        seen.push({ method: "GET", header: request.headers.get("x-csrf-token") });
+        return HttpResponse.json({ items: [], total: 0, limit: 100, offset: 0 });
+      }),
+      http.post("/api/shows", ({ request }) => {
+        seen.push({ method: "POST", header: request.headers.get("x-csrf-token") });
+        return HttpResponse.json({});
+      }),
+      http.patch("/api/shows/:showId/seasons/:seasonId", ({ request }) => {
+        seen.push({ method: "PATCH", header: request.headers.get("x-csrf-token") });
+        return HttpResponse.json({});
+      }),
+      http.delete("/api/episodes/:id", ({ request }) => {
+        seen.push({ method: "DELETE", header: request.headers.get("x-csrf-token") });
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    // Token absent: mutating requests carry no CSRF header (disabled default).
+    await api.createShow("No auth");
+    expect(seen.at(-1)).toEqual({ method: "POST", header: null });
+
+    setCsrfToken("csrf-client");
+    await api.listShows();
+    await api.createShow("With auth");
+    await api.renameSeason(SHOW_ID, "season-1", "Renamed");
+    await api.deleteEpisode(EPISODE_ID);
+    expect(seen.slice(-4)).toEqual([
+      { method: "GET", header: null },
+      { method: "POST", header: "csrf-client" },
+      { method: "PATCH", header: "csrf-client" },
+      { method: "DELETE", header: "csrf-client" },
+    ]);
+  });
+
+  it("stores the CSRF token from the session probe and sends it on logout", async () => {
+    let logoutHeader: string | null = null;
+    server.use(
+      http.get("/api/auth/session", () =>
+        HttpResponse.json({
+          auth_enabled: true,
+          authenticated: true,
+          user: { email: "ada@example.test", name: "Ada Lovelace", preferred_username: "ada" },
+          csrf_token: "csrf-session",
+        }),
+      ),
+      http.post("/api/auth/logout", ({ request }) => {
+        logoutHeader = request.headers.get("x-csrf-token");
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    await api.session();
+    expect(getCsrfToken()).toBe("csrf-session");
+
+    await api.logout();
+    expect(logoutHeader).toBe("csrf-session");
+    expect(getCsrfToken()).toBeNull();
+  });
+
+  it("clears a stale CSRF token when the session probe reports auth disabled", async () => {
+    setCsrfToken("stale-token");
+    server.use(
+      http.get("/api/auth/session", () =>
+        HttpResponse.json({
+          auth_enabled: false,
+          authenticated: false,
+          user: null,
+          csrf_token: null,
+        }),
+      ),
+    );
+
+    await api.session();
+    expect(getCsrfToken()).toBeNull();
+  });
+
+  it("notifies the unauthorized hook on 401 but not for the session probe itself", async () => {
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+    server.use(
+      http.get("/api/episodes/:id", () =>
+        HttpResponse.json(
+          { code: "auth_required", detail: "authentication required" },
+          { status: 401 },
+        ),
+      ),
+      http.get("/api/auth/session", () =>
+        HttpResponse.json(
+          { code: "auth_required", detail: "authentication required" },
+          { status: 401 },
+        ),
+      ),
+    );
+
+    await expect(api.getEpisode(EPISODE_ID)).rejects.toBeInstanceOf(ApiError);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+    await expect(api.session()).rejects.toBeInstanceOf(ApiError);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 });

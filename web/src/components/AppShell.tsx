@@ -1,3 +1,4 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AppLayout,
   Button,
@@ -10,6 +11,9 @@ import { Toaster } from "@ui/adapters/sonner";
 import { ExternalLink, Moon, Sun } from "lucide-react";
 import { useLayoutEffect } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
+import { api } from "../api/client";
+import { QUERY_KEYS } from "../api/query-keys";
+import type { AuthSession, AuthUser } from "../api/types";
 import { routeFeatures } from "../core/features";
 import { navFeatures, resolveNavSectionFeature } from "../core/registry";
 import "./app-shell.css";
@@ -189,10 +193,41 @@ function ShellHeader() {
   );
 }
 
+/** Signed-in display label: full name, then username, then email. */
+export function sessionDisplayName(user: AuthUser | null | undefined): string {
+  const name = user?.name?.trim();
+  if (name) return name;
+  const preferred = user?.preferred_username?.trim();
+  if (preferred) return preferred;
+  const email = user?.email?.trim();
+  if (email) return email;
+  return "Signed in";
+}
+
 export function AppShell() {
   useRouteChrome();
   const { pathname } = useLocation();
   useNavSectionCurrent(pathname);
+  const queryClient = useQueryClient();
+  const sessionQuery = useQuery({
+    queryKey: QUERY_KEYS.auth.session(),
+    queryFn: ({ signal }) => api.session(signal),
+  });
+  const logout = useMutation({
+    mutationFn: () => api.logout(),
+    onSuccess: () => {
+      queryClient.setQueryData<AuthSession>(QUERY_KEYS.auth.session(), (current) =>
+        current
+          ? { ...current, authenticated: false, user: null, csrf_token: null }
+          : { auth_enabled: true, authenticated: false, user: null, csrf_token: null },
+      );
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.auth.session() });
+    },
+  });
+  const session = sessionQuery.data;
+  const signedIn = Boolean(session?.auth_enabled && session.authenticated);
+  const identity = signedIn ? sessionDisplayName(session?.user) : undefined;
+
   return (
     <AppLayout
       items={items}
@@ -202,6 +237,8 @@ export function AppShell() {
       paletteItems={paletteItems}
       footerLinks={footerLinks}
       header={<ShellHeader />}
+      {...(identity !== undefined ? { user: identity } : {})}
+      {...(identity !== undefined ? { onLogout: () => logout.mutate() } : {})}
       toaster={<Toaster position="bottom-right" richColors closeButton duration={4000} />}
     >
       <Outlet />

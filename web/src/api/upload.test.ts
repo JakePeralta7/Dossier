@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { installMockXhr } from "../test/resources-api";
+import { setCsrfToken } from "./csrf";
 import { uploadForm } from "./upload";
 
 afterEach(() => {
@@ -17,6 +18,20 @@ describe("uploadForm", () => {
     xhr.last().respond(201, { id: "abc" });
 
     await expect(pending).resolves.toEqual({ id: "abc" });
+  });
+
+  it("sends the CSRF header only when a session token is present", async () => {
+    const xhr = installMockXhr();
+    const first = uploadForm({ path: "/api/x", form: new FormData() });
+    expect(xhr.last().headers["X-CSRF-Token"]).toBeUndefined();
+    xhr.last().respond(200, null);
+    await first;
+
+    setCsrfToken("csrf-upload");
+    const second = uploadForm({ path: "/api/x", form: new FormData() });
+    expect(xhr.last().headers["X-CSRF-Token"]).toBe("csrf-upload");
+    xhr.last().respond(200, null);
+    await second;
   });
 
   it("reports progress from the upload events", async () => {

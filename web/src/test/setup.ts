@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll } from "vitest";
+import { resetApiClientState } from "../api/client";
 import { server } from "./server";
 
 // jsdom has no layout engine; the review queue calls scrollIntoView after a
@@ -26,6 +27,7 @@ beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
 afterEach(() => {
   cleanup();
   server.resetHandlers();
+  resetApiClientState();
   window.localStorage.clear();
 });
 

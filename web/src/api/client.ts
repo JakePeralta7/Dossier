@@ -1,6 +1,8 @@
 import type { AnalysisJobKind } from "../core/jobKinds";
+import { getCsrfToken, setCsrfToken } from "./csrf";
 import { ApiError, errorMessage } from "./errors";
 import type {
+  AuthSession,
   AutoAssignFit,
   AutoAssignRun,
   CarryoverConfirm,
@@ -49,12 +51,29 @@ import type {
   UnattributedTurn,
   Voiceprint,
 } from "./types";
+import {
+  notifyUnauthorized,
+  resetUnauthorizedHandler,
+  setUnauthorizedHandler,
+} from "./unauthorized";
 import { uploadForm } from "./upload";
 
-export { ApiError };
+export { ApiError, notifyUnauthorized, setUnauthorizedHandler };
 
 /** Per-request fetch timeout: no central-client call may hang past this (estate default, cf. gateway/Dispatch). */
 export const API_FETCH_TIMEOUT_MS = 30_000;
+
+/** The public session probe; it never triggers the unauthorized hook itself. */
+export const AUTH_SESSION_PATH = "/api/auth/session";
+
+/** Methods that carry the session CSRF token when one is present. */
+const CSRF_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+/** Clear session-derived client state (used by tests between cases). */
+export function resetApiClientState(): void {
+  setCsrfToken(null);
+  resetUnauthorizedHandler();
+}
 
 /**
  * Setup calls that can legitimately run long server-side (the S3 probe,
@@ -117,20 +136,31 @@ async function request<T>(path: string, init: ClientRequestInit = {}): Promise<T
   }
 
   try {
+    const method = (rest.method ?? "GET").toUpperCase();
+    const csrfToken = CSRF_METHODS.has(method) ? getCsrfToken() : null;
     let response: Response;
     try {
       response = await fetch(path, {
         ...rest,
-        // Explicit posture (DT1: header-token auth, no cookies are set or
-        // read, so no CSRF machinery applies). "same-origin" is the ambient
-        // fetch default made explicit; it sends no ambient credentials
-        // cross-origin and changes no current behaviour.
+        // Explicit posture: same-origin cookies carry the OIDC session.
+        // "same-origin" is the ambient fetch default made explicit; no
+        // ambient credentials are sent cross-origin. Mutating requests add
+        // the session CSRF token only when auth minted one; with auth
+        // disabled the token stays null and no header is sent.
         credentials: "same-origin",
-        headers: { Accept: "application/json", ...rest.headers },
+        headers: {
+          Accept: "application/json",
+          ...rest.headers,
+          ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
+        },
         signal: controller.signal,
       });
     } catch (error) {
       throwClassified(error);
+    }
+
+    if (response.status === 401 && path !== AUTH_SESSION_PATH) {
+      notifyUnauthorized();
     }
 
     if (response.status === 204) {
@@ -277,6 +307,18 @@ export type { AnalysisJobKind };
 // request() (gateway/Plogger convention).
 export const api = {
   health: (signal?: AbortSignal) => request<Health>("/health", { signal }),
+
+  // Public auth probe. Always refreshes the in-memory CSRF token from the
+  // response (clearing it when auth is disabled or unauthenticated).
+  session: async (signal?: AbortSignal): Promise<AuthSession> => {
+    const session = await request<AuthSession>(AUTH_SESSION_PATH, { signal });
+    setCsrfToken(session.csrf_token);
+    return session;
+  },
+  logout: async (): Promise<void> => {
+    await request<void>("/api/auth/logout", { method: "POST" });
+    setCsrfToken(null);
+  },
   // `/readyz` answers 503 with a checks body when degraded; that payload is
   // meaningful health data, so return it instead of throwing. Bodies without
   // checks (setup incomplete, S3 not configured) still reject.

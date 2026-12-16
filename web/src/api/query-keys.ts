@@ -9,6 +9,9 @@ export const QUERY_KEYS = {
     s3: () => ["setup", "s3"] as const,
     operator: () => ["setup", "operator"] as const,
   },
+  auth: {
+    session: () => ["auth", "session"] as const,
+  },
   readyz: () => ["readyz"] as const,
   dashboard: () => ["dashboard"] as const,
 

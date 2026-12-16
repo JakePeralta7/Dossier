@@ -1,7 +1,14 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Breadcrumbs, Button, ErrorBoundary, Loading, Skeleton } from "@ui";
 import { RefreshCw, TriangleExclamationPoint } from "lucide-react";
-import { type ComponentType, type LazyExoticComponent, lazy, Suspense, useState } from "react";
+import {
+  type ComponentType,
+  type LazyExoticComponent,
+  lazy,
+  Suspense,
+  useEffect,
+  useState,
+} from "react";
 import {
   Navigate,
   Outlet,
@@ -11,9 +18,11 @@ import {
   useNavigate,
   useParams,
 } from "react-router-dom";
-import { api } from "./api/client";
+import { api, setUnauthorizedHandler } from "./api/client";
 import { QUERY_KEYS } from "./api/query-keys";
+import type { AuthSession } from "./api/types";
 import { AppShell } from "./components/AppShell";
+import { LoginScreen } from "./components/LoginScreen";
 import { routeFeatures } from "./core/features";
 import type { RouteFeature } from "./core/registry";
 
@@ -184,6 +193,69 @@ function SetupGuard() {
   return <Outlet />;
 }
 
+/**
+ * Session gate above the app shell (and full-screen routes) but inside
+ * SetupGuard: auth disabled or an authenticated session renders the routes
+ * unchanged; auth enabled with no valid session renders the lightweight login
+ * screen without mounting any protected page (so no protected queries fire).
+ * While setup is incomplete the wizard stays reachable without login.
+ */
+function AuthGuard() {
+  const location = useLocation();
+  const queryClient = useQueryClient();
+  const sessionQuery = useQuery({
+    queryKey: QUERY_KEYS.auth.session(),
+    queryFn: ({ signal }) => api.session(signal),
+  });
+  const session = sessionQuery.data;
+  const loginRequired = Boolean(session?.auth_enabled && !session.authenticated);
+  const setupQuery = useQuery({
+    queryKey: QUERY_KEYS.setup.status(),
+    queryFn: ({ signal }) => api.setupStatus(signal),
+    enabled: loginRequired,
+  });
+
+  // A 401 from any protected API call (expired session) re-probes the session
+  // so the user lands on login instead of a dead-end error. The client skips
+  // the probe itself, so a 401 from /api/auth/session cannot loop. When auth
+  // is disabled the cached session says so and no re-probe is triggered.
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      const current = queryClient.getQueryData<AuthSession>(QUERY_KEYS.auth.session());
+      if (!current?.auth_enabled) return;
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.auth.session() });
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [queryClient]);
+
+  if (sessionQuery.isPending) {
+    return (
+      <div className="flex min-h-75 items-center justify-center p-8">
+        <Loading label="Checking sign-in…" />
+      </div>
+    );
+  }
+
+  if (loginRequired) {
+    // Wait for setup status before choosing between wizard and login so an
+    // incomplete first run never flashes the login screen. A status error
+    // (data undefined) falls through to the auth gate.
+    if (setupQuery.isPending) {
+      return (
+        <div className="flex min-h-75 items-center justify-center p-8">
+          <Loading label="Checking setup…" />
+        </div>
+      );
+    }
+    const setupIncomplete = setupQuery.data ? !setupQuery.data.setup_complete : false;
+    if (!setupIncomplete) {
+      return <LoginScreen key={location.pathname + location.search} />;
+    }
+  }
+
+  return <Outlet />;
+}
+
 function routerPath(feature: RouteFeature): string {
   return feature.path === "/" ? "" : feature.path.replace(/^\//, "");
 }
@@ -200,17 +272,23 @@ export function AppRoutes() {
   return (
     <Routes>
       <Route element={<SetupGuard />}>
-        {shellNone.map((feature) => (
-          <Route key={feature.id} path={routerPath(feature)} element={routeElement(feature)} />
-        ))}
-        <Route element={<AppShell />}>
-          {shellApp.map((feature) =>
-            feature.path === "/" ? (
-              <Route key={feature.id} index element={routeElement(feature)} />
-            ) : (
-              <Route key={feature.id} path={routerPath(feature)} element={routeElement(feature)} />
-            ),
-          )}
+        <Route element={<AuthGuard />}>
+          {shellNone.map((feature) => (
+            <Route key={feature.id} path={routerPath(feature)} element={routeElement(feature)} />
+          ))}
+          <Route element={<AppShell />}>
+            {shellApp.map((feature) =>
+              feature.path === "/" ? (
+                <Route key={feature.id} index element={routeElement(feature)} />
+              ) : (
+                <Route
+                  key={feature.id}
+                  path={routerPath(feature)}
+                  element={routeElement(feature)}
+                />
+              ),
+            )}
+          </Route>
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

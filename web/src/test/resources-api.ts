@@ -368,6 +368,7 @@ export function serveShowResourcesApi({
 export interface MockXhrRecord {
   method: string;
   url: string;
+  headers: Record<string, string>;
   body: FormData | null;
   /** Fire an upload progress event with the given byte counts. */
   progress: (loaded: number, total: number) => void;
@@ -403,6 +404,7 @@ export function installMockXhr(): MockXhrController {
       this.record = {
         method: "",
         url: "",
+        headers: {},
         body: null,
         progress: (loaded, total) => {
           this.upload.onprogress?.({
@@ -426,7 +428,9 @@ export function installMockXhr(): MockXhrController {
       this.record.url = url;
     }
 
-    setRequestHeader() {}
+    setRequestHeader(name: string, value: string) {
+      this.record.headers[name] = value;
+    }
 
     send(body: FormData) {
       this.record.body = body;

@@ -12,6 +12,8 @@ import type { components } from "./schema";
 type Schemas = components["schemas"];
 
 export type Health = Schemas["HealthOut"];
+export type AuthSession = Schemas["AuthSessionOut"];
+export type AuthUser = Schemas["AuthUserOut"];
 export type Ready = Schemas["ReadyOut"];
 export type ReadyChecks = Schemas["ReadyChecks"];
 export type ModelsState = "not_started" | "downloading" | "complete" | "failed" | "partial";

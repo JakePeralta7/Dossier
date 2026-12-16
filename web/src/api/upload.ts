@@ -1,4 +1,6 @@
+import { getCsrfToken } from "./csrf";
 import { ApiError, errorMessage } from "./errors";
+import { notifyUnauthorized } from "./unauthorized";
 
 export interface UploadRequest {
   /** Same-origin API path; never a host path. */
@@ -58,6 +60,10 @@ export function uploadForm<T>({
 
     xhr.open(method, path);
     xhr.setRequestHeader("Accept", "application/json");
+    const csrfToken = getCsrfToken();
+    if (csrfToken) {
+      xhr.setRequestHeader("X-CSRF-Token", csrfToken);
+    }
     if (xhr.upload && onProgress) {
       xhr.upload.onprogress = (event) => {
         if (!event.lengthComputable || event.total <= 0) return;
@@ -70,6 +76,9 @@ export function uploadForm<T>({
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(body as T);
         return;
+      }
+      if (xhr.status === 401) {
+        notifyUnauthorized();
       }
       reject(
         new ApiError(
