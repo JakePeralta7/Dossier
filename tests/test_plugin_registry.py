@@ -3,12 +3,28 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
+from pathlib import Path
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from app.composition import build_catalogs, freeze_catalogs, get_catalog, validate_catalogs
-from app.core.plugin_registry import PluginCatalog, PluginSpec, RegistryError, ResourcePolicy
+from app.composition import (
+    PROVIDER_BACKEND_SETTINGS,
+    VOICE_EMBEDDER_FRONTENDS,
+    build_catalogs,
+    freeze_catalogs,
+    get_catalog,
+    provider_factory_class,
+    provider_provenance_errors,
+    validate_catalogs,
+)
+from app.core.plugin_registry import (
+    PluginCatalog,
+    PluginSpec,
+    Provenance,
+    RegistryError,
+    ResourcePolicy,
+)
 from app.core.registry import DuplicateRegistration, UnknownRegistration
 from app.queue.registry import TASK_REGISTRY
 from app.services.jobs_validation import (
@@ -101,7 +117,9 @@ def test_create_validates_config_mapping_and_kwargs() -> None:
     assert built2.name == "b" and built2.count == 1
     built3 = catalog.create("demo", _Config(name="c"))
     assert built3.name == "c"
-    assert len(seen) == 3
+    built4 = catalog.create("demo", config=_Config(name="d", count=4))
+    assert built4.name == "d" and built4.count == 4
+    assert len(seen) == 4
 
 
 def test_create_rejects_invalid_config_before_factory() -> None:
@@ -208,7 +226,10 @@ def test_provider_catalogs_match_live_registries() -> None:
             for key, _factory in registry.items()  # type: ignore[attr-defined]
         }
         for key, spec in catalog.items():
-            assert spec.factory is registry.get(key)  # type: ignore[attr-defined]
+            # The catalog factory is a composition-root closure absorbing the
+            # family's heterogeneous constructor, wrapping the live class.
+            assert spec.factory is not registry.get(key)  # type: ignore[attr-defined]
+            assert provider_factory_class(spec.factory) is registry.get(key)  # type: ignore[attr-defined]
         configured = getattr(defaults, setting_field)
         if configured is not None:
             assert configured in catalog
@@ -409,3 +430,166 @@ def test_post_build_thaw_added_task_and_backend_do_not_false_fail(
         # so later tests see the real registries.
         TASK_REGISTRY._items.pop(task_key, None)  # noqa: SLF001 - test cleanup
         FACE_DETECTORS._items.pop(backend_key, None)  # noqa: SLF001 - test cleanup
+
+
+def test_provider_catalog_frontends_and_dimensions_match_contract() -> None:
+    from app.checks import expected_embedding_dimension
+
+    catalogs = build_catalogs()
+    voice = catalogs["voice-embedders"]
+    for key, spec in voice.items():
+        assert spec.provenance.output_dimension == expected_embedding_dimension("voice")
+        assert spec.provenance.frontend == VOICE_EMBEDDER_FRONTENDS.get(key)
+    assert voice.get("eres2net").provenance.frontend == "sherpa-onnx"
+    assert voice.get("eres2net-onnx").provenance.frontend == "kaldi-fbank"
+    assert voice.get("ecapa-onnx").provenance.frontend == "speechbrain-fbank"
+    face = catalogs["face-embedders"]
+    for _key, spec in face.items():
+        assert spec.provenance.output_dimension == expected_embedding_dimension("face")
+        assert spec.provenance.frontend is None
+    # Every provider catalog's Settings field is single-sourced.
+    for name, field in PROVIDER_BACKEND_SETTINGS.items():
+        assert name in catalogs
+        assert field in {
+            "face_backend",
+            "diarizer_backend",
+            "asd_backend",
+            "voice_backend",
+            "face_embed_backend",
+            "asr_backend",
+        }
+
+
+def test_exporter_specs_declare_purpose_and_requires_cleared_only_for_labels_pensieve() -> None:
+    tasks = build_catalogs()["tasks"]
+    labels = tasks.get("export_labels")
+    pensieve = tasks.get("export_pensieve")
+    assert labels.category == "exporter"
+    assert labels.purpose == "labels"
+    assert labels.requires_cleared is True
+    assert pensieve.category == "exporter"
+    assert pensieve.purpose == "pensieve"
+    assert pensieve.requires_cleared is True
+    for kind, spec in tasks.items():
+        if kind in {"export_labels", "export_pensieve"}:
+            continue
+        assert spec.purpose is None, kind
+        assert spec.requires_cleared is False, kind
+
+
+def test_provider_provenance_errors_fail_closed_on_dimension_and_frontend() -> None:
+    from dataclasses import replace
+
+    catalogs = build_catalogs()
+    ecapa = catalogs["voice-embedders"].get("ecapa-onnx")
+    assert provider_provenance_errors("voice-embedders", ecapa) == []
+    # 192 vs 512: a voice spec claiming the face Vector width is rejected.
+    wrong_dim = replace(ecapa, provenance=replace(ecapa.provenance, output_dimension=512))
+    errors = provider_provenance_errors("voice-embedders", wrong_dim)
+    assert any("512" in error and "192" in error for error in errors), errors
+    # kaldi vs speechbrain: the ECAPA spec must keep its speechbrain front end.
+    wrong_frontend = replace(ecapa, provenance=replace(ecapa.provenance, frontend="kaldi-fbank"))
+    errors = provider_provenance_errors("voice-embedders", wrong_frontend)
+    assert any("kaldi-fbank" in error and "speechbrain-fbank" in error for error in errors), errors
+    # A face spec claiming 192 is rejected the same way.
+    sface = catalogs["face-embedders"].get("sface")
+    assert provider_provenance_errors("face-embedders", sface) == []
+    wrong_face_dim = replace(sface, provenance=replace(sface.provenance, output_dimension=192))
+    errors = provider_provenance_errors("face-embedders", wrong_face_dim)
+    assert any("192" in error and "512" in error for error in errors), errors
+    # Backend-setting drift is rejected too.
+    wrong_setting = replace(
+        sface, provenance=replace(sface.provenance, backend_setting="voice_backend")
+    )
+    errors = provider_provenance_errors("face-embedders", wrong_setting)
+    assert any("backend_setting" in error for error in errors), errors
+
+
+def test_constructed_voice_embedder_provenance_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import app.composition as composition
+    from app.config import settings as app_settings
+
+    built = build_catalogs()
+
+    class ProbeEmbedder:
+        def __init__(
+            self,
+            model_path: object,
+            *,
+            dimension: int = 192,
+            frontend: str | None = "kaldi-fbank",
+        ) -> None:
+            self.model_path = model_path
+            self.dimension = dimension
+            if frontend is not None:
+                self.frontend = frontend
+
+    class SpeechbrainProbe(ProbeEmbedder):
+        def __init__(self, model_path: object) -> None:
+            super().__init__(model_path, dimension=192, frontend="speechbrain-fbank")
+
+    class FaceSizedProbe(ProbeEmbedder):
+        def __init__(self, model_path: object) -> None:
+            super().__init__(model_path, dimension=512, frontend="kaldi-fbank")
+
+    def make_catalog(kind: type[ProbeEmbedder]) -> PluginCatalog:
+        catalog = PluginCatalog("voice-embedders")
+        catalog.add(
+            PluginSpec(
+                key="probe-voice",
+                category="provider",
+                factory=composition._voice_embedder_factory(kind, "probe-voice"),  # noqa: SLF001
+                settings_fields=("voice_backend",),
+                provenance=Provenance(
+                    backend_setting="voice_backend",
+                    output_dimension=192,
+                    frontend="kaldi-fbank",
+                ),
+            )
+        )
+        return catalog
+
+    monkeypatch.setattr(app_settings, "voice_backend", "probe-voice")
+    monkeypatch.setattr(app_settings, "voice_model_path", tmp_path)
+    monkeypatch.setattr(composition, "_built", True)
+    monkeypatch.setattr(
+        composition,
+        "_catalogs",
+        {"tasks": built["tasks"], "voice-embedders": make_catalog(ProbeEmbedder)},
+    )
+    assert isinstance(composition.create_voice_embedder(), ProbeEmbedder)
+    # 192 vs 512 fail closed at construction.
+    monkeypatch.setattr(composition, "_catalogs", {"voice-embedders": make_catalog(FaceSizedProbe)})
+    with pytest.raises(RuntimeError, match="dimension 512.*192"):
+        composition.create_voice_embedder()
+    # kaldi vs speechbrain fail closed at construction.
+    monkeypatch.setattr(
+        composition, "_catalogs", {"voice-embedders": make_catalog(SpeechbrainProbe)}
+    )
+    with pytest.raises(RuntimeError, match="speechbrain-fbank.*kaldi-fbank"):
+        composition.create_voice_embedder()
+
+
+def test_validate_backends_reads_catalog_provenance_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    import app.composition as composition
+    import app.config as config_module
+    from app.checks import validate_backends
+
+    built = build_catalogs()
+    real_voice = built["voice-embedders"]
+    ecapa = real_voice.get("ecapa-onnx")
+    bad_voice = PluginCatalog("voice-embedders")
+    bad_voice.add(replace(ecapa, provenance=replace(ecapa.provenance, frontend="kaldi-fbank")))
+    fake_built = dict(built)
+    fake_built["voice-embedders"] = bad_voice
+    monkeypatch.setattr(composition, "build_catalogs", lambda: fake_built)
+    monkeypatch.setattr(config_module.settings, "voice_backend", "ecapa-onnx")
+    errors = validate_backends()
+    assert any("voice backend:" in error and "frontend" in error for error in errors), errors
+    assert any("speechbrain-fbank" in error for error in errors), errors

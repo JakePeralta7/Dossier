@@ -323,6 +323,36 @@ def test_ecapa_backend_rejects_unknown_frontend(tmp_path: Path) -> None:
         EcapaOnnxEmbedder(model)
 
 
+def test_ecapa_backend_rejects_kaldi_frontend_mismatch(tmp_path: Path) -> None:
+    model = tmp_path / "ecapa-kaldi.onnx"
+    _tiny_ecapa_onnx(model, frontend="kaldi-fbank")
+
+    from app.embed.voice import EcapaOnnxEmbedder
+
+    with pytest.raises(RuntimeError, match="frontend 'kaldi-fbank', expected 'speechbrain-fbank'"):
+        EcapaOnnxEmbedder(model)
+
+
+def test_eres2net_onnx_rejects_speechbrain_frontend_mismatch(tmp_path: Path) -> None:
+    model = tmp_path / "voice-speechbrain.onnx"
+    _tiny_ecapa_onnx(model, frontend="speechbrain-fbank")
+
+    from app.embed.voice import Eres2NetOnnxEmbedder
+
+    with pytest.raises(RuntimeError, match="frontend 'speechbrain-fbank', expected 'kaldi-fbank'"):
+        Eres2NetOnnxEmbedder(model)
+
+
+def test_eres2net_onnx_rejects_non_192_graph_at_construction(tmp_path: Path) -> None:
+    model = tmp_path / "voice-512.onnx"
+    _tiny_ecapa_onnx(model, output_dim=512)
+
+    from app.embed.voice import Eres2NetOnnxEmbedder
+
+    with pytest.raises(RuntimeError, match="emits 512 dimensions, expected 192"):
+        Eres2NetOnnxEmbedder(model)
+
+
 #: Tolerance (dB) for app-vs-SpeechBrain feature parity. Measured max abs
 #: diffs: ~1.0e-3 on the probes below; the Task 6 fix measurement over
 #: real+synthetic waveforms peaked at 1.54e-3 (float32 torch vs float64

@@ -147,6 +147,7 @@ class _FeatureOnnxEmbedder:
     _label: str = "speaker ONNX"
     _missing_hint: str = "provide the model file locally"
     expected_dimension: int | None = None
+    expected_frontend: str | None = None
 
     def __init__(
         self,
@@ -196,6 +197,11 @@ class _FeatureOnnxEmbedder:
             raise RuntimeError(
                 f"{self._label} graph declares unknown frontend "
                 f"{self.frontend!r}; expected 'kaldi-fbank' or 'speechbrain-fbank'"
+            )
+        if self.expected_frontend is not None and self.frontend != self.expected_frontend:
+            raise RuntimeError(
+                f"{self._label} graph declares frontend {self.frontend!r}, "
+                f"expected {self.expected_frontend!r}"
             )
         self.sample_rate = int(metadata.get("sample_rate", DEFAULT_SAMPLE_RATE))
         self.fbank_dim = int(metadata.get("fbank_dim") or _static_dim(input_shape, 2) or 80)
@@ -315,6 +321,8 @@ class Eres2NetOnnxEmbedder(_FeatureOnnxEmbedder):
     _default_name = "eres2net-onnx"
     _label = "ERes2Net ONNX"
     _missing_hint = "export the fine-tuned voice model with `dossier_training.run export-voice`"
+    expected_dimension = 192
+    expected_frontend = "kaldi-fbank"
 
     def __init__(
         self,
@@ -351,6 +359,7 @@ class EcapaOnnxEmbedder(_FeatureOnnxEmbedder):
         "`dossier_training.run export-ecapa` (see docs/models.md)"
     )
     expected_dimension = 192
+    expected_frontend = "speechbrain-fbank"
 
     def __init__(
         self,

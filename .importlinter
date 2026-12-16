@@ -48,6 +48,41 @@ forbidden_modules =
     app.repositories
     app.models
 
+[importlinter:contract:asr-backends-are-pure]
+name = ASR backends do not directly import services, models or the API
+type = forbidden
+source_modules =
+    app.asr
+forbidden_modules =
+    app.api
+    app.services
+    app.repositories
+    app.models
+# app.asr.base delegates construction to app.composition lazily; the indirect
+# edges through composition/checks are composition-root business.
+allow_indirect_imports = true
+
+[importlinter:contract:backends-independent-of-composition]
+name = Detection and embedding backends stay independent of the composition root
+type = forbidden
+source_modules =
+    app.detect
+    app.embed
+forbidden_modules =
+    app.composition
+
+[importlinter:contract:provider-construction-at-root]
+name = Services construct providers only through the composition root catalogs
+type = forbidden
+source_modules =
+    app.services
+forbidden_modules =
+    app.detect.registry
+    app.embed.registry
+# Services may reach the composition root (which imports all registries); only
+# direct registry imports bypass the root.
+allow_indirect_imports = true
+
 [importlinter:contract:training-is-separate]
 name = The app never imports the training package
 type = forbidden

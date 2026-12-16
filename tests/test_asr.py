@@ -378,6 +378,44 @@ def test_a_missing_sherpa_triple_is_a_clear_domain_error(tmp_path: Path) -> None
     assert str(tmp_path) not in str(excinfo.value)
 
 
+def test_create_transcriber_constructs_through_composition_catalog_factory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.composition as composition
+    from app.asr.base import TRANSCRIBERS
+    from app.core.plugin_registry import PluginCatalog, PluginSpec
+
+    seen: list[tuple[AsrArtifacts, str]] = []
+
+    class ProbeTranscriber:
+        name = "probe-asr"
+        model = "probe"
+
+        def __init__(self, artifacts: AsrArtifacts, *, device: str = "cpu") -> None:
+            seen.append((artifacts, device))
+
+    catalog = PluginCatalog("transcribers")
+    catalog.add(
+        PluginSpec(
+            key="probe-asr",
+            category="analyser",
+            factory=composition._transcriber_factory(ProbeTranscriber),  # noqa: SLF001
+            settings_fields=("asr_backend",),
+        )
+    )
+    artifacts = _artifacts(tmp_path)
+    with TRANSCRIBERS.thawed():
+        TRANSCRIBERS.add("probe-asr", ProbeTranscriber)
+        monkeypatch.setattr(composition, "_built", True)
+        monkeypatch.setattr(composition, "_catalogs", {"transcribers": catalog})
+        try:
+            transcriber = create_transcriber("probe-asr", artifacts, device="cuda:1")
+        finally:
+            TRANSCRIBERS._items.pop("probe-asr", None)  # noqa: SLF001 - test cleanup
+    assert isinstance(transcriber, ProbeTranscriber)
+    assert seen == [(artifacts, "cuda:1")]
+
+
 # ------------------------------------------------------------------ faster-whisper
 
 

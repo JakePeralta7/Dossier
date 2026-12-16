@@ -135,6 +135,13 @@ class PluginSpec:
     idempotency: str = "succeeded_is_final"
     cancellation: str = CANCELLATION_DB_CAS_BEST_EFFORT_ABORT
     failure: str = "fail_fast"
+    # Exporter metadata: purpose names the consent purpose the implementation
+    # gates on; requires_cleared states that the implementation fail-closes
+    # without active consent/clearance. These fields NEVER grant consent or
+    # replace the in-implementation gates - they are descriptive only, and
+    # code must not consult them to bypass a consent check.
+    purpose: str | None = None
+    requires_cleared: bool = False
     provenance: Provenance = field(default_factory=Provenance)
 
     def __post_init__(self) -> None:

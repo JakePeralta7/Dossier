@@ -27,8 +27,6 @@ from app.core.protocols import (
     FaceTrackData,
     Frame,
 )
-from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
-from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
 from app.media.audio import decode_audio as decode_audio
 from app.media.audio import decode_audio_async as decode_audio_async
 from app.media.crops import ClusterChunk
@@ -658,35 +656,28 @@ class TrackService(BaseService):
         return TrackDiarize._source_for_cluster(sources=sources, cluster=cluster)
 
     def _make_detector(self) -> FaceDetector:
-        kind = FACE_DETECTORS.get(settings.face_backend)
-        detector = kind(
-            settings.face_model_path,
-            score_floor=settings.face_score_floor,
-            min_width_ratio=settings.face_min_width,
-            max_cy_ratio=settings.face_max_cy,
-            min_aspect=settings.face_min_aspect,
-            max_aspect=settings.face_max_aspect,
-        )
-        return cast(FaceDetector, detector)
+        # Construction lives in the composition root (provider catalog
+        # factory closure); this method stays the established patch seam.
+        from app.composition import create_face_detector
+
+        return cast(FaceDetector, create_face_detector())
 
     def _make_diarizer(self) -> Diarizer:
-        kind = DIARIZERS.get(settings.diarizer_backend)
-        diarizer = kind(
-            settings.diarization_segmentation_model,
-            settings.diarization_embedding_model,
-            num_speakers=None,
-        )
-        return cast(Diarizer, diarizer)
+        from app.composition import create_diarizer
+
+        return cast(Diarizer, create_diarizer())
 
     def _make_voice_embedder(self) -> Any:
-        kind = VOICE_EMBEDDERS.get(settings.voice_backend)
-        return kind(settings.voice_model_path)
+        from app.composition import create_voice_embedder
+
+        return create_voice_embedder()
 
     def _make_face_embedder(self) -> Any:
         if not settings.face_embed_backend:
             raise InvalidOperationError("face identity is not enabled")
-        kind = FACE_EMBEDDERS.get(settings.face_embed_backend)
-        return kind(settings.face_embed_model_path)
+        from app.composition import create_face_embedder
+
+        return create_face_embedder()
 
     def _make_asd_scorer(
         self,
@@ -701,12 +692,9 @@ class TrackService(BaseService):
         # retained for the established call shape (tests patch this
         # method with a fake scorer).
         _ = providers
-        kind = ASD_BACKENDS.get(settings.asd_backend)
-        scorer = kind(
-            settings.asd_model_path,
-            device=settings.asd_device,
-        )
-        return cast(ActiveSpeakerDetector, scorer)
+        from app.composition import create_asd_scorer
+
+        return cast(ActiveSpeakerDetector, create_asd_scorer())
 
 
 __all__ = [

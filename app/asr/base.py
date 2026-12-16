@@ -108,7 +108,11 @@ def create_transcriber(
         raise InvalidOperationError(
             f"unsupported ASR backend {backend!r}; expected one of {names}"
         ) from None
-    return transcriber_type(artifacts, device=device)
+    # Construction (including the AsrArtifacts bundle + device constructor
+    # shape) lives in the composition root's transcriber catalog closure.
+    from app.composition import build_transcriber
+
+    return build_transcriber(backend, transcriber_type, artifacts, device=device)
 
 
 def failure(action: str, model: str, exc: BaseException, *paths: object) -> str:

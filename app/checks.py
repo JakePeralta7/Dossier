@@ -283,11 +283,14 @@ def embedder_dimension_errors(kind: str, dimension: int | None) -> list[str]:
 
 
 def validate_backends() -> list[str]:
-    """Resolve every configured backend name against its registry.
+    """Resolve every configured backend name against its registry and catalog.
 
     A typo is a startup failure, not a first-request error. This never imports a
     heavy library or loads a model: importing a registry imports the backend
-    modules, whose heavy imports are lazy. Embedder dimensions are verified by
+    modules, whose heavy imports are lazy. The provider catalogs are read (not
+    merely built) to cross-check each configured spec's provenance (backend
+    setting, embedding dimension, voice frontend) and its wrapped factory
+    fail-closed. Embedder dimensions are verified by
     :func:`embedder_dimension_errors` when M3c constructs the embedder.
     """
 
@@ -295,26 +298,38 @@ def validate_backends() -> list[str]:
 
     try:
         from app.asr.base import TRANSCRIBERS
+        from app.composition import (
+            PROVIDER_BACKEND_SETTINGS,
+            build_catalogs,
+            provider_factory_class,
+            provider_provenance_errors,
+        )
         from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
         from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
     except Exception as exc:  # noqa: BLE001 - startup must report, not crash
         return [f"cannot import backend registries: {type(exc).__name__}: {exc}"]
 
-    selections: list[tuple[str, str | None, Registry[str, type]]] = [
-        ("face", settings.face_backend, FACE_DETECTORS),
-        ("diarizer", settings.diarizer_backend, DIARIZERS),
-        ("asd", settings.asd_backend, ASD_BACKENDS),
-        ("voice", settings.voice_backend, VOICE_EMBEDDERS),
-        ("face-embed", settings.face_embed_backend, FACE_EMBEDDERS),
+    # Label -> provider catalog name -> live registry. The Settings field per
+    # catalog is single-sourced from composition.PROVIDER_BACKEND_SETTINGS.
+    selections: list[tuple[str, str, Registry[str, type]]] = [
+        ("face", "face-detectors", FACE_DETECTORS),
+        ("diarizer", "diarizers", DIARIZERS),
+        ("asd", "asd-backends", ASD_BACKENDS),
+        ("voice", "voice-embedders", VOICE_EMBEDDERS),
+        ("face-embed", "face-embedders", FACE_EMBEDDERS),
         # Importing app.asr.base already imported the app.asr package, which
         # registered both backends without loading faster-whisper.
-        ("asr", settings.asr_backend, TRANSCRIBERS),
+        ("asr", "transcribers", TRANSCRIBERS),
     ]
 
     errors: list[str] = []
-    for label, key, registry in selections:
+    configured: list[tuple[str, str, str, Registry[str, type]]] = []
+    for label, catalog_name, registry in selections:
+        field = PROVIDER_BACKEND_SETTINGS[catalog_name]
+        key = getattr(settings, field)
         if key is None:
             continue
+        configured.append((label, catalog_name, key, registry))
         try:
             registry.get(key)
         except UnknownRegistration as exc:
@@ -323,19 +338,33 @@ def validate_backends() -> list[str]:
             errors.append(f"{label} backend: {type(exc).__name__}: {exc}")
 
     # Plugin-catalog consultation (composition root): build the spec
-    # catalogs from the live registries. One-way catalog-subset-of-registry
-    # semantics (mirroring validate_catalogs): a configured name absent
-    # from the catalog snapshot is NOT an error - the catalog is a
-    # first-build-wins snapshot, so a backend registered after the build
-    # (tests thaw-add fakes) still resolves through the live registry
-    # check above. A typo still fails that registry check exactly as
-    # before; a catalog build failure is reported, never raised.
+    # catalogs from the live registries and enforce each configured spec's
+    # provenance + wrapped factory fail-closed. One-way
+    # catalog-subset-of-registry semantics (mirroring validate_catalogs): a
+    # configured name absent from the catalog snapshot is NOT an error - the
+    # catalog is a first-build-wins snapshot, so a backend registered after
+    # the build (tests thaw-add fakes) still resolves through the live
+    # registry check above. A typo still fails that registry check exactly
+    # as before; a catalog build failure is reported, never raised.
     try:
-        from app.composition import build_catalogs
-
-        build_catalogs()
+        built = build_catalogs()
     except Exception as exc:  # noqa: BLE001 - startup must report, not crash
         errors.append(f"cannot build plugin catalogs: {type(exc).__name__}: {exc}")
+    else:
+        for label, catalog_name, key, registry in configured:
+            spec = built[catalog_name].try_get(key)
+            if spec is None:
+                continue
+            for error in provider_provenance_errors(catalog_name, spec):
+                errors.append(f"{label} backend: {error}")
+            live_factory = registry.try_get(key)
+            if (
+                live_factory is not None
+                and provider_factory_class(spec.factory) is not live_factory
+            ):
+                errors.append(
+                    f"{label} backend: catalog factory for {key!r} differs from the live registry"
+                )
 
     if not errors:
         kinds = ["voice"] + (["face"] if settings.face_embed_backend else [])
