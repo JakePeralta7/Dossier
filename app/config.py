@@ -52,6 +52,7 @@ from typing import Annotated, Any, Literal
 from pydantic import (
     Field,
     PrivateAttr,
+    SecretStr,
     StringConstraints,
     field_validator,
     model_validator,
@@ -356,7 +357,18 @@ class PersistedSettingsSource(PydanticBaseSettingsSource):
 #: the persisted file, then defaults) instead of shadowing them with an
 #: empty string that validates as a bogus region/style or as ``Path(".")``.
 _BLANK_AS_ABSENT_ENV_FIELDS: frozenset[str] = frozenset(
-    {"config_dir", "s3_region", "s3_addressing_style"}
+    {
+        "config_dir",
+        "s3_region",
+        "s3_addressing_style",
+        "oidc_enabled",
+        "oidc_issuer_url",
+        "oidc_client_id",
+        "oidc_client_secret",
+        "oidc_redirect_uri",
+        "oidc_allowed_groups",
+        "cookie_secure",
+    }
 )
 
 
@@ -998,6 +1010,109 @@ class Settings(BaseSettings):
     s3_addressing_style: Literal["path", "virtual", "auto"] = "path"
     s3_access_key_file: Path | None = None
     s3_secret_key_file: Path | None = None
+
+    # Optional OIDC authentication gate (default OFF: disabling it leaves
+    # every route/header/cookie exactly as today, DD1 LAN-direct unchanged).
+    # All fields are env/init/defaults-only: deliberately absent from
+    # PERSISTED_FIELDS, so settings.json can never enable or alter auth.
+    # Blank equals unset; a secret is wrapped in SecretStr so repr/logs never
+    # show its value.
+    oidc_enabled: bool = False
+    oidc_issuer_url: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: SecretStr = SecretStr("")
+    oidc_redirect_uri: str = ""
+    # CSV env form like trusted_hosts; blank/absent permits any authenticated
+    # subject. Only groups from the validated id_token are evaluated.
+    oidc_allowed_groups: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # Secure cookie flag: true always sets Secure; false sets it only when
+    # the request scheme is https.
+    cookie_secure: bool = False
+
+    @field_validator(
+        "oidc_issuer_url",
+        "oidc_client_id",
+        "oidc_redirect_uri",
+        mode="before",
+    )
+    @classmethod
+    def _strip_oidc_text(cls, value: Any) -> Any:
+        """Strip surrounding whitespace; blank becomes the unset empty string."""
+
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("oidc_client_secret", mode="before")
+    @classmethod
+    def _strip_oidc_client_secret(cls, value: Any) -> Any:
+        """Blank/whitespace-only secret is unset; never echo its value."""
+
+        if value is None:
+            return SecretStr("")
+        if isinstance(value, SecretStr):
+            return SecretStr(value.get_secret_value().strip())
+        if isinstance(value, str):
+            return SecretStr(value.strip())
+        return value
+
+    @field_validator("oidc_allowed_groups", mode="before")
+    @classmethod
+    def _oidc_allowed_groups_may_be_csv(cls, value: Any) -> Any:
+        """Accept the comma-separated env form as well as a list."""
+
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        if isinstance(value, list):
+            return [part.strip() for part in value if isinstance(part, str) and part.strip()]
+        return value
+
+    @property
+    def oidc_configured(self) -> bool:
+        """Enabled AND the non-blank required provider fields are present.
+
+        The client secret is optional (public PKCE clients); issuer URL,
+        client id and redirect URI are required.
+        """
+
+        return bool(
+            self.oidc_enabled
+            and self.oidc_issuer_url.strip()
+            and self.oidc_client_id.strip()
+            and self.oidc_redirect_uri.strip()
+        )
+
+    @property
+    def oidc_missing_settings(self) -> tuple[str, ...]:
+        """Setting NAMES still missing for configured auth (never values)."""
+
+        if not self.oidc_enabled:
+            return ()
+        missing: list[str] = []
+        if not self.oidc_issuer_url.strip():
+            missing.append("oidc_issuer_url")
+        if not self.oidc_client_id.strip():
+            missing.append("oidc_client_id")
+        if not self.oidc_redirect_uri.strip():
+            missing.append("oidc_redirect_uri")
+        return tuple(missing)
+
+    @property
+    def auth_enabled(self) -> bool:
+        """True whenever OIDC auth is explicitly enabled (even misconfigured)."""
+
+        return bool(self.oidc_enabled)
+
+    @property
+    def auth_misconfigured(self) -> bool:
+        """Enabled but incomplete: the gate fails closed with 503."""
+
+        return bool(self.oidc_enabled and not self.oidc_configured)
+
     resources_max_bytes: int = Field(default=536_870_912, ge=1)
     resources_max_per_show: int = Field(default=200, ge=1)
     resources_gc_grace_days: int = Field(default=7, ge=0)

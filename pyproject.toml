@@ -21,6 +21,11 @@ dependencies = [
   "pydantic>=2,<3",
   "pydantic-settings>=2,<3",
   "python-multipart>=0.0.20",
+  # Runtime OIDC provider calls (discovery/token/JWKS/userinfo) and JWT/JWKS
+  # verification must be present in shipped --no-dev images; the
+  # dependency-guard test keeps them out of the dev-only extra.
+  "httpx>=0.28",
+  "joserfc>=1.8.0,<2",
   "uuid-utils>=0.11",
   "numpy>=2.3",
   "fonttools>=4.59,<5",
@@ -36,7 +41,6 @@ dependencies = [
 dev = [
   "pytest>=8.4",
   "pytest-asyncio>=1.5,<2",
-  "httpx>=0.28",
   "ruff>=0.17",
   "mypy>=1.18",
   "import-linter>=2.17,<3",
