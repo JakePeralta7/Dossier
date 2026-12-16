@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..storage import persisted_path_setting
+
 DEFAULT_DATASETS_DIR = Path("/data/datasets")
 DEFAULT_RUNS_DIR = Path("/data/runs")
 DEFAULT_MODELS_DIR = Path("/data/models")
@@ -45,15 +47,16 @@ class TrainConfig:
     limit_windows: int = 0
 
 
-def add_train_arguments(
-    parser: argparse.ArgumentParser, *, group_name: str = "train-asd"
-) -> None:
+def add_train_arguments(parser: argparse.ArgumentParser, *, group_name: str = "train-asd") -> None:
     group = parser.add_argument_group(group_name)
     group.add_argument(
         "--datasets",
         metavar="DIR",
-        default=os.environ.get("DOSSIER_DATASETS_DIR", str(DEFAULT_DATASETS_DIR)),
-        help="dataset root containing shows/<show>/<episode>/episode.toml",
+        default=None,
+        help=(
+            "dataset root containing shows/<show>/<episode>/episode.toml "
+            "(default: persisted datasets_dir setting, else /data/datasets)"
+        ),
     )
     group.add_argument(
         "--episode",
@@ -81,9 +84,7 @@ def add_train_arguments(
     group.add_argument("--epochs", type=int, default=5)
     group.add_argument("--batch-size", type=int, default=2)
     group.add_argument("--lr", type=float, default=1e-4)
-    group.add_argument(
-        "--device", default="auto", help="cpu, cuda, cuda:0, or auto (default)"
-    )
+    group.add_argument("--device", default="auto", help="cpu, cuda, cuda:0, or auto (default)")
     group.add_argument("--run-name", default="", help="runs/asd/<name> (default: timestamp)")
     group.add_argument(
         "--runs-dir",
@@ -113,8 +114,13 @@ def add_train_arguments(
 
 
 def train_config_from_args(args: argparse.Namespace) -> TrainConfig:
+    datasets = getattr(args, "datasets", None)
     return TrainConfig(
-        datasets_dir=Path(args.datasets),
+        datasets_dir=(
+            Path(datasets)
+            if datasets
+            else persisted_path_setting("datasets_dir", DEFAULT_DATASETS_DIR)
+        ),
         runs_dir=Path(args.runs_dir),
         episodes=tuple(args.episode or ()),
         holdout_episodes=tuple(args.holdout_episode or ()),
@@ -165,21 +171,23 @@ def add_export_arguments(
     group.add_argument("--checkpoint", required=False, metavar="PATH")
     group.add_argument(
         "--models-dir",
-        default=os.environ.get("DOSSIER_MODELS_DIR", str(DEFAULT_MODELS_DIR)),
+        default=None,
         metavar="DIR",
+        help="destination directory (default: persisted models_dir setting)",
     )
     group.add_argument("--filename", default="asd.pt", metavar="NAME")
     group.add_argument("--name", help="model row name (default: light-asd-dossier)")
     group.add_argument("--version", help="model row version (default: v1)")
-    group.add_argument(
-        "--no-onnx", action="store_true", help="skip the optional ONNX export"
-    )
-    group.add_argument(
-        "--register", action="store_true", help="insert/update the model row"
-    )
+    group.add_argument("--no-onnx", action="store_true", help="skip the optional ONNX export")
+    group.add_argument("--register", action="store_true", help="insert/update the model row")
     group.add_argument(
         "--database-url", help="psycopg URL for --register (default: DOSSIER_DATABASE_URL)"
     )
+
+
+def export_models_dir_from_args(args: argparse.Namespace) -> Path:
+    value = getattr(args, "models_dir", None)
+    return Path(value) if value else persisted_path_setting("models_dir", DEFAULT_MODELS_DIR)
 
 
 __all__ = [
@@ -190,5 +198,6 @@ __all__ = [
     "add_export_arguments",
     "add_train_arguments",
     "asd_config_dict",
+    "export_models_dir_from_args",
     "train_config_from_args",
 ]

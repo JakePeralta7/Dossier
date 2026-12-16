@@ -320,9 +320,13 @@ def test_persisted_field_sets_cover_every_ui_owned_field() -> None:
         "filmcraft_ui_dir",
         "valkey_url",
         "editor_token_secret",
+        "queue_name",
+        "worker_max_jobs",
     } == BOOTSTRAP_ONLY_FIELDS
-    # Full UI-owned coverage: S3/OIDC/operator + trusted hosts, queue/worker
-    # tuning, CLI settings, all model/data/cache paths and residual tuning.
+    assert "queue_name" not in PERSISTED_FIELDS
+    assert "worker_max_jobs" not in PERSISTED_FIELDS
+    # Full UI-owned coverage: S3/OIDC/operator + trusted hosts, queue_names,
+    # route/timers/locks, CLI settings, all model/data/cache paths, residual.
     assert {
         "s3_endpoint_url",
         "s3_bucket",
@@ -340,10 +344,8 @@ def test_persisted_field_sets_cover_every_ui_owned_field() -> None:
         "upload_max_files",
         "export_max_bytes",
         "trusted_hosts",
-        "queue_name",
         "queue_names",
         "route_by_device",
-        "worker_max_jobs",
         "job_cancel_timeout_s",
         "jobs_ws_poll_s",
         "jobs_ws_limit",
@@ -387,10 +389,8 @@ def test_expanded_persisted_values_validate_and_serialize_paths() -> None:
     normalized = validate_persisted_values(
         {
             "trusted_hosts": "nas.example.test, app.example.test:8000",
-            "queue_name": "gpu:0",
             "queue_names": "cpu,gpu:0",
             "route_by_device": "true",
-            "worker_max_jobs": "6",
             "job_cancel_timeout_s": "1.5",
             "jobs_ws_poll_s": "0.5",
             "jobs_ws_limit": "25",
@@ -431,7 +431,6 @@ def test_expanded_persisted_values_validate_and_serialize_paths() -> None:
     assert isinstance(normalized["datasets_dir"], Path)
     assert isinstance(normalized["face_model_path"], Path)
     assert normalized["route_by_device"] is True
-    assert normalized["worker_max_jobs"] == 6
     assert normalized["jobs_ws_poll_s"] == pytest.approx(0.5)
     assert normalized["lock_ttl_ms"] == 120_000
     assert normalized["lock_heartbeat_s"] == pytest.approx(30.0)
@@ -457,9 +456,126 @@ def test_expanded_persisted_values_validate_and_serialize_paths() -> None:
         validate_persisted_values({"lock_ttl_ms": "1000", "lock_heartbeat_s": "1.0"})
     assert "lock_heartbeat_s" in bad_lease.value.fields
     with pytest.raises(SettingsValidationError):
+        validate_persisted_values({"trusted_hosts": ["ok.example.test"], "unknown_key": 1})
+    # Bootstrap-per-worker fields are never persisted/validated as settings.
+    with pytest.raises(SettingsValidationError) as bootstrap_field:
+        validate_persisted_values({"queue_name": "gpu:0"})
+    assert "queue_name" in bootstrap_field.value.fields
+
+
+def test_queue_name_and_worker_max_jobs_stay_live_bootstrap_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_operator_env(monkeypatch)
+    monkeypatch.setenv("DOSSIER_QUEUE_NAME", "gpu:0")
+    monkeypatch.setenv("DOSSIER_WORKER_MAX_JOBS", "1")
+    configured = Settings(_env_file=None, config_dir=tmp_path)
+    assert configured.queue_name == "gpu:0"
+    assert configured.worker_max_jobs == 1
+    # Persisted overlay never overwrites the per-worker bootstrap fields and
+    # they are excluded from legacy import sources.
+    reset_runtime_settings_state()
+    snapshot = PersistedSnapshot(
+        revision=1,
+        values={"queue_names": "cpu,gpu:0", "route_by_device": True},
+        setup_completed_at=datetime(2026, 12, 16, tzinfo=UTC),
+    )
+    apply_snapshot_to_settings(snapshot, configured)
+    assert configured.queue_name == "gpu:0"
+    assert configured.worker_max_jobs == 1
+    assert configured.queue_names == "cpu,gpu:0"
+    assert configured.route_by_device is True
+    reset_runtime_settings_state()
+
+
+def test_cross_field_validation_uses_merged_stored_and_proposed_state() -> None:
+    # Valid pair proposed together against defaults.
+    pair = validate_persisted_values({"lock_ttl_ms": 1000, "lock_heartbeat_s": 0.5})
+    assert pair == {"lock_ttl_ms": 1000, "lock_heartbeat_s": 0.5}
+
+    # A lone update is validated against the stored counterpart, not defaults.
+    with pytest.raises(SettingsValidationError) as lone_invalid:
+        validate_persisted_values({"lock_ttl_ms": 1000})
+    assert "lock_heartbeat_s" in lone_invalid.value.fields
+    accepted = validate_persisted_values(
+        {"lock_ttl_ms": 1000},
+        base_values={"lock_heartbeat_s": 0.5},
+    )
+    assert accepted == {"lock_ttl_ms": 1000}
+    with pytest.raises(SettingsValidationError) as stored_invalid:
         validate_persisted_values(
-            {"trusted_hosts": ["ok.example.test"], "queue_name": "__ok__", "unknown_key": 1}
+            {"lock_heartbeat_s": 2.0},
+            base_values={"lock_ttl_ms": 1000},
         )
+    assert "lock_heartbeat_s" in stored_invalid.value.fields
+    # Valid merged pair accepted when updating only the heartbeat.
+    assert validate_persisted_values(
+        {"lock_heartbeat_s": 0.5},
+        base_values={"lock_ttl_ms": 1000},
+    ) == {"lock_heartbeat_s": 0.5}
+
+
+def test_snapshot_apply_rebases_model_paths_and_clears_to_effective_defaults(
+    tmp_path: Path,
+) -> None:
+    reset_runtime_settings_state()
+    target = Settings(_env_file=None, config_dir=tmp_path)
+    reset_runtime_settings_state()
+    snapshot = PersistedSnapshot(
+        revision=1,
+        values={"models_dir": "/srv/models"},
+        setup_completed_at=datetime(2026, 12, 16, tzinfo=UTC),
+    )
+    apply_snapshot_to_settings(snapshot, target)
+    assert target.models_dir == Path("/srv/models")
+    assert target.face_model_path == Path("/srv/models") / "face_detection_yunet_2023mar.onnx"
+    assert target.asd_model_path == Path("/srv/models") / "asd.onnx"
+    assert target.asr_sherpa_tokens == (
+        Path("/srv/models") / "sherpa-onnx-whisper-small/small-tokens.txt"
+    )
+
+    # Explicit model path wins over persisted rebase.
+    explicit_target = Settings(
+        _env_file=None,
+        config_dir=tmp_path,
+        asd_model_path=tmp_path / "custom_asd.onnx",
+    )
+    apply_snapshot_to_settings(snapshot, explicit_target)
+    assert explicit_target.models_dir == Path("/srv/models")
+    assert explicit_target.asd_model_path == tmp_path / "custom_asd.onnx"
+    assert explicit_target.face_model_path == (
+        Path("/srv/models") / "face_detection_yunet_2023mar.onnx"
+    )
+
+    # Clearing models_dir restores default models_dir and rebases defaults on it.
+    cleared = PersistedSnapshot(
+        revision=2, values={}, setup_completed_at=snapshot.setup_completed_at
+    )
+    apply_snapshot_to_settings(cleared, target)
+    assert target.models_dir == Path("/data/models")
+    assert target.face_model_path == Path("/data/models") / "face_detection_yunet_2023mar.onnx"
+    assert target.asd_model_path == Path("/data/models") / "asd.onnx"
+
+
+def test_explicit_init_wins_over_persisted_overlay(tmp_path: Path) -> None:
+    reset_runtime_settings_state()
+    target = Settings(
+        _env_file=None,
+        config_dir=tmp_path,
+        s3_bucket="init-bucket",
+        match_floor=0.9,
+    )
+    snapshot = PersistedSnapshot(
+        revision=1,
+        values={"s3_bucket": "persisted-bucket", "match_floor": 0.7, "s3_region": "eu-x-1"},
+        secrets={"s3_access_key": "PERSISTED-AKID"},
+        secret_keys=frozenset({"s3_access_key"}),
+    )
+    apply_snapshot_to_settings(snapshot, target)
+    assert target.s3_bucket == "init-bucket"
+    assert target.match_floor == pytest.approx(0.9)
+    assert target.s3_region == "eu-x-1"
+    assert target.s3_access_key.get_secret_value() == "PERSISTED-AKID"
 
 
 def test_persisted_fields_ignore_env_and_accept_init_kwargs(
@@ -763,6 +879,60 @@ def test_decryption_failure_fails_closed_without_plaintext() -> None:
     assert resolved.access_key_present is True
     assert resolved.configured is False
     assert resolved.secrets_error == "settings_key_missing"
+
+
+def test_fetch_models_default_models_dir_uses_persisted_legacy_value(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import NullPool
+    from tools import fetch_models
+
+    from tests.conftest import TEST_DATABASE_URL
+
+    reset_runtime_settings_state()
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("DOSSIER_MODELS_DIR", "/legacy/models")
+    engine = create_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE settings_state SET legacy_imported_at = NULL, "
+                    "revision = revision + 1 WHERE id = 1"
+                )
+            )
+        code = fetch_models.main(["--check"])
+        assert code == 1
+        captured = capsys.readouterr()
+        assert str(Path("/legacy/models")) in captured.err
+        with engine.connect() as connection:
+            stored = connection.execute(
+                text(
+                    "SELECT value #>> '{}' FROM settings_values "
+                    "WHERE key = 'models_dir' AND updated_by = 'legacy-import'"
+                )
+            ).scalar_one()
+            assert stored == str(Path("/legacy/models"))
+    finally:
+        with engine.begin() as connection:
+            connection.execute(
+                text("DELETE FROM settings_values WHERE updated_by = 'legacy-import'")
+            )
+            connection.execute(
+                text("DELETE FROM settings_secrets WHERE updated_by = 'legacy-import'")
+            )
+            connection.execute(
+                text(
+                    "UPDATE settings_state SET legacy_imported_at = "
+                    "'2026-01-01T00:00:00+00:00'::timestamptz, "
+                    "revision = revision + 1 WHERE id = 1"
+                )
+            )
+        engine.dispose()
+        reset_runtime_settings_state()
 
 
 def test_export_openapi_imports_with_zero_configuration(

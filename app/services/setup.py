@@ -28,6 +28,7 @@ import logging
 import secrets
 import sys
 import threading
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -691,6 +692,38 @@ async def _store_call(
         return await operation(SettingsStoreService(fresh_uow, config=config))
 
 
+async def _release_uow_read_phase(uow: UnitOfWork | None) -> None:
+    """Release any autobegun read transaction before slow probe/download work."""
+
+    if uow is None:
+        return
+    with suppress(RuntimeError):
+        await uow.end_read_transaction()
+
+
+def _stored_secret_error(config: Settings, *, access: bool) -> str | None:
+    field = "s3_access_key" if access else "s3_secret_key"
+    errors = getattr(config, "_persisted_secret_errors", {}) or {}
+    keys: frozenset[str] = getattr(config, "_persisted_secret_keys", frozenset())
+    if field in keys and field in errors:
+        return str(errors[field])
+    return None
+
+
+def _unreadable_secret_problem(code: str) -> SetupProblem:
+    if code in {"settings_key_missing", "settings_key_invalid"}:
+        return SetupProblem(
+            503,
+            "setup encryption key is not configured",
+            error_code=code,
+        )
+    return SetupProblem(
+        503,
+        "setup configuration is unavailable",
+        error_code=code,
+    )
+
+
 def _store_problem(exc: SettingsStoreError) -> SetupProblem:
     if isinstance(exc, (SettingsKeyMissingError, SettingsKeyInvalidError)):
         return SetupProblem(
@@ -805,6 +838,15 @@ async def complete_setup_async(
 
     async with _COMPLETE_FLOW_LOCK:
         await _refresh_store(config, uow)
+        await _release_uow_read_phase(uow)
+        if not access_key:
+            access_error = _stored_secret_error(config, access=True)
+            if access_error is not None:
+                raise _unreadable_secret_problem(access_error)
+        if not secret_key:
+            secret_error = _stored_secret_error(config, access=False)
+            if secret_error is not None:
+                raise _unreadable_secret_problem(secret_error)
         effective_access = _effective_secret(config, access_key, access=True)
         effective_secret = _effective_secret(config, secret_key, access=False)
 
@@ -853,6 +895,7 @@ async def complete_setup_async(
             effective_secret=effective_secret,
             uow=uow,
         )
+        await _release_uow_read_phase(uow)
 
         try:
             await run_model_download()

@@ -883,6 +883,40 @@ async def test_complete_without_settings_key_fails_closed_coded(
     assert setup_service.setup_token_matches(token) is True
 
 
+@pytest.mark.parametrize(
+    ("key_value", "expected_code"),
+    [
+        ("", "settings_key_missing"),
+        ("wrong-key-0123456789abcdef0123456789abcdef", "settings_secret_unreadable"),
+    ],
+)
+async def test_complete_unreadable_stored_secret_returns_coded_error(
+    client: AsyncClient,
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    key_value: str,
+    expected_code: str,
+) -> None:
+    from pydantic import SecretStr
+
+    _seed_setup_state(secrets={"s3_access_key": "stored-access", "s3_secret_key": "stored-secret"})
+    _stub_probe(monkeypatch, None)
+    monkeypatch.setattr(settings, "settings_key", SecretStr(key_value))
+
+    response = await client.post(
+        "/setup/complete",
+        json={**PAYLOAD, "s3_access_key": "", "s3_secret_key": "", "force": True},
+        headers={"X-Setup-Token": _token()},
+    )
+
+    assert response.status_code == 503, response.text
+    body = response.json()
+    assert body["error_code"] == expected_code
+    assert "access key is required" not in response.text
+    _assert_secret_free(response.text)
+    assert _db_state()["setup_completed_at"] is None
+
+
 async def test_complete_blank_secret_keeps_stored_and_submitted_replaces(
     client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

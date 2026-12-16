@@ -271,6 +271,23 @@ class TrustedHostMiddleware:
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") in {"http", "websocket"}:
+            # The host allowlist is persisted PostgreSQL configuration: refresh
+            # before checking so a stored host is trusted on the first request
+            # and removed hosts stop being trusted across replicas. Store
+            # failure fails closed rather than falling back to defaults.
+            if not await _refresh_live_settings(scope):
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": 1013})
+                else:
+                    await _send_http_json(
+                        send,
+                        503,
+                        {
+                            "code": "setup_required",
+                            "detail": "setup configuration is unavailable",
+                        },
+                    )
+                return
             host = parse_host_header(_host_from_scope(scope))
             # A missing Host is rejected fail-closed like any untrusted
             # one: real HTTP/1.1 (and the in-process test transports)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -29,6 +30,7 @@ from app.core.settings_runtime import (
     PersistedSnapshot,
     apply_snapshot_to_settings,
     cached_snapshot_for,
+    filter_valid_legacy_values,
     legacy_import_attempted,
     mark_legacy_import_attempted,
     remember_snapshot,
@@ -86,38 +88,49 @@ class SettingsStoreService(BaseService):
 
     def _build_snapshot(
         self,
-        state: Any,
-        value_rows: list[Any],
-        secret_rows: list[Any],
+        *,
+        revision: int,
+        setup_completed_at: Any,
+        legacy_imported_at: Any,
+        raw_values: Mapping[str, Any],
+        raw_secrets: Mapping[str, str],
     ) -> PersistedSnapshot:
         config = self._config
-        raw_values = {row.key: row.value for row in value_rows if row.key in PERSISTED_FIELDS}
-        normalized = validate_persisted_values(raw_values)
+        filtered_values = {
+            name: raw_values[name] for name in raw_values if name in PERSISTED_FIELDS
+        }
+        normalized = validate_persisted_values(filtered_values, base=config)
         secret_keys: set[str] = set()
         secrets: dict[str, str] = {}
         secret_errors: dict[str, str] = {}
-        for row in secret_rows:
-            if row.key not in PERSISTED_SECRET_FIELDS:
+        for key, ciphertext in raw_secrets.items():
+            if key not in PERSISTED_SECRET_FIELDS:
                 continue
-            secret_keys.add(row.key)
+            secret_keys.add(key)
             try:
-                plaintext = decrypt_secret(config.settings_key, row.ciphertext)
+                plaintext = decrypt_secret(config.settings_key, ciphertext)
             except SettingsStoreError as exc:
-                secret_errors[row.key] = exc.code
+                secret_errors[key] = exc.code
                 continue
             if not plaintext:
-                secret_errors[row.key] = "settings_secret_unreadable"
+                secret_errors[key] = "settings_secret_unreadable"
                 continue
-            secrets[row.key] = plaintext
+            secrets[key] = plaintext
         return PersistedSnapshot(
-            revision=int(state.revision) if state is not None else 0,
+            revision=revision,
             values=normalized,
             secrets=secrets,
             secret_keys=frozenset(secret_keys),
             secret_errors=secret_errors,
-            setup_completed_at=state.setup_completed_at if state is not None else None,
-            legacy_imported_at=state.legacy_imported_at if state is not None else None,
+            setup_completed_at=setup_completed_at,
+            legacy_imported_at=legacy_imported_at,
         )
+
+    async def _release_read_phase(self) -> None:
+        """End an autobegun read transaction when not inside a caller unit."""
+
+        with suppress(RuntimeError):
+            await self._uow.end_read_transaction()
 
     async def current_snapshot(
         self,
@@ -142,10 +155,20 @@ class SettingsStoreService(BaseService):
                     and cached.legacy_imported_at == legacy
                 ):
                     return cached
-        state = await state_repo.get_state()
-        value_rows = await self._uow.repo(SettingsValueRepository).list_all()
-        secret_rows = await self._uow.repo(SettingsSecretRepository).list_all()
-        snapshot = self._build_snapshot(state, value_rows, secret_rows)
+        (
+            revision,
+            setup_completed_at,
+            legacy_imported_at,
+            raw_values,
+            raw_secrets,
+        ) = await state_repo.read_snapshot()
+        snapshot = self._build_snapshot(
+            revision=revision,
+            setup_completed_at=setup_completed_at,
+            legacy_imported_at=legacy_imported_at,
+            raw_values=raw_values,
+            raw_secrets=raw_secrets,
+        )
         remember_snapshot(cfg, snapshot)
         return snapshot
 
@@ -175,21 +198,24 @@ class SettingsStoreService(BaseService):
             sources = gather_legacy_sources(cfg)
             problems.extend(sources.problems)
 
-            new_values: dict[str, Any] = {}
-            imported_values: list[str] = []
-            skipped: list[str] = []
+            candidate_values: dict[str, Any] = {}
+            skipped_existing: list[str] = []
             for name in sorted(sources.values):
                 if name in existing_values:
-                    skipped.append(name)
+                    skipped_existing.append(name)
                     continue
-                try:
-                    normalized = validate_persisted_values({name: sources.values[name]})[name]
-                except SettingsValidationError:
-                    problems.append(f"legacy setting {name} is invalid")
-                    logger.warning("legacy setting %s is invalid; skipped", name)
-                    continue
-                new_values[name] = normalized
-                imported_values.append(name)
+                if name in PERSISTED_FIELDS:
+                    candidate_values[name] = sources.values[name]
+            new_values, invalid_names = filter_valid_legacy_values(
+                candidate_values,
+                base_values=existing_values,
+                base=cfg,
+            )
+            for name in invalid_names:
+                problems.append(f"legacy setting {name} is invalid")
+                logger.warning("legacy setting %s is invalid; skipped", name)
+            imported_values = sorted(new_values)
+            skipped: list[str] = list(skipped_existing)
 
             new_secrets: dict[str, str] = {}
             imported_secrets: list[str] = []
@@ -261,6 +287,7 @@ class SettingsStoreService(BaseService):
         )
         if apply_after:
             await self.refresh_live(cfg, ensure_legacy=False, force=True)
+            await self._release_read_phase()
         return result
 
     async def refresh_live(
@@ -276,8 +303,9 @@ class SettingsStoreService(BaseService):
             self._config = config
         cfg = self._config
         if ensure_legacy and not legacy_import_attempted():
-            mark_legacy_import_attempted()
-            await self.import_legacy_if_needed(cfg, apply_after=False)
+            result = await self.import_legacy_if_needed(cfg, apply_after=False)
+            if result.already_imported or not result.deferred_key_missing:
+                mark_legacy_import_attempted()
         snapshot = await self.current_snapshot(cfg, force=force)
         apply_snapshot_to_settings(snapshot, cfg)
         return snapshot
@@ -301,7 +329,6 @@ class SettingsStoreService(BaseService):
         if config is not None:
             self._config = config
         cfg = self._config
-        normalized_values = validate_persisted_values(values) if values is not None else {}
         secret_updates: dict[str, str | None] = {}
         if secrets:
             unknown = sorted(set(secrets) - PERSISTED_SECRET_FIELDS)
@@ -333,6 +360,15 @@ class SettingsStoreService(BaseService):
             state = await state_repo.ensure_locked()
             if expected_revision is not None and int(state.revision) != expected_revision:
                 raise SettingsConflictError()
+            normalized_values: dict[str, Any] = {}
+            if values is not None:
+                existing_rows = await values_repo.list_all()
+                existing_values = {
+                    row.key: row.value for row in existing_rows if row.key in PERSISTED_FIELDS
+                }
+                normalized_values = validate_persisted_values(
+                    values, base_values=existing_values, base=cfg
+                )
             for name, value in serialize_persisted_values(normalized_values).items():
                 await values_repo.upsert(name, value, actor=actor)
             for name, value in secret_updates.items():
@@ -346,7 +382,9 @@ class SettingsStoreService(BaseService):
             state.updated_by = actor
             state.updated_at = now
             await state_repo.bump_revision(state)
-        return await self.refresh_live(cfg, ensure_legacy=False, force=True)
+        snapshot = await self.refresh_live(cfg, ensure_legacy=False, force=True)
+        await self._release_read_phase()
+        return snapshot
 
     async def set_setup_completed(
         self,

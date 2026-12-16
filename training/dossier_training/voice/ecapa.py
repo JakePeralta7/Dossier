@@ -72,6 +72,7 @@ from typing import Any
 from uuid import UUID
 
 from ..lineage import artifact_lineage, register_model_row
+from ..storage import persisted_path_setting
 from .config import DEFAULT_MODELS_DIR, VENDOR_DIR
 
 #: Upstream artifact this export converts (speechbrain org only).
@@ -79,9 +80,7 @@ SB_REPO = "speechbrain/spkrec-ecapa-voxceleb"
 #: Pinned upstream commit the checkpoint bytes below were verified against.
 SB_COMMIT = "0f99f2d0ebe89ac095bcc5903c4dd8f72b367286"
 EMBEDDING_CHECKPOINT_FILENAME = "embedding_model.ckpt"
-EMBEDDING_CHECKPOINT_SHA256 = (
-    "0575cb64845e6b9a10db9bcb74d5ac32b326b8dc90352671d345e2ee3d0126a2"
-)
+EMBEDDING_CHECKPOINT_SHA256 = "0575cb64845e6b9a10db9bcb74d5ac32b326b8dc90352671d345e2ee3d0126a2"
 EMBEDDING_CHECKPOINT_SIZE = 83_316_686
 MEAN_VAR_NORM_EMB_FILENAME = "mean_var_norm_emb.ckpt"
 MEAN_VAR_NORM_EMB_SHA256 = "cd70225b05b37be64fc5a95e24395d804231d43f74b2e1e5a513db7b69b34c33"
@@ -156,9 +155,7 @@ def _fetch_one(url: str, destination: Path, sha256: str, size_bytes: int) -> Pat
     if destination.is_file() and _sha256(destination) == sha256:
         return destination
     partial = destination.with_name(destination.name + ".part")
-    request = urllib.request.Request(
-        url, headers={"User-Agent": "dossier-export-ecapa/0.1"}
-    )
+    request = urllib.request.Request(url, headers={"User-Agent": "dossier-export-ecapa/0.1"})
     try:
         with (
             urllib.request.urlopen(request, timeout=600) as response,
@@ -422,13 +419,10 @@ def _verify_parity(
     if actual is None:
         return None
     if expected.shape != actual.shape:
-        raise EcapaExportError(
-            f"ONNX parity failed: eager {expected.shape} vs ONNX {actual.shape}"
-        )
+        raise EcapaExportError(f"ONNX parity failed: eager {expected.shape} vs ONNX {actual.shape}")
     if tuple(int(value) for value in actual.shape) != (1, EXPECTED_DIMENSION):
         raise EcapaExportError(
-            f"the exported graph returned {actual.shape}, expected "
-            f"(1, {EXPECTED_DIMENSION})"
+            f"the exported graph returned {actual.shape}, expected (1, {EXPECTED_DIMENSION})"
         )
     difference = float(np.abs(expected - actual).max())
     if difference > PARITY_TOLERANCE:
@@ -447,16 +441,13 @@ def _onnx_embedding(target: Path, feature: Any, warnings: list[str]) -> Any:
             from onnx.reference import ReferenceEvaluator
         except ImportError:
             warnings.append(
-                "neither onnxruntime nor onnx.reference is installed; skipped "
-                "the ONNX parity check"
+                "neither onnxruntime nor onnx.reference is installed; skipped the ONNX parity check"
             )
             return None
         evaluator = ReferenceEvaluator(str(target))
         outputs: Any = evaluator.run(None, {"feature": feature.numpy()})
         return outputs[0]
-    session = onnxruntime.InferenceSession(
-        str(target), providers=["CPUExecutionProvider"]
-    )
+    session = onnxruntime.InferenceSession(str(target), providers=["CPUExecutionProvider"])
     names = [item.name for item in session.get_inputs()]
     return session.run(None, {names[0]: feature.numpy()})[0]
 
@@ -487,9 +478,7 @@ def _write_export_metadata(
         },
     }
     path = target.with_name(f"{target.stem}.meta.json")
-    path.write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return path
 
 
@@ -524,9 +513,7 @@ def register_artifact(
         metrics=metrics,
         lineage=lineage,
         database_url=database_url,
-        default_database_url=(
-            "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
-        ),
+        default_database_url=("postgresql+psycopg://dossier:dossier@localhost:5432/dossier"),
     )
 
 
@@ -563,7 +550,7 @@ def add_export_ecapa_arguments(
         dest="ecapa_models_dir",
         default=None,
         metavar="DIR",
-        help="destination directory (default: DOSSIER_MODELS_DIR or /data/models)",
+        help="destination directory (default: persisted models_dir setting)",
     )
     group.add_argument(
         "--ecapa-filename", dest="ecapa_filename", default=DEFAULT_FILENAME, metavar="NAME"
@@ -593,11 +580,9 @@ def add_export_ecapa_arguments(
 
 
 def _models_dir_from_args(args: argparse.Namespace) -> Path:
-    import os
-
     if getattr(args, "ecapa_models_dir", None):
         return Path(args.ecapa_models_dir)
-    return Path(os.environ.get("DOSSIER_MODELS_DIR", str(DEFAULT_MODELS_DIR)))
+    return persisted_path_setting("models_dir", DEFAULT_MODELS_DIR)
 
 
 def ecapa_config_from_args(args: argparse.Namespace) -> EcapaExportConfig:
@@ -617,9 +602,7 @@ def ecapa_config_from_args(args: argparse.Namespace) -> EcapaExportConfig:
             )
         checkpoint = Path(args.ecapa_checkpoint)
         mean_var_norm_emb = (
-            Path(args.ecapa_mean_var_norm_emb)
-            if args.ecapa_mean_var_norm_emb
-            else None
+            Path(args.ecapa_mean_var_norm_emb) if args.ecapa_mean_var_norm_emb else None
         )
     return EcapaExportConfig(
         checkpoint=checkpoint,

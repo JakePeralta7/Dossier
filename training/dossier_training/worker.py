@@ -48,7 +48,7 @@ from .storage import (
     create_store_from_env,
     materialize_prefix,
     materialized_relative,
-    read_persisted_value,
+    persisted_path_setting,
     resolve_label_generations,
 )
 
@@ -105,13 +105,11 @@ def database_dsn() -> str:
 
 
 def datasets_root() -> Path:
-    value = read_persisted_value("datasets_dir")
-    return Path(str(value)) if value is not None else DEFAULT_DATASETS_DIR
+    return persisted_path_setting("datasets_dir", DEFAULT_DATASETS_DIR)
 
 
 def models_root() -> Path:
-    value = read_persisted_value("models_dir")
-    return Path(str(value)) if value is not None else DEFAULT_MODELS_DIR
+    return persisted_path_setting("models_dir", DEFAULT_MODELS_DIR)
 
 
 def runs_root() -> Path:

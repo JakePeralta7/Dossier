@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +29,7 @@ from typing import Any
 from uuid import UUID
 
 from ..lineage import artifact_lineage, register_model_row
+from ..storage import persisted_path_setting
 
 DEFAULT_MODELS_DIR = Path("/data/models")
 DEFAULT_FILENAME = "asd.pt"
@@ -92,8 +92,7 @@ def export_checkpoint(
         or Path(filename).name != filename
     ):
         raise ExportError(
-            "the TorchScript filename must be a bare filename "
-            "ending in .pt/.pth/.torchscript"
+            "the TorchScript filename must be a bare filename ending in .pt/.pth/.torchscript"
         )
 
     model, metrics, config = load_checkpoint(source, device="cpu")
@@ -117,9 +116,7 @@ def export_checkpoint(
     except Exception as exc:  # noqa: BLE001 - any scripting failure means trace
         warnings.append(f"TorchScript scripting failed ({type(exc).__name__}: {exc}); traced")
         dynamic = False
-        scripted = torch.jit.trace(
-            module, (example_audio, example_video), check_trace=False
-        )
+        scripted = torch.jit.trace(module, (example_audio, example_video), check_trace=False)
 
     torchscript = target_dir / filename
     scripted.save(str(torchscript))
@@ -128,9 +125,7 @@ def export_checkpoint(
     onnx_path: Path | None = None
     parity: float | None = None
     if onnx:
-        onnx_path, parity = _export_onnx(
-            module, example_audio, example_video, target_dir, warnings
-        )
+        onnx_path, parity = _export_onnx(module, example_audio, example_video, target_dir, warnings)
 
     return ExportResult(
         checkpoint=source,
@@ -195,9 +190,7 @@ def _verify_onnx_parity(module: Any, target: Path, warnings: list[str]) -> float
     if actual is None:
         return None
     if expected.shape != actual.shape:
-        raise ExportError(
-            f"ONNX parity failed: eager {expected.shape} vs ONNX {actual.shape}"
-        )
+        raise ExportError(f"ONNX parity failed: eager {expected.shape} vs ONNX {actual.shape}")
     difference = float(np.abs(expected - actual).max())
     if difference > PARITY_TOLERANCE:
         raise ExportError(
@@ -217,18 +210,13 @@ def _onnx_scores(target: Path, audio: Any, video: Any, warnings: list[str]) -> A
             from onnx.reference import ReferenceEvaluator
         except ImportError:
             warnings.append(
-                "neither onnxruntime nor onnx.reference is installed; skipped "
-                "the ONNX parity check"
+                "neither onnxruntime nor onnx.reference is installed; skipped the ONNX parity check"
             )
             return None
         evaluator = ReferenceEvaluator(str(target))
-        outputs: Any = evaluator.run(
-            None, {"audio": audio.numpy(), "video": video.numpy()}
-        )
+        outputs: Any = evaluator.run(None, {"audio": audio.numpy(), "video": video.numpy()})
         return outputs[0]
-    session = onnxruntime.InferenceSession(
-        str(target), providers=["CPUExecutionProvider"]
-    )
+    session = onnxruntime.InferenceSession(str(target), providers=["CPUExecutionProvider"])
     names = [item.name for item in session.get_inputs()]
     feeds = {names[0]: audio.numpy(), names[1]: video.numpy()}
     return session.run(None, feeds)[0]
@@ -246,8 +234,7 @@ def _verify_load(path: Path) -> None:
         )
     if tuple(output.shape) != (1, EXAMPLE_FRAMES):
         raise ExportError(
-            f"exported artifact returned {tuple(output.shape)}, "
-            f"expected (1, {EXAMPLE_FRAMES})"
+            f"exported artifact returned {tuple(output.shape)}, expected (1, {EXAMPLE_FRAMES})"
         )
 
 
@@ -290,9 +277,7 @@ def register_artifact(
         metrics=metrics,
         lineage=lineage,
         database_url=database_url,
-        default_database_url=(
-            "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
-        ),
+        default_database_url=("postgresql+psycopg://dossier:dossier@localhost:5432/dossier"),
     )
 
 
@@ -304,15 +289,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint", required=True, help="runs/asd/<run>/best.pt")
     parser.add_argument(
         "--models-dir",
-        default=os.environ.get("DOSSIER_MODELS_DIR", str(DEFAULT_MODELS_DIR)),
-        help="destination directory (default: /data/models or DOSSIER_MODELS_DIR)",
+        default=None,
+        help="destination directory (default: persisted models_dir setting)",
     )
     parser.add_argument("--filename", default=DEFAULT_FILENAME, help="TorchScript name")
     parser.add_argument("--name", help="model row name (default: checkpoint config)")
     parser.add_argument("--version", help="model row version (default: checkpoint config)")
-    parser.add_argument(
-        "--no-onnx", action="store_true", help="skip the optional ONNX export"
-    )
+    parser.add_argument("--no-onnx", action="store_true", help="skip the optional ONNX export")
     parser.add_argument(
         "--register",
         action="store_true",
@@ -337,10 +320,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    models_dir = (
+        Path(args.models_dir)
+        if args.models_dir
+        else persisted_path_setting("models_dir", DEFAULT_MODELS_DIR)
+    )
     try:
         result = export_checkpoint(
             args.checkpoint,
-            args.models_dir,
+            models_dir,
             filename=args.filename,
             onnx=not args.no_onnx,
         )

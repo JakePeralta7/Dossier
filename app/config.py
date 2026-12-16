@@ -115,6 +115,26 @@ BOOTSTRAP_ONLY_FIELDS: frozenset[str] = frozenset(
         "filmcraft_ui_dir",
         "valkey_url",
         "editor_token_secret",
+        "queue_name",
+        "worker_max_jobs",
+    }
+)
+
+#: Model-path fields whose declared defaults rebase on ``models_dir``.
+MODEL_PATH_FIELDS: frozenset[str] = frozenset(
+    {
+        "face_model_path",
+        "diarization_segmentation_model",
+        "diarization_embedding_model",
+        "voice_model_path",
+        "asd_model_path",
+        "face_embed_model_path",
+        "vad_model_path",
+        "asr_model_path",
+        "asr_hebrew_model_path",
+        "asr_sherpa_encoder",
+        "asr_sherpa_decoder",
+        "asr_sherpa_tokens",
     }
 )
 
@@ -359,9 +379,10 @@ class Settings(BaseSettings):
         hosts |= {"localhost", "127.0.0.1", "::1", "testserver", "test"}
         return frozenset(host for host in hosts if host)
 
-    # Queue. Each Compose worker pins its queue through DOSSIER_QUEUE_NAME.
-    # ``queue_name`` is the queue *this* worker consumes; ``queue_names`` is the
-    # set the API is allowed to enqueue to (task specs and startup checks).
+    # Queue. Each Compose worker pins its queue through DOSSIER_QUEUE_NAME and
+    # DOSSIER_WORKER_MAX_JOBS (bootstrap-only per-worker deployment wiring, not
+    # UI-owned/persisted). ``queue_name`` is the queue *this* worker consumes;
+    # ``queue_names`` is the UI-owned set the API may enqueue to.
     valkey_url: str = "redis://localhost:6379/0"
     queue_name: str = "cpu"
     queue_names: str = "cpu,gpu:0,gpu:1,train,edit"

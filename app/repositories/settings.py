@@ -2,14 +2,58 @@
 
 from __future__ import annotations
 
+import json
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.models.settings import SettingsSecret, SettingsState, SettingsValue
 from app.repositories.base import BaseRepository
 from app.repositories.registry import register_repository
+
+_SNAPSHOT_SQL = text(
+    """
+    SELECT s.revision,
+           s.setup_completed_at,
+           s.legacy_imported_at,
+           COALESCE(
+               (
+                   SELECT jsonb_agg(
+                       jsonb_build_object('key', v.key, 'value', v.value)
+                       ORDER BY v.key
+                   )
+                   FROM settings_values v
+               ),
+               '[]'::jsonb
+           ) AS values,
+           COALESCE(
+               (
+                   SELECT jsonb_agg(
+                       jsonb_build_object('key', sec.key, 'ciphertext', sec.ciphertext)
+                       ORDER BY sec.key
+                   )
+                   FROM settings_secrets sec
+               ),
+               '[]'::jsonb
+           ) AS secrets
+    FROM settings_state s
+    WHERE s.id = 1
+    """
+)
+
+
+def _json_rows(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return []
+        value = parsed
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
 
 
 @register_repository(SettingsState)
@@ -35,6 +79,24 @@ class SettingsStateRepository(BaseRepository[SettingsState]):
     async def bump_revision(self, state: SettingsState) -> None:
         state.revision = int(state.revision) + 1
         await self._session.flush()
+
+    async def read_snapshot(
+        self,
+    ) -> tuple[int, datetime | None, datetime | None, dict[str, Any], dict[str, str]]:
+        """Read state+values+secrets in ONE SQL statement (consistent snapshot)."""
+
+        row = (await self._session.execute(_SNAPSHOT_SQL)).first()
+        if row is None:
+            return 0, None, None, {}, {}
+        raw_values = {
+            str(item["key"]): item.get("value") for item in _json_rows(row[3]) if "key" in item
+        }
+        raw_secrets = {
+            str(item["key"]): str(item.get("ciphertext", ""))
+            for item in _json_rows(row[4])
+            if "key" in item
+        }
+        return int(row[0]), row[1], row[2], raw_values, raw_secrets
 
 
 @register_repository(SettingsValue)

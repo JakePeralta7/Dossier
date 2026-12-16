@@ -577,6 +577,219 @@ def training_db():
     _clear_settings_rows()
 
 
+@pytest.fixture
+def training_legacy_db():
+    from datetime import UTC, datetime
+
+    engine = create_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    keys = (
+        "s3_endpoint_url",
+        "s3_bucket",
+        "s3_region",
+        "s3_addressing_style",
+        "datasets_dir",
+        "models_dir",
+    )
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text("DELETE FROM settings_values WHERE key = ANY(:keys)"),
+                {"keys": list(keys)},
+            )
+            connection.execute(
+                text("DELETE FROM settings_secrets WHERE key = ANY(:keys)"),
+                {"keys": ["s3_access_key", "s3_secret_key"]},
+            )
+            connection.execute(
+                text("UPDATE settings_state SET legacy_imported_at = NULL WHERE id = 1")
+            )
+    finally:
+        engine.dispose()
+    yield
+    engine = create_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text("DELETE FROM settings_values WHERE key = ANY(:keys)"),
+                {"keys": list(keys)},
+            )
+            connection.execute(
+                text("DELETE FROM settings_secrets WHERE key = ANY(:keys)"),
+                {"keys": ["s3_access_key", "s3_secret_key"]},
+            )
+            connection.execute(
+                text(
+                    "UPDATE settings_state SET legacy_imported_at = :marker, "
+                    "revision = revision + 1 WHERE id = 1"
+                ),
+                {"marker": datetime(2026, 1, 1, tzinfo=UTC)},
+            )
+    finally:
+        engine.dispose()
+
+
+def test_training_sync_legacy_import_is_safe_and_never_overrides(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    training_legacy_db: Any,
+    fake_boto3: dict[str, Any],
+) -> None:
+    config_dir = tmp_path / "config"
+    secrets_dir = config_dir / "secrets"
+    secrets_dir.mkdir(parents=True)
+    access = secrets_dir / "s3_access_key"
+    secret = secrets_dir / "s3_secret_key"
+    access.write_text("LEGACY-AKID\n", encoding="utf-8")
+    secret.write_text("LEGACY-SECRET\n", encoding="utf-8")
+    settings_path = config_dir / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "setup_completed_at": "2026-12-10T00:00:00Z",
+                "s3_endpoint_url": "https://legacy.example.test:9000",
+                "s3_bucket": "legacy-bucket",
+                "datasets_dir": "/legacy/datasets",
+                "models_dir": "/legacy/models",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(config_dir))
+    monkeypatch.setenv("DOSSIER_MODELS_DIR", "/env/legacy-models")
+    # Seed one existing PostgreSQL value: it must never be overridden.
+    engine = create_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO settings_values (key, value, updated_by) "
+                    "VALUES ('s3_bucket', CAST(:value AS jsonb), 'training-test')"
+                ),
+                {"value": json.dumps("existing-bucket")},
+            )
+    finally:
+        engine.dispose()
+
+    resolved = resolve_s3_settings()
+
+    assert resolved["bucket"] == "existing-bucket"
+    assert resolved["endpoint_url"] == "https://legacy.example.test:9000"
+    assert resolved["access_key"] == "LEGACY-AKID"
+    assert resolved["secret_key"] == "LEGACY-SECRET"
+    assert train_worker.datasets_root() == Path("/legacy/datasets")
+    assert train_worker.models_root() == Path("/env/legacy-models")
+    assert access.read_text(encoding="utf-8") == "LEGACY-AKID\n"
+    assert settings_path.exists()
+
+    # Idempotent: changing legacy sources does not override stored values.
+    settings_path.write_text(
+        json.dumps({"schema_version": 1, "s3_bucket": "changed-bucket"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DOSSIER_MODELS_DIR", "/env/changed-models")
+    assert resolve_s3_settings()["bucket"] == "existing-bucket"
+    assert train_worker.models_root() == Path("/env/legacy-models")
+
+
+def test_training_sync_legacy_import_missing_key_fails_closed_atomically(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    training_legacy_db: Any,
+) -> None:
+    config_dir = tmp_path / "config"
+    secrets_dir = config_dir / "secrets"
+    secrets_dir.mkdir(parents=True)
+    (secrets_dir / "s3_access_key").write_text("LEGACY-AKID\n", encoding="utf-8")
+    (config_dir / "settings.json").write_text(
+        json.dumps({"schema_version": 1, "datasets_dir": "/legacy/datasets"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(config_dir))
+    monkeypatch.delenv("DOSSIER_SETTINGS_KEY", raising=False)
+
+    with pytest.raises(TrainingStorageError, match="DOSSIER_SETTINGS_KEY"):
+        resolve_s3_settings()
+
+    engine = create_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            count = connection.execute(
+                text("SELECT count(*) FROM settings_values WHERE key = 'datasets_dir'")
+            ).scalar_one()
+            marker = connection.execute(
+                text("SELECT legacy_imported_at FROM settings_state WHERE id = 1")
+            ).scalar_one()
+            assert count == 0
+            assert marker is None
+    finally:
+        engine.dispose()
+
+
+def test_training_cli_paths_read_postgres_and_ignore_env(
+    monkeypatch: pytest.MonkeyPatch, training_db: Any
+) -> None:
+    import argparse
+
+    from dossier_training.asd.config import (
+        add_export_arguments,
+        add_train_arguments,
+        export_models_dir_from_args,
+    )
+    from dossier_training.asd.config import (
+        train_config_from_args as asd_config_from_args,
+    )
+    from dossier_training.voice.config import (
+        add_export_voice_arguments,
+        add_train_voice_arguments,
+        export_config_from_args,
+    )
+    from dossier_training.voice.config import (
+        train_config_from_args as voice_config_from_args,
+    )
+    from dossier_training.voice.ecapa import (
+        add_export_ecapa_arguments,
+        ecapa_config_from_args,
+    )
+
+    monkeypatch.setenv("DOSSIER_DATASETS_DIR", "/env/datasets")
+    monkeypatch.setenv("DOSSIER_MODELS_DIR", "/env/models")
+    training_db({"datasets_dir": "/pg/datasets", "models_dir": "/pg/models"})
+
+    parser = argparse.ArgumentParser()
+    add_train_arguments(parser)
+    args = parser.parse_args([])
+    assert asd_config_from_args(args).datasets_dir == Path("/pg/datasets")
+    explicit = parser.parse_args(["--datasets", "/cli/datasets"])
+    assert asd_config_from_args(explicit).datasets_dir == Path("/cli/datasets")
+
+    export_parser = argparse.ArgumentParser()
+    add_export_arguments(export_parser)
+    export_args = export_parser.parse_args([])
+    assert export_models_dir_from_args(export_args) == Path("/pg/models")
+    explicit_models = export_parser.parse_args(["--models-dir", "/cli/models"])
+    assert export_models_dir_from_args(explicit_models) == Path("/cli/models")
+
+    voice_parser = argparse.ArgumentParser()
+    add_train_voice_arguments(voice_parser)
+    voice_args = voice_parser.parse_args([])
+    voice_cfg = voice_config_from_args(voice_args)
+    assert voice_cfg.datasets_dir == Path("/pg/datasets")
+    assert voice_cfg.models_dir == Path("/pg/models")
+
+    voice_export_parser = argparse.ArgumentParser()
+    add_export_voice_arguments(voice_export_parser)
+    voice_export_args = voice_export_parser.parse_args(
+        ["--export-voice-checkpoint", "/tmp/checkpoint.ckpt"]
+    )
+    assert export_config_from_args(voice_export_args).models_dir == Path("/pg/models")
+
+    ecapa_parser = argparse.ArgumentParser()
+    add_export_ecapa_arguments(ecapa_parser)
+    ecapa_args = ecapa_parser.parse_args(["--ecapa-checkpoint", "/tmp/ckpt"])
+    assert ecapa_config_from_args(ecapa_args).models_dir == Path("/pg/models")
+
+
 def test_training_reader_defaults_and_ignores_env(
     monkeypatch: pytest.MonkeyPatch, training_db: Any
 ) -> None:

@@ -101,8 +101,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("dossier %s starting (env=%s)", __version__, settings.env)
     try:
         await initialize_settings_store(settings)
-    except Exception as exc:  # noqa: BLE001 - gates fail closed per request
-        logger.warning("settings store initialization failed (%s)", type(exc).__name__)
+    except Exception as exc:  # noqa: BLE001 - fail startup, never serve defaults
+        logger.error("settings store initialization failed (%s)", type(exc).__name__)
+        raise RuntimeError("settings store initialization failed") from None
     _log_auth_configuration()
     # First boot: mint the per-boot setup token in memory when setup is
     # incomplete (logged once as ``setup_token=<token>`` for host-side

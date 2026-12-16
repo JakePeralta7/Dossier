@@ -24,10 +24,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import tempfile
 from collections.abc import Callable, Iterable
 from contextlib import suppress
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -40,6 +42,7 @@ RUNS_PREFIX = "runs"
 _CHUNK = 1024 * 1024
 
 DEFAULT_DATABASE_URL = "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
+DEFAULT_CONFIG_DIR = Path("/config")
 _S3_KEYS = (
     "s3_endpoint_url",
     "s3_bucket",
@@ -47,6 +50,19 @@ _S3_KEYS = (
     "s3_addressing_style",
 )
 _S3_SECRET_KEYS = ("s3_access_key", "s3_secret_key")
+_TRAINING_LEGACY_FIELDS = (
+    "s3_endpoint_url",
+    "s3_bucket",
+    "s3_region",
+    "s3_addressing_style",
+    "datasets_dir",
+    "models_dir",
+)
+_LEGACY_SECRET_ENV: dict[str, tuple[str, ...]] = {
+    "s3_access_key": ("DOSSIER_S3_ACCESS_KEY", "DOSSIER_S3_ACCESS_KEY_ID"),
+    "s3_secret_key": ("DOSSIER_S3_SECRET_KEY", "DOSSIER_S3_SECRET_ACCESS_KEY"),
+}
+logger = logging.getLogger("dossier.train")
 
 
 class TrainingStorageError(RuntimeError):
@@ -82,17 +98,227 @@ def _settings_key() -> str:
     return os.environ.get("DOSSIER_SETTINGS_KEY", "").strip()
 
 
-def _decrypt_secret(ciphertext: str) -> str:
+def _fernet_key() -> bytes:
     key_text = _settings_key()
     if not key_text:
         raise TrainingStorageError("DOSSIER_SETTINGS_KEY is not configured")
     if len(key_text) < 32:
         raise TrainingStorageError("DOSSIER_SETTINGS_KEY is invalid")
-    fernet_key = base64.urlsafe_b64encode(hashlib.sha256(key_text.encode("utf-8")).digest())
+    return base64.urlsafe_b64encode(hashlib.sha256(key_text.encode("utf-8")).digest())
+
+
+def _encrypt_secret(plaintext: str) -> str:
+    return Fernet(_fernet_key()).encrypt(plaintext.encode("utf-8")).decode("ascii")
+
+
+def _decrypt_secret(ciphertext: str) -> str:
     try:
-        return Fernet(fernet_key).decrypt(ciphertext.encode("ascii")).decode("utf-8")
+        return Fernet(_fernet_key()).decrypt(ciphertext.encode("ascii")).decode("utf-8")
     except InvalidToken, ValueError, UnicodeError:
         raise TrainingStorageError("stored S3 credentials cannot be decrypted") from None
+
+
+def _legacy_config_dir() -> Path:
+    raw = os.environ.get("DOSSIER_CONFIG_DIR", "").strip()
+    if raw and raw != ".":
+        return Path(raw)
+    return DEFAULT_CONFIG_DIR
+
+
+def _read_legacy_secret_file(path: Path) -> str | None:
+    try:
+        if not path.is_file() or path.stat().st_size > 1024 * 1024:
+            return None
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError, UnicodeDecodeError:
+        return None
+    return value or None
+
+
+def _collect_training_legacy_sources() -> tuple[
+    dict[str, str], dict[str, str], str | None, list[str]
+]:
+    """Read legacy settings.json/env/secret files for training-owned fields."""
+
+    config_dir = _legacy_config_dir()
+    raw: dict[str, Any] = {}
+    problems: list[str] = []
+    marker: str | None = None
+    settings_path = config_dir / "settings.json"
+    try:
+        text = settings_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = ""
+    except OSError, UnicodeDecodeError:
+        problems.append("legacy settings file settings.json cannot be read")
+        text = ""
+    if text:
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            problems.append("legacy settings file settings.json is not valid JSON")
+            parsed = None
+        if isinstance(parsed, dict):
+            version = parsed.get("schema_version")
+            if isinstance(version, int) and not isinstance(version, bool) and version >= 1:
+                raw = parsed
+                legacy_marker = parsed.get("setup_completed_at")
+                if isinstance(legacy_marker, str) and legacy_marker.strip():
+                    marker = legacy_marker.strip()
+            else:
+                problems.append(
+                    "legacy settings file settings.json has an unsupported schema_version"
+                )
+        elif parsed is not None:
+            problems.append("legacy settings file settings.json must contain a JSON object")
+
+    values: dict[str, str] = {}
+    for field_name in _TRAINING_LEGACY_FIELDS:
+        candidate = raw.get(field_name)
+        if isinstance(candidate, str) and candidate.strip():
+            values[field_name] = candidate.strip()
+    env = os.environ
+    for field_name in _TRAINING_LEGACY_FIELDS:
+        env_value = env.get(f"DOSSIER_{field_name.upper()}")
+        if isinstance(env_value, str) and env_value.strip():
+            values[field_name] = env_value.strip()
+
+    paths: dict[str, list[Path]] = {
+        "s3_access_key": [config_dir / "secrets" / "s3_access_key"],
+        "s3_secret_key": [config_dir / "secrets" / "s3_secret_key"],
+    }
+    for secret_name, field_name, env_name in (
+        ("s3_access_key", "s3_access_key_file", "DOSSIER_S3_ACCESS_KEY_FILE"),
+        ("s3_secret_key", "s3_secret_key_file", "DOSSIER_S3_SECRET_KEY_FILE"),
+    ):
+        for candidate in (env.get(env_name), raw.get(field_name)):
+            if isinstance(candidate, str) and candidate.strip():
+                paths[secret_name].append(Path(candidate.strip()))
+    secrets: dict[str, str] = {}
+    for secret_name in _S3_SECRET_KEYS:
+        value: str | None = None
+        for path in paths[secret_name]:
+            value = _read_legacy_secret_file(path)
+            if value:
+                break
+        for variable in _LEGACY_SECRET_ENV.get(secret_name, ()):
+            candidate = env.get(variable)
+            if isinstance(candidate, str) and candidate.strip():
+                value = candidate.strip()
+                break
+        if value:
+            secrets[secret_name] = value
+    return values, secrets, marker, problems
+
+
+def _valid_training_value(name: str, value: str) -> bool:
+    text = value.strip()
+    if not text:
+        return False
+    if name == "s3_addressing_style":
+        return text.lower() in {"path", "virtual", "auto"}
+    return True
+
+
+def _coerce_legacy_marker(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _ensure_training_legacy_imported_sync() -> None:
+    """Idempotently migrate legacy training settings into PostgreSQL.
+
+    Does not set the app-wide ``legacy_imported_at`` marker (the API/worker
+    perform the full all-field import); missing keys are filled transactionally
+    under the state-row lock without overriding existing values.
+    """
+
+    try:
+        with (
+            psycopg.connect(_database_dsn(), connect_timeout=10) as connection,
+            connection.transaction(),
+        ):
+            connection.execute(
+                "INSERT INTO settings_state (id, revision) VALUES (1, 0) "
+                "ON CONFLICT (id) DO NOTHING"
+            )
+            state_row = connection.execute(
+                "SELECT legacy_imported_at, setup_completed_at "
+                "FROM settings_state WHERE id = 1 FOR UPDATE"
+            ).fetchone()
+            if state_row is not None and state_row[0] is not None:
+                return
+            existing_rows = connection.execute(
+                "SELECT key FROM settings_values WHERE key = ANY(%s)",
+                (list(_TRAINING_LEGACY_FIELDS),),
+            ).fetchall()
+            existing_values = {str(row[0]) for row in existing_rows}
+            existing_secret_rows = connection.execute(
+                "SELECT key FROM settings_secrets WHERE key = ANY(%s)",
+                (list(_S3_SECRET_KEYS),),
+            ).fetchall()
+            existing_secrets = {str(row[0]) for row in existing_secret_rows}
+
+            values, secrets, marker_text, problems = _collect_training_legacy_sources()
+            for problem in problems:
+                logger.warning("legacy training settings import: %s", problem)
+            accepted_values: dict[str, str] = {}
+            for name, value in sorted(values.items()):
+                if name in existing_values:
+                    continue
+                if not _valid_training_value(name, value):
+                    logger.warning("legacy setting %s is invalid; skipped", name)
+                    continue
+                accepted_values[name] = value
+            new_secrets = {
+                name: value
+                for name, value in secrets.items()
+                if name not in existing_secrets and value
+            }
+            if new_secrets:
+                # Fail closed before any write when the key is absent/invalid.
+                _fernet_key()
+            for name, value in accepted_values.items():
+                connection.execute(
+                    "INSERT INTO settings_values (key, value, updated_by) "
+                    "VALUES (%s, %s::jsonb, 'legacy-import') "
+                    "ON CONFLICT (key) DO NOTHING",
+                    (name, json.dumps(value)),
+                )
+            for name, plaintext in new_secrets.items():
+                connection.execute(
+                    "INSERT INTO settings_secrets (key, ciphertext, updated_by) "
+                    "VALUES (%s, %s, 'legacy-import') "
+                    "ON CONFLICT (key) DO NOTHING",
+                    (name, _encrypt_secret(plaintext)),
+                )
+            marker = _coerce_legacy_marker(marker_text)
+            if marker is not None and state_row is not None and state_row[1] is None:
+                connection.execute(
+                    "UPDATE settings_state SET setup_completed_at = %s WHERE id = 1",
+                    (marker,),
+                )
+            if accepted_values or new_secrets or marker is not None:
+                connection.execute(
+                    "UPDATE settings_state SET revision = revision + 1, "
+                    "updated_at = now(), updated_by = 'legacy-import' WHERE id = 1"
+                )
+                logger.warning(
+                    "imported legacy training settings into PostgreSQL: settings=%s secrets=%s",
+                    ", ".join(sorted(accepted_values)) or "none",
+                    ", ".join(sorted(new_secrets)) or "none",
+                )
+    except TrainingStorageError:
+        raise
+    except psycopg.Error:
+        raise TrainingStorageError("settings store is unavailable") from None
 
 
 def _json_value(value: Any) -> Any:
@@ -112,6 +338,7 @@ def read_persisted_value(key: str) -> Any | None:
     TrainingStorageError when the store is unavailable.
     """
 
+    _ensure_training_legacy_imported_sync()
     try:
         with psycopg.connect(_database_dsn(), connect_timeout=10) as connection:
             row = connection.execute(
@@ -127,6 +354,13 @@ def read_persisted_value(key: str) -> Any | None:
     return value
 
 
+def persisted_path_setting(key: str, default: Path) -> Path:
+    """Resolve a persisted path setting from PostgreSQL, else ``default``."""
+
+    value = read_persisted_value(key)
+    return Path(str(value)) if value is not None else default
+
+
 def resolve_s3_settings(config_dir: Path | str | None = None) -> dict[str, Any]:
     """Effective S3 settings from PostgreSQL (bootstrap DSN + settings key).
 
@@ -137,6 +371,7 @@ def resolve_s3_settings(config_dir: Path | str | None = None) -> dict[str, Any]:
     """
 
     del config_dir
+    _ensure_training_legacy_imported_sync()
     try:
         with psycopg.connect(_database_dsn(), connect_timeout=10) as connection:
             value_rows = connection.execute(
@@ -627,6 +862,7 @@ __all__ = [
     "create_store_from_env",
     "materialize_prefix",
     "materialized_relative",
+    "persisted_path_setting",
     "read_persisted_value",
     "resolve_label_generations",
     "resolve_s3_settings",

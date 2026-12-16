@@ -70,6 +70,36 @@ def test_worker_functions_match_registry() -> None:
     assert validate_tasks() == []
 
 
+def test_worker_settings_queue_and_concurrency_are_bootstrap_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert WorkerSettings.queue_name == settings.queue_name
+    assert WorkerSettings.max_jobs == settings.worker_max_jobs
+    monkeypatch.setenv("DOSSIER_QUEUE_NAME", "gpu:0")
+    monkeypatch.setenv("DOSSIER_WORKER_MAX_JOBS", "1")
+    configured = Settings(_env_file=None)
+    assert configured.queue_name == "gpu:0"
+    assert configured.worker_max_jobs == 1
+    from app.core.settings_runtime import (
+        PersistedSnapshot,
+        apply_snapshot_to_settings,
+        reset_runtime_settings_state,
+    )
+
+    reset_runtime_settings_state()
+    apply_snapshot_to_settings(
+        PersistedSnapshot(
+            revision=1,
+            values={"queue_names": "cpu,gpu:0,edit", "route_by_device": True},
+        ),
+        configured,
+    )
+    assert configured.queue_name == "gpu:0"
+    assert configured.worker_max_jobs == 1
+    assert configured.queue_names == "cpu,gpu:0,edit"
+    reset_runtime_settings_state()
+
+
 def test_filmcraft_build_uses_the_edit_queue() -> None:
     assert TASK_REGISTRY.get("filmcraft_build").queue == "edit"
 

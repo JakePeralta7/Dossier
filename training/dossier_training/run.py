@@ -53,6 +53,7 @@ from pathlib import Path
 from .asd.config import (
     add_export_arguments,
     add_train_arguments,
+    export_models_dir_from_args,
     train_config_from_args,
 )
 from .asd.dataset import AsdDataError
@@ -124,11 +125,9 @@ def _build_parser() -> argparse.ArgumentParser:
     eval_group.add_argument(
         "--mapping",
         metavar="PATH",
-        help='JSON object mapping hypothesis clusters to person ids or null',
+        help="JSON object mapping hypothesis clusters to person ids or null",
     )
-    eval_group.add_argument(
-        "--asd", metavar="PATH", help="JSON ASD frames with t/ref/score"
-    )
+    eval_group.add_argument("--asd", metavar="PATH", help="JSON ASD frames with t/ref/score")
     eval_group.add_argument(
         "--out", metavar="PATH", help="write the deterministic JSON report here"
     )
@@ -210,9 +209,7 @@ def _run_eval(args: argparse.Namespace) -> int:
         return 2
     try:
         reference = load_rttm(args.reference)
-        hypothesis = (
-            load_rttm(args.hypothesis) if args.hypothesis else reference
-        )
+        hypothesis = load_rttm(args.hypothesis) if args.hypothesis else reference
         mapping = load_mapping(args.mapping) if args.mapping else None
         asd_frames = load_asd(args.asd) if args.asd else None
         report = build_report(
@@ -272,14 +269,13 @@ def _run_export_asd(args: argparse.Namespace) -> int:
     try:
         result = export_checkpoint(
             args.checkpoint,
-            args.models_dir,
+            export_models_dir_from_args(args),
             filename=args.filename,
             onnx=not args.no_onnx,
         )
     except ImportError as exc:
         print(
-            "export-asd: torch is not installed; run this in the train image "
-            f"({exc})",
+            f"export-asd: torch is not installed; run this in the train image ({exc})",
             file=sys.stderr,
         )
         return 1
@@ -481,8 +477,9 @@ def _environment_report(args: argparse.Namespace) -> int:
         print("dry run: no training started")
         return 0
 
-    print("training recipes: eval, train-asd/export-asd (M6), "
-          "train-voice/export-voice/calibrate (M7)")
+    print(
+        "training recipes: eval, train-asd/export-asd (M6), train-voice/export-voice/calibrate (M7)"
+    )
     return 0
 
 

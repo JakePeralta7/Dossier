@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..storage import persisted_path_setting
+
 DEFAULT_DATASETS_DIR = Path("/data/datasets")
 DEFAULT_RUNS_DIR = Path("/data/runs")
 DEFAULT_MODELS_DIR = Path("/data/models")
@@ -29,9 +31,7 @@ DEFAULT_FILENAME = "voice.onnx"
 DEFAULT_WINDOWS = 300  # fixed input frames exported by M7 (3.0 s at 10 ms hop)
 
 VENDOR_DIR = Path(__file__).resolve().parent / "vendor" / "3d_speaker"
-BASELINE_CONFIG = (
-    VENDOR_DIR / "egs" / "3dspeaker" / "sv-eres2net" / "conf" / "eres2net_lm.yaml"
-)
+BASELINE_CONFIG = VENDOR_DIR / "egs" / "3dspeaker" / "sv-eres2net" / "conf" / "eres2net_lm.yaml"
 TRAIN_SCRIPT = VENDOR_DIR / "speakerlab" / "bin" / "train.py"
 EXPORT_SCRIPT = VENDOR_DIR / "speakerlab" / "bin" / "export_speaker_embedding_onnx.py"
 
@@ -228,8 +228,11 @@ def add_train_voice_arguments(
         "--voice-datasets",
         dest="datasets",
         metavar="DIR",
-        default=os.environ.get("DOSSIER_DATASETS_DIR", str(DEFAULT_DATASETS_DIR)),
-        help="dataset root containing shows/<show>/<episode>/episode.toml",
+        default=None,
+        help=(
+            "dataset root containing shows/<show>/<episode>/episode.toml "
+            "(default: persisted datasets_dir setting)"
+        ),
     )
     group.add_argument(
         "--voice-runs-dir",
@@ -240,8 +243,9 @@ def add_train_voice_arguments(
     group.add_argument(
         "--voice-models-dir",
         dest="models_dir",
-        default=os.environ.get("DOSSIER_MODELS_DIR", str(DEFAULT_MODELS_DIR)),
+        default=None,
         metavar="DIR",
+        help="models directory (default: persisted models_dir setting)",
     )
     group.add_argument(
         "--voice-holdout-episode",
@@ -263,9 +267,7 @@ def add_train_voice_arguments(
     group.add_argument("--voice-batch-size", dest="batch_size", type=int, default=16)
     group.add_argument("--voice-lr", dest="lr", type=float, default=1e-4)
     group.add_argument("--voice-fbank-dim", dest="fbank_dim", type=int, default=80)
-    group.add_argument(
-        "--voice-embedding-size", dest="embedding_size", type=int, default=192
-    )
+    group.add_argument("--voice-embedding-size", dest="embedding_size", type=int, default=192)
     group.add_argument("--voice-m-channels", dest="m_channels", type=int, default=32)
     group.add_argument(
         "--voice-device",
@@ -288,9 +290,7 @@ def add_train_voice_arguments(
     )
     group.add_argument("--voice-seed", dest="seed", type=int, default=0)
     group.add_argument("--voice-num-workers", dest="num_workers", type=int, default=0)
-    group.add_argument(
-        "--voice-wav-len", dest="wav_len_s", type=float, default=6.0
-    )
+    group.add_argument("--voice-wav-len", dest="wav_len_s", type=float, default=6.0)
     group.add_argument(
         "--voice-aug-prob",
         dest="aug_prob",
@@ -350,8 +350,9 @@ def add_export_voice_arguments(
     group.add_argument(
         "--export-voice-models-dir",
         dest="voice_models_dir",
-        default=os.environ.get("DOSSIER_MODELS_DIR", str(DEFAULT_MODELS_DIR)),
+        default=None,
         metavar="DIR",
+        help="destination directory (default: persisted models_dir setting)",
     )
     group.add_argument(
         "--export-voice-filename",
@@ -365,19 +366,13 @@ def add_export_voice_arguments(
         type=int,
         default=192,
     )
-    group.add_argument(
-        "--export-voice-fbank-dim", dest="voice_fbank_dim", type=int, default=80
-    )
-    group.add_argument(
-        "--export-voice-m-channels", dest="voice_m_channels", type=int, default=32
-    )
+    group.add_argument("--export-voice-fbank-dim", dest="voice_fbank_dim", type=int, default=80)
+    group.add_argument("--export-voice-m-channels", dest="voice_m_channels", type=int, default=32)
     group.add_argument(
         "--export-voice-windows", dest="voice_windows", type=int, default=DEFAULT_WINDOWS
     )
     group.add_argument("--export-voice-name", dest="voice_name", help="model row name")
-    group.add_argument(
-        "--export-voice-version", dest="voice_version", help="model row version"
-    )
+    group.add_argument("--export-voice-version", dest="voice_version", help="model row version")
     group.add_argument(
         "--export-voice-register",
         dest="voice_register",
@@ -392,10 +387,18 @@ def add_export_voice_arguments(
 
 
 def train_config_from_args(args: argparse.Namespace) -> VoiceTrainConfig:
+    datasets = getattr(args, "datasets", None)
+    models = getattr(args, "models_dir", None)
     return VoiceTrainConfig(
-        datasets_dir=Path(args.datasets),
+        datasets_dir=(
+            Path(datasets)
+            if datasets
+            else persisted_path_setting("datasets_dir", DEFAULT_DATASETS_DIR)
+        ),
         runs_dir=Path(args.runs_dir),
-        models_dir=Path(args.models_dir),
+        models_dir=(
+            Path(models) if models else persisted_path_setting("models_dir", DEFAULT_MODELS_DIR)
+        ),
         holdout_episodes=tuple(args.holdout_episode or ()),
         holdout_fraction=args.holdout_fraction,
         epochs=args.epochs,
@@ -423,9 +426,12 @@ def train_config_from_args(args: argparse.Namespace) -> VoiceTrainConfig:
 def export_config_from_args(args: argparse.Namespace) -> VoiceExportConfig:
     if not args.voice_checkpoint:
         raise VoiceConfigError("export-voice: --export-voice-checkpoint is required")
+    models = getattr(args, "voice_models_dir", None)
     return VoiceExportConfig(
         checkpoint=Path(args.voice_checkpoint),
-        models_dir=Path(args.voice_models_dir),
+        models_dir=(
+            Path(models) if models else persisted_path_setting("models_dir", DEFAULT_MODELS_DIR)
+        ),
         filename=args.voice_filename,
         embedding_size=args.voice_embedding_size,
         fbank_dim=args.voice_fbank_dim,
@@ -513,9 +519,7 @@ def build_vendor_config(
     if config.spec_augment:
         feature_extractor = payload.get("feature_extractor")
         if isinstance(feature_extractor, dict):
-            feature_extractor["obj"] = (
-                "dossier_training.voice.augment.SpecAugmentFBank"
-            )
+            feature_extractor["obj"] = "dossier_training.voice.augment.SpecAugmentFBank"
     # Only the embedder is needed for export; dropping the classifier and epoch
     # counter also lets a raw pretrained embedding_model.ckpt initialise the run
     # without a full vendor checkpoint directory.

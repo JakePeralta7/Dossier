@@ -37,6 +37,8 @@ from pathlib import Path
 
 from app.config import settings
 from app.core.exceptions import StorageError
+from app.core.settings_errors import SettingsStoreError
+from app.core.settings_sync import refresh_runtime_settings_sync
 from app.services.model_download import (
     _DEFAULT_TIMEOUT_S,
     ARTIFACTS,
@@ -72,8 +74,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--models-dir",
         type=Path,
-        default=settings.models_dir,
-        help="destination directory (default: DOSSIER_MODELS_DIR)",
+        default=None,
+        help=(
+            "destination directory (default: persisted PostgreSQL models_dir "
+            "setting, else /data/models)"
+        ),
     )
     parser.add_argument(
         "--force",
@@ -95,7 +100,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    models_dir: Path = args.models_dir
+    if args.models_dir is not None:
+        models_dir: Path = args.models_dir
+    else:
+        try:
+            refresh_runtime_settings_sync(settings)
+        except SettingsStoreError as exc:
+            print(f"settings load failed: {exc}", file=sys.stderr)
+            return 1
+        models_dir = settings.models_dir
     if args.check:
         problems = 0
         for artifact in ARTIFACTS:

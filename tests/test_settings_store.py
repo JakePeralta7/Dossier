@@ -281,8 +281,6 @@ async def test_legacy_import_covers_expanded_ui_fields_and_paths(
         encoding="utf-8",
     )
     monkeypatch.setenv("DOSSIER_TRUSTED_HOSTS", "env.example.test,env2.example.test")
-    monkeypatch.setenv("DOSSIER_QUEUE_NAME", "gpu:0")
-    monkeypatch.setenv("DOSSIER_WORKER_MAX_JOBS", "3")
     monkeypatch.setenv("DOSSIER_JOB_CANCEL_TIMEOUT_S", "1.5")
     monkeypatch.setenv("DOSSIER_JOBS_WS_POLL_S", "0.5")
     monkeypatch.setenv("DOSSIER_JOBS_WS_LIMIT", "25")
@@ -302,9 +300,9 @@ async def test_legacy_import_covers_expanded_ui_fields_and_paths(
     result = await service.import_legacy_if_needed(cfg, apply_after=True)
 
     assert cfg.trusted_hosts == ["env.example.test", "env2.example.test"]
-    assert cfg.queue_name == "gpu:0"
+    assert cfg.queue_name == "cpu"
     assert cfg.queue_names == "cpu"
-    assert cfg.worker_max_jobs == 3
+    assert cfg.worker_max_jobs == 4
     assert cfg.job_cancel_timeout_s == pytest.approx(1.5)
     assert cfg.jobs_ws_poll_s == pytest.approx(0.5)
     assert cfg.jobs_ws_limit == 25
@@ -338,6 +336,9 @@ async def test_legacy_import_covers_expanded_ui_fields_and_paths(
     assert stored["face_model_path"] == str(Path("/models/legacy-face.onnx"))
     assert stored["upload_dir"] == str(Path("/data/legacy-uploads"))
     assert stored["trusted_hosts"] == ["env.example.test", "env2.example.test"]
+    all_keys = (await uow.session.execute(text("SELECT key FROM settings_values"))).scalars().all()
+    assert "queue_name" not in all_keys
+    assert "worker_max_jobs" not in all_keys
 
 
 async def test_legacy_import_skips_existing_db_values_and_defers_without_key(
@@ -493,6 +494,165 @@ async def test_first_request_lazy_legacy_import_and_s3_settings_endpoint(
     assert body["secret_key_present"] is True
     assert "LEGACY-AKID" not in response.text
     assert "LEGACY-SECRET" not in response.text
+
+
+async def test_update_settings_validates_merged_state_and_is_all_or_nothing(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    await _reset_store(uow)
+    cfg = _cfg(tmp_path)
+    service = SettingsStoreService(uow, config=cfg)
+
+    pair = await service.update_settings(values={"lock_ttl_ms": 1000, "lock_heartbeat_s": 0.5})
+    assert pair.values["lock_ttl_ms"] == 1000
+    assert pair.values["lock_heartbeat_s"] == pytest.approx(0.5)
+
+    # Lone TTL against the stored heartbeat is rejected atomically.
+    before = await service.current_snapshot(cfg, force=True)
+    with pytest.raises(SettingsValidationError) as lone:
+        await service.update_settings(values={"lock_ttl_ms": 400, "match_floor": 0.99})
+    assert "lock_heartbeat_s" in lone.value.fields
+    after = await service.current_snapshot(cfg, force=True)
+    assert after.revision == before.revision
+    assert after.values["lock_ttl_ms"] == 1000
+    assert after.values["lock_heartbeat_s"] == pytest.approx(0.5)
+    assert "match_floor" not in after.values
+
+    # Updating only the heartbeat is validated against the stored TTL.
+    updated = await service.update_settings(values={"lock_heartbeat_s": 0.25})
+    assert updated.values["lock_heartbeat_s"] == pytest.approx(0.25)
+    with pytest.raises(SettingsValidationError) as bad:
+        await service.update_settings(values={"lock_heartbeat_s": 2.0})
+    assert "lock_heartbeat_s" in bad.value.fields
+    assert (await service.current_snapshot(cfg, force=True)).values[
+        "lock_heartbeat_s"
+    ] == pytest.approx(0.25)
+
+
+async def test_legacy_import_merges_pair_and_skips_invalid_combinations_names_only(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await _reset_store(uow)
+    (tmp_path / "settings.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "lock_ttl_ms": 1000,
+                "lock_heartbeat_s": 0.5,
+                "export_max_bytes": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = _cfg(tmp_path)
+    service = SettingsStoreService(uow, config=cfg)
+    logger = logging.getLogger("dossier.settings")
+    was_disabled = logger.disabled
+    logger.disabled = False
+    try:
+        with caplog.at_level(logging.WARNING, logger="dossier.settings"):
+            result = await service.import_legacy_if_needed(cfg, apply_after=True)
+    finally:
+        logger.disabled = was_disabled
+
+    assert "lock_ttl_ms" in result.imported_settings
+    assert "lock_heartbeat_s" in result.imported_settings
+    assert "export_max_bytes" not in result.imported_settings
+    assert any("export_max_bytes" in problem for problem in result.problems)
+    assert cfg.lock_ttl_ms == 1000
+    assert cfg.lock_heartbeat_s == pytest.approx(0.5)
+    assert all(problem.strip() != "0" for problem in result.problems)
+
+
+async def test_refresh_retries_legacy_import_after_transient_failure(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.settings_errors import SettingsStoreUnavailableError
+    from app.core.settings_runtime import legacy_import_attempted, reset_runtime_settings_state
+
+    reset_runtime_settings_state()
+    await _reset_store(uow)
+    cfg = _cfg(tmp_path)
+    service = SettingsStoreService(uow, config=cfg)
+    original = service.import_legacy_if_needed
+    calls = {"count": 0}
+
+    async def flaky(config=None, *, actor="legacy-import", apply_after=True):  # type: ignore[no-untyped-def]
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise SettingsStoreUnavailableError()
+        return await original(config, actor=actor, apply_after=apply_after)
+
+    monkeypatch.setattr(service, "import_legacy_if_needed", flaky)
+    with pytest.raises(SettingsStoreUnavailableError):
+        await service.refresh_live(cfg, ensure_legacy=True)
+    assert legacy_import_attempted() is False
+    await service.refresh_live(cfg, ensure_legacy=True)
+    assert legacy_import_attempted() is True
+    assert calls["count"] == 2
+
+
+async def test_trusted_hosts_refresh_first_request_change_and_clear(
+    client: AsyncClient, uow: UnitOfWork
+) -> None:
+    from app.core.settings_runtime import reset_runtime_settings_state
+
+    reset_runtime_settings_state()
+    await uow.session.execute(text("DELETE FROM settings_values WHERE key = 'trusted_hosts'"))
+    await uow.session.execute(
+        text(
+            "INSERT INTO settings_values (key, value, updated_by) "
+            "VALUES ('trusted_hosts', CAST(:value AS jsonb), 'test')"
+        ),
+        {"value": json.dumps(["dossier.example.test"])},
+    )
+    await uow.session.execute(
+        text("UPDATE settings_state SET revision = revision + 1 WHERE id = 1")
+    )
+    await uow.session.flush()
+    reset_runtime_settings_state()
+
+    # First request refreshes the stored host list before the host gate.
+    first = await client.get("/health", headers={"Host": "dossier.example.test"})
+    assert first.status_code == 200, first.text
+
+    await uow.session.execute(
+        text(
+            "UPDATE settings_values SET value = CAST(:value AS jsonb), updated_at = now() "
+            "WHERE key = 'trusted_hosts'"
+        ),
+        {"value": json.dumps(["new.example.test"])},
+    )
+    await uow.session.execute(
+        text("UPDATE settings_state SET revision = revision + 1 WHERE id = 1")
+    )
+    await uow.session.flush()
+    stale = await client.get("/health", headers={"Host": "dossier.example.test"})
+    assert stale.status_code == 400, stale.text
+    fresh = await client.get("/health", headers={"Host": "new.example.test"})
+    assert fresh.status_code == 200, fresh.text
+
+    await uow.session.execute(text("DELETE FROM settings_values WHERE key = 'trusted_hosts'"))
+    await uow.session.execute(
+        text("UPDATE settings_state SET revision = revision + 1 WHERE id = 1")
+    )
+    await uow.session.flush()
+    cleared = await client.get("/health", headers={"Host": "new.example.test"})
+    assert cleared.status_code == 400, cleared.text
+    loopback = await client.get("/health", headers={"Host": "localhost"})
+    assert loopback.status_code == 200, loopback.text
+
+
+async def test_update_settings_releases_read_transaction(uow: UnitOfWork, tmp_path: Path) -> None:
+    await _reset_store(uow)
+    cfg = _cfg(tmp_path)
+    service = SettingsStoreService(uow, config=cfg)
+    await service.update_settings(values={"match_floor": 0.7})
+    # update_settings must not leave an idle autobegun transaction on the UoW.
+    assert uow.session.in_transaction() is False
 
 
 def test_sync_loader_reads_committed_postgres_snapshot() -> None:
