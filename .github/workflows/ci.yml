@@ -67,7 +67,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           # Keep in step with the node image in docker/api.Dockerfile.
-          node-version: "25"
+          node-version: "24"
       - name: Install codegen (locked)
         run: npm ci
         working-directory: web/codegen
@@ -127,7 +127,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           # Keep in step with the node image in docker/api.Dockerfile.
-          node-version: "25"
+          node-version: "24"
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
       - name: Install
