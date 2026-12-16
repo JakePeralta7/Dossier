@@ -17,6 +17,8 @@ from tests.conftest import TEST_DATABASE_URL, alembic_config
 
 MIGRATIONS_DB = "dossier_test_migrations"
 EXPECTED_TABLES = {
+    "auth_sessions",
+    "auth_users",
     "edit_project",
     "edit_project_revision",
     "episode",
@@ -1114,6 +1116,140 @@ def test_season_schema_on_a_populated_database() -> None:
             assert (
                 connection.execute(
                     text("SELECT count(*) FROM episode WHERE title = 'populated'")
+                ).scalar_one()
+                == 1
+            )
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+    command.check(config)
+
+
+def test_auth_tables_schema_0024() -> None:
+    """0024 adds auth_users/auth_sessions only; downgrade drops just those."""
+
+    _ensure_database(MIGRATIONS_DB)
+    url = _migration_url()
+    config = alembic_config(url)
+    command.downgrade(config, "base")
+    command.upgrade(config, "0023")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        before_tables = _table_names(engine)
+        assert "auth_users" not in before_tables
+        assert "auth_sessions" not in before_tables
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO show (name) VALUES ('auth-existing-show')"))
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+    command.check(config)
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        assert before_tables | {"auth_users", "auth_sessions"} <= _table_names(engine)
+        with engine.connect() as connection:
+            auth_user_columns = {
+                row[0]: (row[1], row[2], row[3])
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'auth_users'"
+                    )
+                )
+            }
+            assert auth_user_columns == {
+                "id": ("uuid", "NO", "uuidv7()"),
+                "oidc_issuer": ("text", "NO", None),
+                "oidc_subject": ("text", "NO", None),
+                "email": ("text", "YES", None),
+                "name": ("text", "YES", None),
+                "preferred_username": ("text", "YES", None),
+                "created_at": ("timestamp with time zone", "NO", "now()"),
+            }
+
+            auth_session_columns = {
+                row[0]: (row[1], row[2], row[3])
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'auth_sessions'"
+                    )
+                )
+            }
+            assert auth_session_columns == {
+                "token_hash": ("text", "NO", None),
+                "user_id": ("uuid", "NO", None),
+                "csrf_token": ("text", "NO", None),
+                "created_at": ("timestamp with time zone", "NO", "now()"),
+                "last_seen_at": ("timestamp with time zone", "NO", "now()"),
+                "expires_at": ("timestamp with time zone", "NO", None),
+            }
+
+            identity_unique = connection.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conname = 'uq_auth_users_oidc_issuer_oidc_subject'"
+                )
+            ).scalar_one()
+            assert "UNIQUE" in identity_unique
+            assert "oidc_issuer" in identity_unique
+            assert "oidc_subject" in identity_unique
+
+            session_pk = connection.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conname = 'pk_auth_sessions'"
+                )
+            ).scalar_one()
+            assert "PRIMARY KEY (token_hash)" in session_pk
+
+            session_fk = connection.execute(
+                text(
+                    "SELECT confdeltype FROM pg_constraint "
+                    "WHERE conname = 'fk_auth_sessions_user_id_auth_users'"
+                )
+            ).scalar_one()
+            # 'c' is ON DELETE CASCADE: sessions die with their user.
+            assert session_fk == "c"
+
+            session_indexes = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT indexname FROM pg_indexes "
+                        "WHERE schemaname = 'public' AND tablename = 'auth_sessions'"
+                    )
+                )
+            }
+            assert {
+                "ix_auth_sessions_user_id",
+                "ix_auth_sessions_expires_at",
+            } <= session_indexes
+
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM show WHERE name = 'auth-existing-show'")
+                ).scalar_one()
+                == 1
+            )
+    finally:
+        engine.dispose()
+
+    command.downgrade(config, "0023")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        after_tables = _table_names(engine)
+        assert after_tables == before_tables
+        assert "auth_users" not in after_tables
+        assert "auth_sessions" not in after_tables
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM show WHERE name = 'auth-existing-show'")
                 ).scalar_one()
                 == 1
             )
