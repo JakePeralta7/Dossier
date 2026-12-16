@@ -28,17 +28,15 @@ x-hardening: &hardening
 
 # App containers get an explicit environment, never an env file wholesale
 # (the app no longer reads any env *file*; Compose interpolation from the
-# host shell still works for the `${...:-default}` values below). Every
-# non-optional runtime setting is listed here with its app/config.py default.
-# Operator settings (S3 endpoint/bucket/region/addressing/keys)
-# are NOT passed here: they live in the persisted settings.json on the config
-# volume (resolved env > persisted file > defaults in app/config.py), so a
-# blank/default env value can never shadow the wizard-written file. Set a
-# DOSSIER_S3_* env var in a local Compose override's `environment:` to force
-# an env override. Optional settings whose empty value is not harmless
-# (DOSSIER_VAD_MODEL_PATH, DOSSIER_VAD_ENERGY_FIXED_DB, DOSSIER_UI_DIR) are
-# likewise not passed. Optional OIDC auth settings (DOSSIER_OIDC_* and
-# DOSSIER_COOKIE_SECURE) are forwarded to api only, in the api service block.
+# host shell still works for the `${...:-default}` values below).
+#
+# Bootstrap-only (ADR 0009): every variable forwarded here is either needed
+# before the PostgreSQL settings store can load or is cryptographic/process
+# bootstrap material. Runtime settings (S3/OIDC/thresholds/backends/paths/
+# limits/queues/...) are UI-owned and persisted in PostgreSQL. Their
+# DOSSIER_* env vars are one-time legacy import sources only - never live
+# configuration. During an upgrade, a value present in the environment is
+# imported once when the store has no value for that key, then ignored.
 x-app-env: &app-env
   DOSSIER_ENV: "${DOSSIER_ENV:-dev}"
   # Password-free DSN; app/config.py injects the password from the file secret
@@ -46,10 +44,12 @@ x-app-env: &app-env
   DOSSIER_DATABASE_URL: postgresql+psycopg://dossier@postgres:5432/dossier
   DOSSIER_DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
   DOSSIER_VALKEY_URL: redis://valkey:6379/0
-  DOSSIER_UPLOAD_DIR: /data/uploads
-  # Persisted operator settings (settings.json) live on the config volume:
-  # read-write in api, read-only in the workers/train (see services below).
+  # Legacy state location (OIDC state-cookie key + one-time import sources).
   DOSSIER_CONFIG_DIR: /config
+  # Bootstrap encryption key for secrets stored in PostgreSQL. Generate a
+  # high-entropy value (>= 32 chars) and back it up with the database: losing
+  # it makes stored secrets unreadable; rotating it requires re-entering them.
+  DOSSIER_SETTINGS_KEY: "${DOSSIER_SETTINGS_KEY:-}"
 
   # Database pool.
   DOSSIER_DB_ECHO: "${DOSSIER_DB_ECHO:-false}"
@@ -58,142 +58,21 @@ x-app-env: &app-env
   DOSSIER_DB_POOL_RECYCLE_S: "${DOSSIER_DB_POOL_RECYCLE_S:-1800}"
   DOSSIER_DB_POOL_TIMEOUT_S: "${DOSSIER_DB_POOL_TIMEOUT_S:-30}"
 
-  # Backend registries and artifacts. Model paths default under /data/models;
-  # an explicit path wins over app/config.py's models_dir rebase, so set the
-  # path variables too if you change DOSSIER_MODELS_DIR.
-  DOSSIER_FACE_BACKEND: "${DOSSIER_FACE_BACKEND:-yunet}"
-  DOSSIER_DIARIZER_BACKEND: "${DOSSIER_DIARIZER_BACKEND:-sherpa}"
-  DOSSIER_ASD_BACKEND: "${DOSSIER_ASD_BACKEND:-light-asd}"
-  DOSSIER_INCLUDE_ASD: "${DOSSIER_INCLUDE_ASD:-true}"
-  DOSSIER_ASD_DEVICE: "${DOSSIER_ASD_DEVICE:-cuda}"
-  DOSSIER_ASD_AGGREGATION: "${DOSSIER_ASD_AGGREGATION:-max}"
-  DOSSIER_ASD_SMOOTHING_FRAMES: "${DOSSIER_ASD_SMOOTHING_FRAMES:-5}"
-  DOSSIER_ASD_COMPETITION: "${DOSSIER_ASD_COMPETITION:-false}"
-  DOSSIER_ASD_TRACKED_CROPS: "${DOSSIER_ASD_TRACKED_CROPS:-false}"
-  DOSSIER_VAD_BACKEND: "${DOSSIER_VAD_BACKEND:-silero}"
-  DOSSIER_VOICE_BACKEND: "${DOSSIER_VOICE_BACKEND:-eres2net}"
-  # Per-window voice embedding and the (default-off) crosstalk gate; a blank
-  # crosstalk gate means None in app/config.py, disabling the gate.
-  DOSSIER_VOICE_WINDOW_S: "${DOSSIER_VOICE_WINDOW_S:-4.0}"
-  DOSSIER_VOICE_MIN_WINDOW_S: "${DOSSIER_VOICE_MIN_WINDOW_S:-1.0}"
-  DOSSIER_VOICE_MAX_WINDOWS: "${DOSSIER_VOICE_MAX_WINDOWS:-24}"
-  DOSSIER_VOICE_CROSSTALK_GATE_DB: "${DOSSIER_VOICE_CROSSTALK_GATE_DB:-}"
-  # Voice score calibration in the identity suggester (both default off).
-  DOSSIER_VOICE_ASNORM: "${DOSSIER_VOICE_ASNORM:-false}"
-  DOSSIER_VOICE_QMF_K: "${DOSSIER_VOICE_QMF_K:-0.0}"
-  DOSSIER_FACE_EMBED_BACKEND: "${DOSSIER_FACE_EMBED_BACKEND:-sface}"
-  DOSSIER_FACE_MODEL_PATH: "${DOSSIER_FACE_MODEL_PATH:-/data/models/face_detection_yunet_2023mar.onnx}"
-  DOSSIER_FACE_EMBED_MODEL_PATH: "${DOSSIER_FACE_EMBED_MODEL_PATH:-/data/models/face_recognition_sface_2021dec.onnx}"
-  DOSSIER_DIARIZATION_SEGMENTATION_MODEL: "${DOSSIER_DIARIZATION_SEGMENTATION_MODEL:-/data/models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx}"
-  DOSSIER_DIARIZATION_EMBEDDING_MODEL: "${DOSSIER_DIARIZATION_EMBEDDING_MODEL:-/data/models/3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx}"
-  DOSSIER_VOICE_MODEL_PATH: "${DOSSIER_VOICE_MODEL_PATH:-/data/models/3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx}"
-  DOSSIER_ASD_MODEL_PATH: "${DOSSIER_ASD_MODEL_PATH:-/data/models/asd.onnx}"
-
-  # Face sampling and the §9.1 acceptance filters.
-  DOSSIER_FACE_EMBED_SAMPLES: "${DOSSIER_FACE_EMBED_SAMPLES:-10}"
-  DOSSIER_FACE_SAMPLE_EVERY_S: "${DOSSIER_FACE_SAMPLE_EVERY_S:-2.0}"
-  DOSSIER_FACE_MAX_FRAMES: "${DOSSIER_FACE_MAX_FRAMES:-40}"
-  DOSSIER_FACE_MAX_COVERAGE_FRAMES: "${DOSSIER_FACE_MAX_COVERAGE_FRAMES:-600}"
-  DOSSIER_FACE_SCORE_FLOOR: "${DOSSIER_FACE_SCORE_FLOOR:-0.8}"
-  DOSSIER_FACE_BLUR_MIN_VARIANCE: "${DOSSIER_FACE_BLUR_MIN_VARIANCE:-30.0}"
-  DOSSIER_FACE_MIN_WIDTH: "${DOSSIER_FACE_MIN_WIDTH:-0.03}"
-  DOSSIER_FACE_MAX_CY: "${DOSSIER_FACE_MAX_CY:-0.68}"
-  DOSSIER_FACE_MIN_ASPECT: "${DOSSIER_FACE_MIN_ASPECT:-0.55}"
-  DOSSIER_FACE_MAX_ASPECT: "${DOSSIER_FACE_MAX_ASPECT:-3.4}"
-
-  # Matching, active-speaker hysteresis and VAD gates.
-  DOSSIER_MATCH_FLOOR: "${DOSSIER_MATCH_FLOOR:-0.65}"
-  DOSSIER_MATCH_MARGIN: "${DOSSIER_MATCH_MARGIN:-0.06}"
-  # Face-specific gates: blank means None in app/config.py, inheriting the
-  # legacy match_floor/match_margin above.
-  DOSSIER_FACE_MATCH_FLOOR: "${DOSSIER_FACE_MATCH_FLOOR:-}"
-  DOSSIER_FACE_MATCH_MARGIN: "${DOSSIER_FACE_MATCH_MARGIN:-}"
-  DOSSIER_ASD_FLOOR: "${DOSSIER_ASD_FLOOR:-0.5}"
-  DOSSIER_ASD_RATIO: "${DOSSIER_ASD_RATIO:-1.4}"
-  DOSSIER_ASD_HOLD_S: "${DOSSIER_ASD_HOLD_S:-0.4}"
-  DOSSIER_ASD_MIN_RUN_S: "${DOSSIER_ASD_MIN_RUN_S:-0.3}"
-  DOSSIER_VAD_ENERGY_MARGIN_DB: "${DOSSIER_VAD_ENERGY_MARGIN_DB:-6.0}"
-
-  # Data roots.
-  DOSSIER_DATASETS_DIR: "${DOSSIER_DATASETS_DIR:-/data/datasets}"
-  DOSSIER_MODELS_DIR: "${DOSSIER_MODELS_DIR:-/data/models}"
-  DOSSIER_EXPORTS_DIR: "${DOSSIER_EXPORTS_DIR:-/data/exports}"
-  DOSSIER_RESOURCES_DIR: "${DOSSIER_RESOURCES_DIR:-/data/resources}"
-  DOSSIER_RESOURCES_MAX_BYTES: "${DOSSIER_RESOURCES_MAX_BYTES:-536870912}"
-  DOSSIER_RESOURCES_MAX_PER_SHOW: "${DOSSIER_RESOURCES_MAX_PER_SHOW:-200}"
-  DOSSIER_RESOURCES_GC_GRACE_DAYS: "${DOSSIER_RESOURCES_GC_GRACE_DAYS:-7}"
-  DOSSIER_EXPORTS_RETENTION_DAYS: "${DOSSIER_EXPORTS_RETENTION_DAYS:-30}"
-  DOSSIER_AUDIO_CACHE: "${DOSSIER_AUDIO_CACHE:-true}"
-
-  # Queue, locks, upload bounds. DOSSIER_QUEUE_NAME is set per service.
-  DOSSIER_QUEUE_NAMES: "${DOSSIER_QUEUE_NAMES:-cpu,gpu:0,gpu:1,train,edit}"
-  # Experiment only (default off): device-aware queue routing, see
-  # app/config.py and JobService.queue_for.
-  DOSSIER_ROUTE_BY_DEVICE: "${DOSSIER_ROUTE_BY_DEVICE:-false}"
-  DOSSIER_JOB_CANCEL_TIMEOUT_S: "${DOSSIER_JOB_CANCEL_TIMEOUT_S:-2}"
-  DOSSIER_JOBS_WS_POLL_S: "${DOSSIER_JOBS_WS_POLL_S:-1}"
-  DOSSIER_JOBS_WS_LIMIT: "${DOSSIER_JOBS_WS_LIMIT:-50}"
-  DOSSIER_LOCK_TTL_MS: "${DOSSIER_LOCK_TTL_MS:-300000}"
-  DOSSIER_LOCK_HEARTBEAT_S: "${DOSSIER_LOCK_HEARTBEAT_S:-100}"
-  DOSSIER_WORKER_MAX_JOBS: "${DOSSIER_WORKER_MAX_JOBS:-4}"
-  DOSSIER_UPLOAD_MAX_FILES: "${DOSSIER_UPLOAD_MAX_FILES:-100}"
-  DOSSIER_UPLOAD_MAX_BYTES: "${DOSSIER_UPLOAD_MAX_BYTES:-68719476736}"
-
-  # Browser editor capability sessions. An unset/empty secret falls back to a
+  # Editor capability secret (bootstrap). Unset/empty falls back to a
   # process-local random secret in the app (sessions then die on restart).
   DOSSIER_EDITOR_TOKEN_SECRET: "${DOSSIER_EDITOR_TOKEN_SECRET:-}"
-  DOSSIER_EDITOR_TOKEN_TTL_S: "${DOSSIER_EDITOR_TOKEN_TTL_S:-43200}"
 
-  # Object storage is S3-only: endpoint/bucket/region/addressing style and
-  # the key-file paths are persisted-file settings (settings.json on the
-  # config volume, written by the setup wizard; DOSSIER_S3_* env vars
-  # override when a local Compose override sets them). There is no local
-  # storage backend and no host S3 secret mount.
-  # Working-set cache (managed masters): the `workcache` volume is mounted
-  # at /data in worker/worker-gpu/filmcraft/train (see services below) and
-  # holds only ephemeral/derived scratch: the working-set cache itself,
-  # per-job materialized trees, upload staging mirrors and the model
-  # download cache. Sized by the host; derived data, safe to wipe.
-  DOSSIER_STORAGE_CACHE_DIR: "${DOSSIER_STORAGE_CACHE_DIR:-/data/workcache}"
-  DOSSIER_STORAGE_CACHE_MAX_BYTES: "${DOSSIER_STORAGE_CACHE_MAX_BYTES:-68719476736}"
-
-  # FilmCraft CLI (the `edit` worker only). The binary is baked into the
-  # FilmCraft image; its version is asserted at worker startup.
-  DOSSIER_FILMCRAFT_CLI_PATH: "${DOSSIER_FILMCRAFT_CLI_PATH:-/usr/local/bin/filmcraft-cli}"
-  DOSSIER_FILMCRAFT_EXPECTED_VERSION: "${DOSSIER_FILMCRAFT_EXPECTED_VERSION:-0.21.1}"
-
-  # FilmCraft edit bounds, captions style and render/export limits
-  # (defaults mirror app/config.py; the CLI's own data dir is the image's
-  # unprefixed FILMCRAFT_DATA_DIR, not an app setting).
-  DOSSIER_EDIT_MAX_PROJECT_BYTES: "${DOSSIER_EDIT_MAX_PROJECT_BYTES:-67108864}"
-  DOSSIER_CAPTIONS_FONT_SIZE: "${DOSSIER_CAPTIONS_FONT_SIZE:-42.0}"
-  DOSSIER_CAPTIONS_MARGIN: "${DOSSIER_CAPTIONS_MARGIN:-0.06}"
-  DOSSIER_CAPTIONS_COLOR: "${DOSSIER_CAPTIONS_COLOR:-#ffffff}"
-  DOSSIER_RENDER_STILL_TIMEOUT_S: "${DOSSIER_RENDER_STILL_TIMEOUT_S:-60.0}"
-  DOSSIER_RENDER_MAX_STILLS: "${DOSSIER_RENDER_MAX_STILLS:-8}"
-  DOSSIER_EXPORT_TIMEOUT_S: "${DOSSIER_EXPORT_TIMEOUT_S:-10800.0}"
-  DOSSIER_EXPORT_MAX_BYTES: "${DOSSIER_EXPORT_MAX_BYTES:-34359738368}"
-
-  # Local speech recognition (``DOSSIER_ASR_DEVICE=cuda`` routes transcribe
-  # to the gpu:0 queue; the default cpu device keeps it on the cpu queue). The worker image
-  # carries the `asr` extra; the API and FilmCraft images do not. An empty
-  # DOSSIER_ASR_LANGUAGE means auto-detect (a Hebrew show always uses `he`).
-  DOSSIER_ASR_BACKEND: "${DOSSIER_ASR_BACKEND:-faster-whisper}"
-  DOSSIER_ASR_MODEL_PATH: "${DOSSIER_ASR_MODEL_PATH:-/data/models/faster-whisper-large-v3-turbo-ct2}"
-  DOSSIER_ASR_HEBREW_MODEL_PATH: "${DOSSIER_ASR_HEBREW_MODEL_PATH:-/data/models/faster-whisper-large-v3-turbo-ct2-he}"
-  DOSSIER_ASR_LANGUAGE: "${DOSSIER_ASR_LANGUAGE:-}"
-  DOSSIER_ASR_DEVICE: "${DOSSIER_ASR_DEVICE:-cpu}"
-  DOSSIER_ASR_MAX_CHARS_PER_CUE: "${DOSSIER_ASR_MAX_CHARS_PER_CUE:-42}"
-  DOSSIER_ASR_CPS: "${DOSSIER_ASR_CPS:-15}"
-  DOSSIER_ASR_SHERPA_ENCODER: "${DOSSIER_ASR_SHERPA_ENCODER:-/data/models/sherpa-onnx-whisper-small/small-encoder.int8.onnx}"
-  DOSSIER_ASR_SHERPA_DECODER: "${DOSSIER_ASR_SHERPA_DECODER:-/data/models/sherpa-onnx-whisper-small/small-decoder.int8.onnx}"
-  DOSSIER_ASR_SHERPA_TOKENS: "${DOSSIER_ASR_SHERPA_TOKENS:-/data/models/sherpa-onnx-whisper-small/small-tokens.txt}"
+  # Legacy import sources only: both are UI-owned now, but the one-time
+  # import preserves the volume-backed upload staging and the GPU ASD device
+  # on first boot. Safe to drop once the import marker is set (UI wins).
+  DOSSIER_UPLOAD_DIR: "${DOSSIER_UPLOAD_DIR:-/data/uploads}"
+  DOSSIER_ASD_DEVICE: "${DOSSIER_ASD_DEVICE:-cuda}"
 
 x-db-secrets: &db-secrets
   - postgres_password
 
-# App services always mount the database password only. S3 credentials live
-# on the config volume as wizard-written secret files (never host mounts).
+# App services always mount the database password only. S3/OIDC credentials
+# are UI-owned: encrypted in PostgreSQL, never host mounts or env values.
 # `postgres` keeps *db-secrets only.
 x-app-secrets: &app-secrets
   - postgres_password
@@ -292,17 +171,9 @@ services:
       target: runtime
     environment:
       <<: *app-env
-      # Optional OIDC auth gate, API-only on purpose: workers never serve
-      # authenticated routes, so the client secret stays out of their
-      # environments. Env-only (never settings.json); blank/default = off,
-      # and disabled auth is a complete pass-through (DD1 posture unchanged).
-      DOSSIER_OIDC_ENABLED: "${DOSSIER_OIDC_ENABLED:-false}"
-      DOSSIER_OIDC_ISSUER_URL: "${DOSSIER_OIDC_ISSUER_URL:-}"
-      DOSSIER_OIDC_CLIENT_ID: "${DOSSIER_OIDC_CLIENT_ID:-}"
-      DOSSIER_OIDC_CLIENT_SECRET: "${DOSSIER_OIDC_CLIENT_SECRET:-}"
-      DOSSIER_OIDC_REDIRECT_URI: "${DOSSIER_OIDC_REDIRECT_URI:-}"
-      DOSSIER_OIDC_ALLOWED_GROUPS: "${DOSSIER_OIDC_ALLOWED_GROUPS:-}"
-      DOSSIER_COOKIE_SECURE: "${DOSSIER_COOKIE_SECURE:-false}"
+      # OIDC and cookie security are UI-owned (Settings > Authentication) and
+      # persisted in PostgreSQL. Legacy DOSSIER_OIDC_*/DOSSIER_COOKIE_SECURE
+      # values in a local override are imported once at first boot only.
     secrets: *app-secrets
     <<: *hardening
     logging: *logging
@@ -325,8 +196,9 @@ services:
       # Ephemeral scratch only (upload staging mirrors, thumbnail renders):
       # the bucket is the storage of record, never this volume.
       - workcache:/data
-      # Persisted operator settings (settings.json): the API is the only
-      # writer (the setup wizard); workers/train mount it read-only.
+      # Legacy state: the OIDC state-cookie key (written by the API) and the
+      # read-only settings.json/secret archives the one-time import may read.
+      # Workers/train mount it read-only.
       - config:/config
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"]
@@ -485,9 +357,9 @@ volumes:
   # never backed up. Mounted at /data in api/worker/worker-gpu/filmcraft/
   # train; the bucket is the storage of record for every data root.
   workcache: {}
-  # Persisted operator settings: settings.json and auth state-cookie key
-  # oidc_state.key at /config (see app/config.py, app/core/oidc.py).
-  # Read-write in api only; read-only in worker/worker-gpu/filmcraft/train;
-  # never in postgres/migrate. Back it up together with pgdata (see
-  # docs/infra.md Backup and restore).
+  # Legacy/state volume: the auth state-cookie key oidc_state.key and the
+  # untouched settings.json/secret-file archives (import sources only; the
+  # live settings now live in PostgreSQL). Read-write in api only; read-only
+  # in worker/worker-gpu/filmcraft/train; never in postgres/migrate. Back it
+  # up together with pgdata (see docs/infra.md Backup and restore).
   config: {}

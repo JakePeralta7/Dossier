@@ -9,7 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Authentication (optional OIDC): env-only authorization-code + PKCE gate
+- Settings persistence and API: PostgreSQL-backed runtime settings, encrypted
+  secrets and setup state (migration `0025`) with a global revision,
+  bootstrap `DOSSIER_SETTINGS_KEY` encryption, one-time names-only legacy
+  import from `settings.json`/secret files/`DOSSIER_*` env, and read-only
+  deployment facts. `GET`/`PUT /api/settings` with section/field metadata,
+  all-or-nothing validation, revision/ETag conflicts (409), write-only
+  secrets (keep/replace/clear), restart-required metadata, and
+  `POST /api/settings/test-s3` draft probes that never persist.
+- Settings UI: grouped editable sections (storage/S3 with draft connection
+  test and model-artifact retry, matching, authentication/OIDC with
+  write-only secret and cookie-secure toggle, processing limits/retention,
+  jobs/editor) plus read-only deployment/operator facts, explicit save with
+  dirty/reset, error summary with field focus, conflict reload and
+  restart-required banners. First-run setup moved to a standalone `/setup`
+  route (full-page `FirstRunShell`), and every other route redirects there
+  until setup completes.
+- Authentication (optional OIDC): authorization-code + PKCE gate
   (default off, complete pass-through when disabled, DD1 posture unchanged),
   `auth_users`/`auth_sessions` persistence with migration `0024` (sha256
   session-token hash only, CSRF token, 12 h idle / 7 d absolute sessions),
@@ -55,6 +71,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- OIDC and cookie security are now runtime settings edited in the Settings UI
+  (client secret write-only, encrypted in PostgreSQL) instead of environment
+  variables; the settings API refuses to enable OIDC without issuer, client id
+  and redirect URI. Compose now forwards only bootstrap environment variables,
+  and the `config` volume is legacy state (OIDC state key plus import-only
+  archives).
 - Documentation/governance: README LAN-direct bind warning with the loopback override,
   `SECURITY.md` private reporting route, bug-report template requiring synthetic
   fixtures only, completed `THIRD_PARTY_NOTICES.md`, and check lists consolidated

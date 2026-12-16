@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import anyio
 
@@ -52,6 +53,42 @@ class SettingsView:
 class SettingsUpdateResult:
     view: SettingsView
     restart_required: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class BootstrapFact:
+    """One read-only deployment fact (never a secret value)."""
+
+    key: str
+    label: str
+    value: str | None
+    configured: bool
+
+
+#: Fields the OIDC gate needs before it can admit anyone. Enabling OIDC with
+#: any of them blank would lock every protected route (including the settings
+#: API) behind a fail-closed gate, so the settings API refuses that transition.
+OIDC_REQUIRED_FIELDS: tuple[str, ...] = (
+    "oidc_issuer_url",
+    "oidc_client_id",
+    "oidc_redirect_uri",
+)
+
+
+def _endpoint(url: str, *, include_path: bool = False) -> str:
+    """Return ``host[:port][/database]`` for a DSN/URL, never credentials."""
+
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        if not host:
+            return "configured"
+        port_number = parsed.port
+    except ValueError:
+        return "configured"
+    port = f":{port_number}" if port_number else ""
+    path = parsed.path.lstrip("/") if include_path else ""
+    return f"{host}{port}" + (f"/{path}" if path else "")
 
 
 def _split_update_values(
@@ -100,6 +137,66 @@ class SettingsService(BaseService):
     def _store(self) -> SettingsStoreService:
         return SettingsStoreService(self._uow, config=self._config)
 
+    def bootstrap_facts(self) -> tuple[BootstrapFact, ...]:
+        """Read-only deployment facts for the Settings page.
+
+        Values are paths, endpoints (host/port only, credentials stripped) and
+        presence booleans: never a key, password, token or DSN with userinfo.
+        """
+
+        cfg = self._config
+        editor_secret = cfg.editor_token_secret
+        return (
+            BootstrapFact("env", "Environment", cfg.env, True),
+            BootstrapFact("api_bind", "API bind", f"{cfg.api_host}:{cfg.api_port}", True),
+            BootstrapFact(
+                "database",
+                "PostgreSQL",
+                _endpoint(cfg.database_url, include_path=True),
+                True,
+            ),
+            BootstrapFact("valkey", "Valkey", _endpoint(cfg.valkey_url), True),
+            BootstrapFact("config_dir", "Config directory", str(cfg.config_dir), True),
+            BootstrapFact(
+                "ui_dir",
+                "UI directory",
+                str(cfg.ui_dir) if cfg.ui_dir is not None else None,
+                cfg.ui_dir is not None,
+            ),
+            BootstrapFact(
+                "filmcraft_ui_dir",
+                "FilmCraft UI directory",
+                str(cfg.filmcraft_ui_dir) if cfg.filmcraft_ui_dir is not None else None,
+                cfg.filmcraft_ui_dir is not None,
+            ),
+            BootstrapFact("queue_name", "Worker queue", cfg.queue_name, True),
+            BootstrapFact("worker_max_jobs", "Worker concurrency", str(cfg.worker_max_jobs), True),
+            BootstrapFact(
+                "settings_key",
+                "Settings encryption key",
+                None,
+                bool(cfg.settings_key.get_secret_value().strip()),
+            ),
+            BootstrapFact(
+                "database_password_file",
+                "Database password file",
+                None,
+                cfg.database_password_file is not None,
+            ),
+            BootstrapFact(
+                "migration_database_url",
+                "Migration database URL",
+                None,
+                cfg.migration_database_url is not None,
+            ),
+            BootstrapFact(
+                "editor_token_secret",
+                "Editor token secret",
+                None,
+                bool(editor_secret),
+            ),
+        )
+
     def _build_view(self, snapshot: Any) -> SettingsView:
         cfg = self._config
         # The live Settings object was just refreshed from the snapshot, so it
@@ -135,6 +232,27 @@ class SettingsService(BaseService):
         )
         return self._build_view(snapshot)
 
+    def _validate_oidc_transition(self, proposed: Mapping[str, Any]) -> None:
+        """Reject enabling OIDC without its required gate settings.
+
+        The gate fails closed on every protected route (including this API)
+        when enabled but incomplete, so a write that would create that state
+        is a validation error. Partial updates are checked against the current
+        effective values; disabling OIDC in the same update always passes.
+        """
+
+        cfg = self._config
+        enabled = proposed.get("oidc_enabled", cfg.oidc_enabled)
+        if not enabled:
+            return
+        errors: dict[str, str] = {}
+        for name in OIDC_REQUIRED_FIELDS:
+            value = proposed.get(name, getattr(cfg, name))
+            if not str(value or "").strip():
+                errors[name] = "required when OIDC is enabled"
+        if errors:
+            raise SettingsValidationError(errors)
+
     async def update(
         self,
         *,
@@ -153,6 +271,7 @@ class SettingsService(BaseService):
             force=True,
         )
         before_view = self._build_view(before_snapshot)
+        self._validate_oidc_transition(plain)
 
         snapshot = await store.update_settings(
             values=plain,
@@ -249,6 +368,7 @@ class SettingsService(BaseService):
 
 
 __all__ = [
+    "BootstrapFact",
     "SettingsService",
     "SettingsUpdateResult",
     "SettingsView",

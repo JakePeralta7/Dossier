@@ -198,6 +198,30 @@ async def test_get_settings_shape_metadata_values_revision_and_etag(
         assert secret_key not in body["values"]
         assert body["values"][f"{secret_key}_configured"] is False
 
+    # Read-only deployment facts: paths/endpoints/presence, never secrets.
+    facts = {fact["key"]: fact for fact in body["bootstrap"]}
+    assert {
+        "env",
+        "api_bind",
+        "database",
+        "valkey",
+        "config_dir",
+        "queue_name",
+        "worker_max_jobs",
+        "settings_key",
+        "database_password_file",
+        "migration_database_url",
+        "editor_token_secret",
+    } <= set(facts)
+    assert facts["env"]["value"] in {"dev", "prod"}
+    assert "://" not in facts["database"]["value"]
+    assert "@" not in facts["database"]["value"]
+    assert facts["settings_key"]["value"] is None
+    assert facts["settings_key"]["configured"] is True
+    assert facts["database_password_file"]["value"] is None
+    for fact in facts.values():
+        assert fact["label"]
+
     section_ids = [section["id"] for section in body["sections"]]
     assert section_ids == ["storage", "matching", "authentication", "processing", "jobs"]
     for section in body["sections"]:
@@ -1141,21 +1165,74 @@ async def test_oidc_enabled_test_s3_requires_session_and_csrf(
     _assert_no_secrets_in(ok.text, ACCESS_SENTINEL, SECRET_SENTINEL)
 
 
-async def test_oidc_misconfigured_enabled_fails_closed_live(
+async def test_oidc_enable_requires_issuer_client_and_redirect(
     client: AsyncClient,
+    uow: UnitOfWork,
 ) -> None:
-    revision = (await _get(client)).json()["revision"]
-    misconfigured = await _put(
+    initial = await _get(client)
+    revision = initial.json()["revision"]
+
+    rejected = await _put(client, revision, {"oidc_enabled": True})
+    assert rejected.status_code == 422, rejected.text
+    fields = rejected.json()["fields"]
+    assert set(fields) == {"oidc_issuer_url", "oidc_client_id", "oidc_redirect_uri"}
+    assert all("required" in message for message in fields.values())
+
+    # All-or-nothing: nothing was persisted and the revision did not move.
+    unchanged = (await _get(client)).json()
+    assert unchanged["revision"] == revision
+    assert unchanged["values"]["oidc_enabled"] is False
+
+    enabled = await _put(
         client,
         revision,
         {
+            "oidc_enabled": True,
+            "oidc_issuer_url": "https://issuer.example.test",
+            "oidc_client_id": "dossier-client",
+            "oidc_redirect_uri": "https://app.example.test/api/auth/oidc/callback",
+        },
+    )
+    assert enabled.status_code == 200, enabled.text
+    enabled_revision = enabled.json()["revision"]
+
+    # Clearing a required field while enabled is rejected too (would lock out
+    # every protected route, including this API).
+    login = await AuthService(uow).login_complete(
+        "https://issuer.example.test",
+        "subject-oidc-required-validation",
+        {"preferred_username": "alice"},
+    )
+    cleared = await _put(
+        client,
+        enabled_revision,
+        {"oidc_issuer_url": ""},
+        headers={
+            "Cookie": f"{SESSION_COOKIE}={login.session_token}",
+            CSRF_HEADER: login.csrf_token,
+        },
+    )
+    assert cleared.status_code == 422, cleared.text
+    assert set(cleared.json()["fields"]) == {"oidc_issuer_url"}
+
+
+async def test_oidc_misconfigured_enabled_fails_closed_live(
+    client: AsyncClient,
+    uow: UnitOfWork,
+) -> None:
+    # The settings API refuses to create this state (previous test), but a
+    # legacy import or a direct store write can: the gate must fail closed.
+    from app.services.settings_store import SettingsStoreService
+
+    await SettingsStoreService(uow, config=settings).update_settings(
+        values={
             "oidc_enabled": True,
             "oidc_issuer_url": "",
             "oidc_client_id": "",
             "oidc_redirect_uri": "",
         },
+        actor="test",
     )
-    assert misconfigured.status_code == 200, misconfigured.text
     blocked = await _get(client)
     assert blocked.status_code == 503, blocked.text
     assert blocked.json()["code"] == "auth_misconfigured"

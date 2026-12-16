@@ -12,6 +12,9 @@ export const QUERY_KEYS = {
   auth: {
     session: () => ["auth", "session"] as const,
   },
+  settings: {
+    view: () => ["settings", "view"] as const,
+  },
   readyz: () => ["readyz"] as const,
   dashboard: () => ["dashboard"] as const,
 

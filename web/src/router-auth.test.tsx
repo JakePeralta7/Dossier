@@ -231,7 +231,7 @@ describe("auth-enabled mode", () => {
     expect(
       await screen.findByRole("heading", { level: 2, name: "S3 object storage" }),
     ).toBeVisible();
-    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    expect(screen.getByRole("heading", { level: 1, name: "First-run setup" })).toBeVisible();
     expect(screen.queryByRole("heading", { name: "Sign in" })).not.toBeInTheDocument();
   });
 

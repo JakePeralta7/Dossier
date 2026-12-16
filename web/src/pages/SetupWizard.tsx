@@ -25,15 +25,8 @@ import {
   ModelsProgress,
   modelsErrorText,
   modelsStateOf,
+  s3ErrorText,
 } from "./settingsShared";
-
-const S3_ERROR_TEXT: Record<string, string> = {
-  unreachable: "The endpoint could not be reached. Check the URL, port and network.",
-  bucket_not_found: "The bucket was not found at this endpoint.",
-  access_denied: "The endpoint rejected the credentials.",
-  invalid_request: "The endpoint rejected the request. Check the addressing style and region.",
-  not_configured: "Endpoint, bucket and both keys are required before a test can run.",
-};
 
 const SETUP_TOKEN_FIELD_ID = "setup-token";
 
@@ -63,7 +56,17 @@ function setupPostError(err: unknown, fallback: string): SetupFormError {
   return { message: errorText(err, fallback) };
 }
 
-export function SetupWizard({ status }: { status: SetupStatus }) {
+export interface SetupWizardProps {
+  status: SetupStatus;
+  /**
+   * `embedded` keeps the historic host Settings page chrome; `page` renders
+   * the standalone `/setup` surface on the full-page `FirstRunShell`.
+   */
+  variant?: "embedded" | "page";
+}
+
+export function SetupWizard({ status, variant = "embedded" }: SetupWizardProps) {
+  const standalone = variant === "page";
   const [endpoint, setEndpoint] = useState(status.s3_endpoint_url ?? "");
   const [bucket, setBucket] = useState(status.s3_bucket ?? "");
   const [region, setRegion] = useState(status.s3_region ?? "us-east-1");
@@ -122,8 +125,7 @@ export function SetupWizard({ status }: { status: SetupStatus }) {
       if (result.ok) {
         setTestMessage("Connection succeeded: the bucket answered a read-only check.");
       } else {
-        const code = result.error_code ?? "unreachable";
-        setFormError({ message: S3_ERROR_TEXT[code] ?? "The connection test failed." });
+        setFormError({ message: s3ErrorText(result.error_code) });
       }
     } catch (err) {
       setFormError(setupPostError(err, "The connection test could not run."));
@@ -233,6 +235,33 @@ export function SetupWizard({ status }: { status: SetupStatus }) {
   const tokenError = formError?.fieldId === SETUP_TOKEN_FIELD_ID ? formError.message : undefined;
 
   if (done) {
+    const completion = (
+      <FirstRunShell
+        appName="Dossier"
+        title="Setup complete"
+        variant={variant}
+        icon={standalone ? <Cog size={22} aria-hidden /> : undefined}
+      >
+        <CompletionPanel
+          ref={completionHeadingRef}
+          title="Object storage is configured"
+          summaryItems={[
+            { label: "Endpoint", value: liveStatus.s3_endpoint_url ?? "not configured" },
+            { label: "Bucket", value: liveStatus.s3_bucket ?? "not configured" },
+            { label: "Region", value: liveStatus.s3_region ?? "not configured" },
+            { label: "Access key", value: "stored encrypted in PostgreSQL", masked: true },
+            { label: "Secret key", value: "stored encrypted in PostgreSQL", masked: true },
+          ]}
+          ctaLabel="Open Dossier"
+          onCta={() => {
+            window.location.assign("/");
+          }}
+        />
+      </FirstRunShell>
+    );
+    if (standalone) {
+      return completion;
+    }
     return (
       <PageLayout
         title="Settings"
@@ -240,25 +269,175 @@ export function SetupWizard({ status }: { status: SetupStatus }) {
         breadcrumbs={<Breadcrumbs items={[{ label: "Settings" }, { label: "Setup complete" }]} />}
         icon={<Cog className="text-fg-muted" size={22} />}
       >
-        <FirstRunShell appName="Dossier" title="Setup complete" variant="embedded">
-          <CompletionPanel
-            ref={completionHeadingRef}
-            title="Object storage is configured"
-            summaryItems={[
-              { label: "Endpoint", value: liveStatus.s3_endpoint_url ?? "not configured" },
-              { label: "Bucket", value: liveStatus.s3_bucket ?? "not configured" },
-              { label: "Region", value: liveStatus.s3_region ?? "not configured" },
-              { label: "Access key", value: "stored on the config volume", masked: true },
-              { label: "Secret key", value: "stored on the config volume", masked: true },
-            ]}
-            ctaLabel="Open Dossier"
-            onCta={() => {
-              window.location.assign("/");
-            }}
-          />
-        </FirstRunShell>
+        {completion}
       </PageLayout>
     );
+  }
+
+  const wizard = (
+    <FirstRunShell
+      appName="Dossier"
+      title="First-run setup"
+      variant={variant}
+      icon={standalone ? <Cog size={22} aria-hidden /> : undefined}
+      errorRegion={<ErrorSummary errors={summaryErrors} documentTitle="First-run setup" />}
+    >
+      <SetupStep
+        heading="S3 object storage"
+        intro={
+          <>
+            Completion saves these values and downloads the model artifacts. Dossier stores media
+            and model artifacts in an external S3 bucket. Enter the endpoint and credentials below;
+            the keys are stored encrypted in PostgreSQL and are never sent back by the API. Retrieve
+            the one-time setup token for this API boot on the host with{" "}
+            <code className="text-xs">docker compose logs api</code> and look for{" "}
+            <code className="text-xs">setup_token=</code> (restarting the API mints a new one), and
+            open this page from <code className="text-xs">localhost</code> (or an SSH tunnel) while
+            setup is pending.
+          </>
+        }
+      >
+        {modelsError ? (
+          <div className="mb-4">
+            <Alert variant="error" role="alert">
+              {modelsError}
+              <div className="mt-3">
+                <Button type="button" variant="secondary" onClick={retryComplete}>
+                  Retry
+                </Button>
+              </div>
+            </Alert>
+          </div>
+        ) : null}
+        {testMessage ? (
+          <div className="mb-4">
+            <Alert variant="success" role="status">
+              {testMessage}
+            </Alert>
+          </div>
+        ) : null}
+        {formDisabled ? (
+          <div className="mb-4">
+            <Alert variant="warn" role="status">
+              <ModelsProgress status={liveStatus} />
+            </Alert>
+          </div>
+        ) : null}
+        <form onSubmit={(event) => void complete(event)}>
+          <fieldset disabled={formDisabled} className="min-w-0 space-y-4">
+            <FormField
+              id="setup-endpoint"
+              label="Endpoint URL"
+              value={endpoint}
+              onChange={setEndpoint}
+              placeholder="s3.example.test:9000 or https://s3.example.test:9000"
+              required
+              disabled={formDisabled}
+              autoComplete="off"
+              hint="External S3-compatible endpoint (http or https; a bare host:port defaults to http)."
+            />
+            <FormField
+              id="setup-bucket"
+              label="Bucket"
+              value={bucket}
+              onChange={setBucket}
+              placeholder="media-bucket"
+              required
+              disabled={formDisabled}
+              autoComplete="off"
+            />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField
+                id="setup-region"
+                label="Region"
+                value={region}
+                onChange={setRegion}
+                placeholder="us-east-1"
+                disabled={formDisabled}
+                autoComplete="off"
+              />
+              <SelectField
+                id="setup-addressing"
+                label="Addressing style"
+                value={addressing}
+                disabled={formDisabled}
+                onChange={(value) => setAddressing(value as S3AddressingStyle)}
+                options={[
+                  { value: "path", label: "Path style" },
+                  { value: "virtual", label: "Virtual-hosted style" },
+                  { value: "auto", label: "Automatic" },
+                ]}
+              />
+            </div>
+            <FormField
+              id="setup-access-key"
+              label="Access key"
+              type="password"
+              value={accessKey}
+              onChange={setAccessKey}
+              disabled={formDisabled}
+              autoComplete="off"
+              hint={
+                status.access_key_present
+                  ? "An access key is already stored. Leave blank to keep it."
+                  : undefined
+              }
+            />
+            <FormField
+              id="setup-secret-key"
+              label="Secret key"
+              type="password"
+              value={secretKey}
+              onChange={setSecretKey}
+              disabled={formDisabled}
+              autoComplete="off"
+              hint={
+                status.secret_key_present
+                  ? "A secret key is already stored. Leave blank to keep it."
+                  : undefined
+              }
+            />
+            <FormField
+              id="setup-token"
+              label="Setup token"
+              type="password"
+              value={setupToken}
+              onChange={setSetupToken}
+              required
+              disabled={formDisabled}
+              autoComplete="off"
+              hint="One-time for this API boot; invalidated after setup."
+              error={tokenError}
+            />
+            <CheckboxField
+              id="setup-force"
+              label="Save anyway without a successful connection test"
+              checked={force}
+              onChange={setForce}
+              hint="Skips the connection test when completing setup. Models must still download to finish."
+            />
+            <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => void testConnection()}
+                loading={testing}
+                disabled={testing || formDisabled}
+              >
+                Test connection
+              </Button>
+              <Button type="submit" loading={completing} disabled={testing || formDisabled}>
+                Complete setup
+              </Button>
+            </div>
+          </fieldset>
+        </form>
+      </SetupStep>
+    </FirstRunShell>
+  );
+
+  if (standalone) {
+    return wizard;
   }
 
   return (
@@ -268,164 +447,7 @@ export function SetupWizard({ status }: { status: SetupStatus }) {
       breadcrumbs={<Breadcrumbs items={[{ label: "Settings" }, { label: "First-run setup" }]} />}
       icon={<Cog className="text-fg-muted" size={22} />}
     >
-      <FirstRunShell
-        appName="Dossier"
-        title="First-run setup"
-        variant="embedded"
-        errorRegion={<ErrorSummary errors={summaryErrors} documentTitle="First-run setup" />}
-      >
-        <SetupStep
-          heading="S3 object storage"
-          intro={
-            <>
-              Completion saves these values and downloads the model artifacts. Dossier stores media
-              and model artifacts in an external S3 bucket. Enter the endpoint and credentials
-              below; the keys are written to the config volume with restrictive file permissions and
-              are never sent back by the API. Retrieve the one-time setup token for this API boot on
-              the host with <code className="text-xs">docker compose logs api</code> and look for{" "}
-              <code className="text-xs">setup_token=</code> (restarting the API mints a new one),
-              and open this page from <code className="text-xs">localhost</code> (or an SSH tunnel)
-              while setup is pending.
-            </>
-          }
-        >
-          {modelsError ? (
-            <div className="mb-4">
-              <Alert variant="error" role="alert">
-                {modelsError}
-                <div className="mt-3">
-                  <Button type="button" variant="secondary" onClick={retryComplete}>
-                    Retry
-                  </Button>
-                </div>
-              </Alert>
-            </div>
-          ) : null}
-          {testMessage ? (
-            <div className="mb-4">
-              <Alert variant="success" role="status">
-                {testMessage}
-              </Alert>
-            </div>
-          ) : null}
-          {formDisabled ? (
-            <div className="mb-4">
-              <Alert variant="warn" role="status">
-                <ModelsProgress status={liveStatus} />
-              </Alert>
-            </div>
-          ) : null}
-          <form onSubmit={(event) => void complete(event)}>
-            <fieldset disabled={formDisabled} className="min-w-0 space-y-4">
-              <FormField
-                id="setup-endpoint"
-                label="Endpoint URL"
-                value={endpoint}
-                onChange={setEndpoint}
-                placeholder="s3.example.test:9000 or https://s3.example.test:9000"
-                required
-                disabled={formDisabled}
-                autoComplete="off"
-                hint="External S3-compatible endpoint (http or https; a bare host:port defaults to http)."
-              />
-              <FormField
-                id="setup-bucket"
-                label="Bucket"
-                value={bucket}
-                onChange={setBucket}
-                placeholder="media-bucket"
-                required
-                disabled={formDisabled}
-                autoComplete="off"
-              />
-              <div className="grid gap-4 sm:grid-cols-2">
-                <FormField
-                  id="setup-region"
-                  label="Region"
-                  value={region}
-                  onChange={setRegion}
-                  placeholder="us-east-1"
-                  disabled={formDisabled}
-                  autoComplete="off"
-                />
-                <SelectField
-                  id="setup-addressing"
-                  label="Addressing style"
-                  value={addressing}
-                  disabled={formDisabled}
-                  onChange={(value) => setAddressing(value as S3AddressingStyle)}
-                  options={[
-                    { value: "path", label: "Path style" },
-                    { value: "virtual", label: "Virtual-hosted style" },
-                    { value: "auto", label: "Automatic" },
-                  ]}
-                />
-              </div>
-              <FormField
-                id="setup-access-key"
-                label="Access key"
-                type="password"
-                value={accessKey}
-                onChange={setAccessKey}
-                disabled={formDisabled}
-                autoComplete="off"
-                hint={
-                  status.access_key_present
-                    ? "A stored access key is already on the config volume. Leave blank to keep it."
-                    : undefined
-                }
-              />
-              <FormField
-                id="setup-secret-key"
-                label="Secret key"
-                type="password"
-                value={secretKey}
-                onChange={setSecretKey}
-                disabled={formDisabled}
-                autoComplete="off"
-                hint={
-                  status.secret_key_present
-                    ? "A stored secret key is already on the config volume. Leave blank to keep it."
-                    : undefined
-                }
-              />
-              <FormField
-                id="setup-token"
-                label="Setup token"
-                type="password"
-                value={setupToken}
-                onChange={setSetupToken}
-                required
-                disabled={formDisabled}
-                autoComplete="off"
-                hint="One-time for this API boot; invalidated after setup."
-                error={tokenError}
-              />
-              <CheckboxField
-                id="setup-force"
-                label="Save anyway without a successful connection test"
-                checked={force}
-                onChange={setForce}
-                hint="Skips the connection test when completing setup. Models must still download to finish."
-              />
-              <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => void testConnection()}
-                  loading={testing}
-                  disabled={testing || formDisabled}
-                >
-                  Test connection
-                </Button>
-                <Button type="submit" loading={completing} disabled={testing || formDisabled}>
-                  Complete setup
-                </Button>
-              </div>
-            </fieldset>
-          </form>
-        </SetupStep>
-      </FirstRunShell>
+      {wizard}
     </PageLayout>
   );
 }

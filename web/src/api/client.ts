@@ -37,6 +37,9 @@ import type {
   Season,
   SeatOut,
   SeedProposals,
+  SettingsS3TestInput,
+  SettingsUpdateResult,
+  SettingsView,
   SetupStatus,
   Show,
   ShowDetail,
@@ -344,6 +347,20 @@ export const api = {
     }),
   testS3Setup: (input: Omit<SetupS3Input, "force">, token: string) =>
     setupRequest<S3ConnectionTest>("/setup/test-s3", token, input, API_SETUP_TIMEOUT_MS),
+
+  // Unified settings API (PostgreSQL-backed). Secrets stay write-only: the
+  // view carries configured booleans only and updates omit them unless the
+  // operator replaces or explicitly clears one.
+  getSettings: (signal?: AbortSignal) => request<SettingsView>("/api/settings", { signal }),
+  updateSettings: (revision: number, values: Record<string, unknown>) =>
+    jsonRequest<SettingsUpdateResult>("/api/settings", "PUT", { revision, values }),
+  testS3Settings: (input: SettingsS3TestInput) =>
+    request<S3ConnectionTest>("/api/settings/test-s3", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      timeout: API_SETUP_TIMEOUT_MS,
+    }),
   completeSetup: (input: SetupS3Input, token: string) =>
     setupRequest<SetupStatus & { ok: boolean }>(
       "/setup/complete",

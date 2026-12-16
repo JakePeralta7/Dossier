@@ -52,10 +52,12 @@ Voiceprints and faceprints are biometric templates:
 ## Masters and derived artifacts
 
 - Masters, labels, analysis output and model weights live in the single external S3 bucket
-  (the `datasets`, `models`, `runs`, `exports` and resources prefixes); the database and the
-  persisted operator settings live in the `pgdata` and `config` volumes. Bucket objects and
-  both volumes are gitignored by construction and never part of an image or a release artifact.
-  Back up `pgdata`, the `config` volume and the bucket together, consistently.
+  (the `datasets`, `models`, `runs`, `exports` and resources prefixes); the database, runtime
+  settings and encrypted secrets live in the `pgdata` volume, while `config` holds only
+  legacy archives and the OIDC state-cookie key. Bucket objects and both volumes are
+  gitignored by construction and never part of an image or a release artifact.
+  Back up `pgdata`, the `config` volume, the bucket and `DOSSIER_SETTINGS_KEY` together,
+  consistently.
 - The release terms of the podcast masters govern the dataset. Do not publish them.
 - Episodes are created only by uploading files; Dossier PUTs each master into
   the bucket under the episode workspace prefix at ingest, and the bucket copy
@@ -67,8 +69,9 @@ Voiceprints and faceprints are biometric templates:
 
 ## Retention
 
-- `DOSSIER_EXPORTS_RETENTION_DAYS` sets the export retention window (default 30 days;
-  `0` keeps every export). There is no general retention knob for other data.
+- The export retention setting (Settings > Limits & retention, default 30 days;
+  `0` keeps every export) sets the export retention window. There is no general
+  retention knob for other data.
 - A `gc` command (M2+) removes stale `analysis/` output and old runs. It never deletes labels
   without explicit confirmation.
 - The `gc_resources`/`gc_exports` sweeps apply the same retention windows in object-store
@@ -80,8 +83,9 @@ Voiceprints and faceprints are biometric templates:
 ## Encryption and access
 
 - Encryption at rest for `pgdata`, the `config` volume, the bucket and backups is the
-  operator's responsibility. Use full-disk/volume encryption or an encrypted filesystem;
-  Dossier does not implement application level encryption.
+  operator's responsibility. Use full-disk/volume encryption or an encrypted filesystem.
+  Runtime secrets (S3 keys, OIDC client secret) are additionally encrypted at rest in
+  PostgreSQL with `DOSSIER_SETTINGS_KEY`; other data has no application-level encryption.
 - The `api` port defaults to a **LAN-direct bind**
   (`${API_BIND_HOST:-0.0.0.0}:8000`, DD1): any device that can reach the host on the LAN
   (or VPN) can reach the app. Treat the LAN as the trust boundary; do not port-forward
@@ -144,10 +148,10 @@ Voiceprints and faceprints are biometric templates:
 ## Operator checklist
 
 1. Record consent before enrolling a person.
-2. Keep secret files (`secrets/postgres_password`, the config-volume S3 key files), dumps and
-   volumes out of git and off shared drives. There is no env file to protect — do not create one;
-   secrets are never committed and never printed.
+2. Keep secrets (`secrets/postgres_password`, `DOSSIER_SETTINGS_KEY`), dumps and volumes out of
+   git and off shared drives. There is no env file to protect — do not create one; secrets are
+   never committed and never printed.
 3. Verify volume encryption and backup restoration at least once per deployment.
-4. Review `DOSSIER_EXPORTS_RETENTION_DAYS` and run the `gc_exports`/`gc_resources` jobs on a schedule.
+4. Review export/resource retention in Settings and run the `gc_exports`/`gc_resources` jobs on a schedule.
 5. Before any migration: dump, then migrate, then run schema checks.
 6. Before any export: confirm consent and that no biometric rows are included.

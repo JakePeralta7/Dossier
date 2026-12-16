@@ -25,45 +25,72 @@ editor at `/editor/` and runs FilmCraft CLI build jobs; see
 >
 > See [docs/infra.md (Published bind (DD1))](docs/infra.md#published-bind-dd1).
 
-There is no env file. Create the Postgres password secret, bring the stack up, and the API
-boots in first-run setup mode; the setup wizard collects the S3 settings (endpoint, bucket,
-region, addressing style and the key pair) and persists them on the config volume:
+There is no env file. Create the Postgres password secret and a settings encryption key,
+bring the stack up, and the API boots in first-run setup mode; the standalone `/setup` page
+collects the S3 settings (endpoint, bucket, region, addressing style and the key pair) and
+stores them in PostgreSQL:
 
 ```bash
 mkdir -p secrets
 printf '%s' 'devpassword' > secrets/postgres_password   # any strong value; keep mode 600
 chmod 600 secrets/postgres_password
+export DOSSIER_SETTINGS_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
 git submodule update --init --recursive
 docker compose -f compose.yaml -f compose.dev.yaml up --build
+# PowerShell: $env:DOSSIER_SETTINGS_KEY = python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Then open <http://localhost:8000> (you land on the wizard) and retrieve the per-boot setup
-token from the API logs (it is minted in memory at boot and logged once; it dies with the
-process, and restarting the API mints and logs a new one):
+`DOSSIER_SETTINGS_KEY` (>= 32 characters) encrypts UI-managed secrets at rest in
+PostgreSQL. Keep it with your database backup: losing it makes the stored S3/OIDC secrets
+unreadable, and rotating it means re-entering them in Settings.
+
+Then open <http://localhost:8000> (every route redirects to `/setup` until setup completes)
+and retrieve the per-boot setup token from the API logs (it is minted in memory at boot and
+logged once; it dies with the process, and restarting the API mints and logs a new one):
 
 ```bash
 docker compose logs api   # find the setup_token=<token> line from this boot
 ```
 
 Enter the token plus your S3 endpoint/bucket/region/addressing and access keys in the wizard
-and complete setup. The key pair is written mode-600 onto the config volume — never as
-environment values and never committed anywhere. `postgres` reads `secrets/postgres_password`
-(gitignored) on first init and the API and workers receive it as a Compose file secret.
-Changing it later does not change an already-initialized database password; use `ALTER ROLE`.
+and complete setup. Values are stored in PostgreSQL (`settings_values`,
+`settings_secrets` encrypted) — never as environment values and never committed anywhere.
+`postgres` reads `secrets/postgres_password` (gitignored) on first init and the API and
+workers receive it as a Compose file secret. Changing it later does not change an
+already-initialized database password; use `ALTER ROLE`.
 
-- UI: <http://localhost:8000/ui/> (the wizard until setup completes)
+- UI: <http://localhost:8000/ui/> (redirects to `/setup` until setup completes)
 - Health: <http://localhost:8000/health> (always 200, including during setup)
 - Readiness: <http://localhost:8000/readyz> (503 with canonical `{status, checks}` plus
   legacy `setup_complete: false` until setup completes; afterwards also 503 until the live
   S3 config is configured, then the
   Postgres/Valkey dependency checks)
 
-Background knobs (backends, thresholds, pool sizes) are **environment variables**, not a
-file: set them in the host shell and Compose interpolates them into `x-app-env` with the
-defaults from `app/config.py`, or set them per service in a local Compose override. The
-operator S3 settings normally come from the wizard-written persisted file;
-`DOSSIER_S3_*` environment variables override it when set
-(env > persisted > defaults). See [docs/infra.md](docs/infra.md#configuration).
+Configuration has two classes:
+
+- **Bootstrap (env-only, never editable in the UI):** Postgres DSN/password file, Valkey
+  URL, `DOSSIER_SETTINGS_KEY`, DB pool knobs, per-worker queue/concurrency and the editor
+  capability secret. These reach containers through Compose's `x-app-env` anchor; see
+  [docs/infra.md](docs/infra.md#configuration).
+- **Runtime settings (UI-owned):** S3, OIDC, matching thresholds, ASR/backends, model and
+  data paths, limits, retention, queue tuning, cookie security and trusted hosts. Edit
+  them at `/settings` (or through `/api/settings`); they persist in PostgreSQL. Legacy
+  `DOSSIER_*` env vars and `settings.json` are imported once and then ignored.
+
+| Bootstrap variable | Purpose |
+|---|---|
+| `DOSSIER_ENV` | `dev`/`prod` startup checks |
+| `DOSSIER_DATABASE_URL`, `DOSSIER_DATABASE_PASSWORD_FILE` | PostgreSQL DSN + file secret |
+| `DOSSIER_VALKEY_URL` | Valkey/Redis connection |
+| `DOSSIER_SETTINGS_KEY` | Encrypts stored secrets (back it up) |
+| `DOSSIER_CONFIG_DIR` | Legacy state/import directory |
+| `DOSSIER_DB_*` | Connection-pool bootstrap |
+| `DOSSIER_QUEUE_NAME`, `DOSSIER_WORKER_MAX_JOBS` | Per-worker queue/concurrency wiring |
+| `DOSSIER_EDITOR_TOKEN_SECRET` | Editor capability HMAC secret |
+| `DOSSIER_RUNS_DIR` | Train-only scratch root |
+
+See [docs/infra.md](docs/infra.md#configuration) for the full bootstrap list and
+[docs/storage.md](docs/storage.md#runtime-settings-in-postgresql) for the settings store.
 
 If C: is small, keep Docker's volumes on another drive:
 
@@ -79,43 +106,35 @@ ingest, while analysis and labels live in the bucket workspace. See
 ## Authentication (optional OIDC)
 
 Dossier ships an optional OpenID Connect authorization-code + PKCE gate. It is **disabled by
-default**: with `DOSSIER_OIDC_ENABLED=false` the gate is a complete pass-through (no
+default**: with OIDC disabled the gate is a complete pass-through (no
 cookies, headers or route changes) and the DD1 LAN-direct posture above is unchanged. Enable
 it to harden an instance that will be reached by untrusted clients; it is not a substitute
 for network controls.
 
-Auth settings are **environment-only** (never written to `settings.json`) and Compose
-forwards them to the `api` service only, so the client secret never reaches worker
-containers. Compose interpolates them from the host shell with the defaults below:
+Auth settings are **UI-owned** (Settings > Authentication, or `PUT /api/settings`) and
+stored in PostgreSQL; the client secret is write-only and encrypted with
+`DOSSIER_SETTINGS_KEY`. The legacy `DOSSIER_OIDC_*`/`DOSSIER_COOKIE_SECURE` env vars are
+one-time import sources only.
 
-| Variable | Default | Meaning |
+| Setting | Default | Meaning |
 |---|---|---|
-| `DOSSIER_OIDC_ENABLED` | `false` | Enables the OIDC auth gate. Off = unchanged unauthenticated LAN behavior (DD1). |
-| `DOSSIER_OIDC_ISSUER_URL` | empty | Provider issuer URL; discovery is fetched at `<issuer>/.well-known/openid-configuration` and its `issuer` must match exactly. Required when enabled. |
-| `DOSSIER_OIDC_CLIENT_ID` | empty | OIDC client id. Required when enabled. |
-| `DOSSIER_OIDC_CLIENT_SECRET` | empty | Optional confidential-client secret; blank for public PKCE clients. Never logged. |
-| `DOSSIER_OIDC_REDIRECT_URI` | empty | Exact callback URL registered with the provider, e.g. `https://dossier.example.test/api/auth/oidc/callback`. Required when enabled. |
-| `DOSSIER_OIDC_ALLOWED_GROUPS` | empty | Comma-separated allowed groups, evaluated from the validated id_token's `groups` claim only. Blank permits any authenticated subject. |
-| `DOSSIER_COOKIE_SECURE` | `false` | `true` always sets the `Secure` flag on auth cookies; `false` sets it only when the request scheme is `https`. Set `true` behind a TLS-terminating reverse proxy. |
+| OIDC enabled | off | Enables the OIDC auth gate. Off = unchanged unauthenticated LAN behavior (DD1). |
+| Issuer URL | empty | Provider issuer URL; discovery is fetched at `<issuer>/.well-known/openid-configuration` and its `issuer` must match exactly. Required when enabled. |
+| Client ID | empty | OIDC client id. Required when enabled. |
+| Client secret | not set | Optional confidential-client secret; not needed for public PKCE clients. Write-only: leave blank to keep, type to replace, Clear to remove. Never returned or logged. |
+| Redirect URI | empty | Exact callback URL registered with the provider, e.g. `https://dossier.example.test/api/auth/oidc/callback`. Required when enabled. |
+| Allowed groups | empty | Comma-separated allowed groups, evaluated from the validated id_token's `groups` claim only. Blank permits any authenticated subject. |
+| Secure cookies | off | On always sets the `Secure` flag on auth cookies; off sets it only when the request scheme is `https`. Enable behind a TLS-terminating reverse proxy. |
 
-Example local override (generic provider values only):
-
-```bash
-DOSSIER_OIDC_ENABLED=true \
-DOSSIER_OIDC_ISSUER_URL=https://idp.example.test/realms/dossier \
-DOSSIER_OIDC_CLIENT_ID=dossier \
-DOSSIER_OIDC_CLIENT_SECRET='<client-secret>' \
-DOSSIER_OIDC_REDIRECT_URI=https://dossier.example.test/api/auth/oidc/callback \
-DOSSIER_OIDC_ALLOWED_GROUPS=dossier-operators \
-DOSSIER_COOKIE_SECURE=true \
-docker compose -f compose.yaml -f compose.dev.yaml up -d
-```
-
-Enabling requires `DOSSIER_OIDC_ENABLED=true` plus non-blank issuer URL, client id and
-redirect URI (the secret is optional). A misconfigured enabled auth **fails closed**:
-protected API routes answer 503 `auth_misconfigured` (WebSockets close 1008 before
-accept), the session probe answers 200 with `auth_enabled: true, authenticated: false`,
-login answers 503, and the startup warning names only the missing setting names.
+The settings API and UI require a non-blank issuer URL, client id and redirect URI before
+OIDC can be enabled (and while it stays enabled); the secret is optional. A misconfigured
+stored auth (legacy import or direct database write) **fails closed**: protected API routes
+answer 503 `auth_misconfigured` (WebSockets close 1008 before accept), the session probe
+answers 200 with `auth_enabled: true, authenticated: false`, login answers 503, and the
+startup warning names only the missing setting names. Because the gate also covers
+`/api/settings`, recovery from that state is done in PostgreSQL
+(`settings_values`: disable OIDC or fill the missing values, then bump
+`settings_state.revision`; the live refresh applies it without restart).
 
 Endpoints and behavior:
 
@@ -157,15 +176,12 @@ notes.
 
 ```bash
 uv sync --extra dev
-# Host runs ALWAYS boot in setup mode until first-run setup completes: setting
-# DOSSIER_S3_* env vars alone does not complete setup (setup_complete reads
-# only the persisted marker). Point DOSSIER_CONFIG_DIR at a writable directory
-# first - on Windows the default config dir is C:\config, which marker
-# writes usually cannot use - then either complete the wizard once (it writes
-# <config_dir>/settings.json, the marker, and the key files; the per-boot
-# one-time token is in memory only, logged once as setup_token=<token>) or
-# write that settings.json yourself with a setup_completed_at marker, as
-# tests/conftest.py does for the suite.
+# Host runs need PostgreSQL (settings, secrets and setup state live there) and
+# DOSSIER_SETTINGS_KEY (>= 32 chars) to store secrets. They ALWAYS boot in setup
+# mode until first-run setup completes; legacy DOSSIER_S3_* env vars alone do
+# not complete setup (setup_complete reads the PostgreSQL marker). Complete the
+# /setup wizard once, or seed the marker as tests/conftest.py does. Legacy
+# <config_dir>/settings.json and secret files are imported once if present.
 # See docs/storage.md#first-run-setup-wizard-phase-3b
 uv run uvicorn app.main:app --reload --port 8000   # JSON root when no UI build
 cd web && pnpm install && pnpm run build           # writes web/dist

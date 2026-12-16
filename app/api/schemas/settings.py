@@ -56,6 +56,19 @@ class SettingSectionOut(APIModel):
     groups: list[SettingGroupOut]
 
 
+class BootstrapFactOut(APIModel):
+    """One read-only deployment fact: path, endpoint or presence status.
+
+    Secret values never appear: presence-only facts carry ``value=None`` and a
+    ``configured`` boolean.
+    """
+
+    key: str
+    label: str
+    value: str | None = None
+    configured: bool = True
+
+
 class SettingsOut(APIModel):
     """Effective non-secret settings plus metadata, revision and ETag.
 
@@ -71,6 +84,8 @@ class SettingsOut(APIModel):
     updated_by: str | None = None
     sections: list[SettingSectionOut]
     values: dict[str, Any]
+    #: Read-only deployment/bootstrap facts (paths, endpoints, presence).
+    bootstrap: list[BootstrapFactOut] = Field(default_factory=list)
     s3_access_key_configured: bool = False
     s3_secret_key_configured: bool = False
     oidc_client_secret_configured: bool = False
@@ -161,6 +176,7 @@ class SettingsS3TestRequest(APIModel):
 
 
 __all__ = [
+    "BootstrapFactOut",
     "SettingFieldOut",
     "SettingGroupOut",
     "SettingSectionOut",

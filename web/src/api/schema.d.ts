@@ -1948,6 +1948,26 @@ export interface components {
             paths?: string | null;
         };
         /**
+         * BootstrapFactOut
+         * @description One read-only deployment fact: path, endpoint or presence status.
+         *
+         *     Secret values never appear: presence-only facts carry ``value=None`` and a
+         *     ``configured`` boolean.
+         */
+        BootstrapFactOut: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Value */
+            value?: string | null;
+            /**
+             * Configured
+             * @default true
+             */
+            configured: boolean;
+        };
+        /**
          * CarryoverConfirmIn
          * @description Confirm selected carry-over pairs; ``attested`` is always required.
          *
@@ -3724,6 +3744,8 @@ export interface components {
             values: {
                 [key: string]: unknown;
             };
+            /** Bootstrap */
+            bootstrap?: components["schemas"]["BootstrapFactOut"][];
             /**
              * S3 Access Key Configured
              * @default false
@@ -3781,6 +3803,8 @@ export interface components {
             values: {
                 [key: string]: unknown;
             };
+            /** Bootstrap */
+            bootstrap?: components["schemas"]["BootstrapFactOut"][];
             /**
              * S3 Access Key Configured
              * @default false

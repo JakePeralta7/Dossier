@@ -143,17 +143,21 @@ the unfrozen `uv sync --extra dev` in Commands is the local dev setup.
 - Every API error uses the single `ErrorOut` shape
   (`app/api/schemas/errors.py`); routers document real statuses with
   `responses=errors(...)`.
-- There is no env file and the app never reads one: background knobs are
-  environment variables (defaults in `app/config.py`); operator S3
-  settings persist via the setup wizard on the `config` volume. Never
-  commit secrets.
-- Optional OIDC auth is environment-only and default OFF
-  (`DOSSIER_OIDC_ENABLED`, issuer URL, client id, optional client secret,
-  redirect URI, allowed-groups CSV, `DOSSIER_COOKIE_SECURE`; forwarded to
-  `api` only, never in `PERSISTED_FIELDS`/`settings.json`). Disabled is a
-  complete gate pass-through (DD1 unchanged); enabled but missing required
-  settings fails closed (503 `auth_misconfigured` on protected API routes,
-  WebSocket 1008). Persistence is
+- There is no env file and the app never reads one. Configuration is split
+  (ADR 0009): bootstrap env-only (DB DSN/password file, Valkey URL,
+  `DOSSIER_SETTINGS_KEY`, pool/bind/paths, per-worker queue wiring) versus
+  UI-owned runtime settings persisted in PostgreSQL (`settings_values`,
+  encrypted `settings_secrets`, `settings_state` revision; migration `0025`)
+  and edited at `/settings` through `/api/settings`. Legacy env,
+  `settings.json` and secret files are imported once, names-only, and never
+  override the store. First-run setup is the standalone `/setup` route.
+  Never commit secrets.
+- Optional OIDC auth is default OFF and configured in Settings
+  (PostgreSQL; client secret encrypted with `DOSSIER_SETTINGS_KEY`).
+  Disabled is a complete gate pass-through (DD1 unchanged); enabled but
+  missing required settings fails closed (503 `auth_misconfigured` on
+  protected API routes, WebSocket 1008), and the settings API rejects
+  enabling it without issuer/client id/redirect URI. Persistence is
   `auth_users` (unique issuer+subject) and `auth_sessions` (sha256 token
   hash + CSRF token) added by migration `0024`; no local passwords and no
   roles. The state-cookie HMAC key is `<config_dir>/oidc_state.key` on the

@@ -1,19 +1,176 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { HttpResponse, http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
-import type { OperatorSettings, SetupStatus } from "../api/types";
-import { resolveWidgetSlots } from "../core/registry";
+import type { OperatorSettings, SettingField, SettingsView, SetupStatus } from "../api/types";
 import { expectNoSeriousAxeViolations } from "../test/axe";
 import { renderWithQuery as render } from "../test/query";
 import { server } from "../test/server";
-import { ModelArtifacts } from "./ModelArtifacts";
-import { OPERATOR_SECTIONS, SettingsPage } from "./SettingsPage";
-import { SetupWizard } from "./SetupWizard";
+import { SettingsPage } from "./SettingsPage";
 
-function makeStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {
+// --------------------------------------------------------------- fixtures
+
+function field(key: string, overrides: Partial<SettingField> = {}): SettingField {
+  return {
+    key,
+    label: overrides.label ?? key,
+    description: overrides.description ?? `Help for ${key}.`,
+    type: overrides.type ?? "string",
+    secret: overrides.secret ?? false,
+    restart_required: overrides.restart_required ?? false,
+    restart_processes: overrides.restart_processes ?? [],
+    ...overrides,
+  } as SettingField;
+}
+
+const SECTIONS = [
+  {
+    id: "storage",
+    label: "Storage",
+    description: "Object storage, model artifacts and data directories.",
+    groups: [
+      {
+        id: "s3",
+        label: "S3 object storage",
+        description: "Endpoint, bucket and credentials.",
+        fields: [
+          field("s3_endpoint_url", { label: "S3 endpoint URL" }),
+          field("s3_bucket", { label: "S3 bucket" }),
+          field("s3_region", { label: "S3 region" }),
+          field("s3_addressing_style", {
+            label: "S3 addressing style",
+            type: "enum",
+            options: ["path", "virtual", "auto"],
+          }),
+          field("s3_access_key", { label: "S3 access key", type: "secret", secret: true }),
+          field("s3_secret_key", { label: "S3 secret key", type: "secret", secret: true }),
+        ],
+      },
+      {
+        id: "paths",
+        label: "Data and cache directories",
+        description: "Root directories.",
+        fields: [
+          field("models_dir", {
+            label: "Models directory",
+            type: "path",
+            restart_required: true,
+            restart_processes: ["worker"],
+          }),
+        ],
+      },
+    ],
+  },
+  {
+    id: "matching",
+    label: "Matching and identity",
+    description: "Thresholds.",
+    groups: [
+      {
+        id: "thresholds",
+        label: "Decision thresholds",
+        description: "Match floors and margins.",
+        fields: [
+          field("match_floor", { label: "Voice match floor", type: "number", min: 0, max: 1 }),
+        ],
+      },
+    ],
+  },
+  {
+    id: "authentication",
+    label: "Authentication and access",
+    description: "OIDC and cookie access.",
+    groups: [
+      {
+        id: "oidc",
+        label: "Single sign-on (OIDC)",
+        description: "Optional OIDC gate.",
+        fields: [
+          field("oidc_enabled", { label: "OIDC enabled", type: "bool" }),
+          field("oidc_issuer_url", { label: "OIDC issuer URL" }),
+          field("oidc_client_id", { label: "OIDC client ID" }),
+          field("oidc_client_secret", {
+            label: "OIDC client secret",
+            type: "secret",
+            secret: true,
+          }),
+          field("oidc_redirect_uri", { label: "OIDC redirect URI" }),
+          field("oidc_allowed_groups", { label: "OIDC allowed groups", type: "list" }),
+        ],
+      },
+      {
+        id: "access",
+        label: "Session and host access",
+        description: "Cookie flag.",
+        fields: [field("cookie_secure", { label: "Secure cookies", type: "bool" })],
+      },
+    ],
+  },
+  {
+    id: "jobs",
+    label: "Jobs and editor",
+    description: "Queue routing.",
+    groups: [
+      {
+        id: "queues",
+        label: "Queues, leases and websockets",
+        description: "Queue names.",
+        fields: [
+          field("queue_names", {
+            label: "Queue names",
+            restart_required: true,
+            restart_processes: ["worker"],
+          }),
+          field("lock_ttl_ms", { label: "GPU lease TTL (ms)", type: "number", min: 0 }),
+        ],
+      },
+    ],
+  },
+];
+
+const DEFAULT_VALUES: Record<string, unknown> = {
+  s3_endpoint_url: "https://s3.example.test:9000",
+  s3_bucket: "media-bucket",
+  s3_region: "us-east-1",
+  s3_addressing_style: "path",
+  s3_access_key_configured: true,
+  s3_secret_key_configured: false,
+  oidc_client_secret_configured: false,
+  models_dir: "/data/models",
+  match_floor: 0.65,
+  oidc_enabled: false,
+  oidc_issuer_url: "",
+  oidc_client_id: "",
+  oidc_redirect_uri: "",
+  oidc_allowed_groups: [],
+  cookie_secure: false,
+  queue_names: "cpu,gpu:0",
+  lock_ttl_ms: 300000,
+};
+
+function makeView({ values, sections, ...rest }: Partial<SettingsView> = {}): SettingsView {
+  return {
+    revision: 7,
+    etag: '"settings-7"',
+    updated_at: "2026-12-16T10:00:00Z",
+    updated_by: "local",
+    sections: sections ?? SECTIONS,
+    values: { ...DEFAULT_VALUES, ...values },
+    s3_access_key_configured: true,
+    s3_secret_key_configured: false,
+    oidc_client_secret_configured: false,
+    secret_errors: {},
+    bootstrap: [
+      { key: "database", label: "PostgreSQL", value: "postgres:5432/dossier", configured: true },
+      { key: "settings_key", label: "Settings encryption key", value: null, configured: true },
+    ],
+    ...rest,
+  };
+}
+
+function makeSetupStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {
   return {
     setup_complete: true,
     s3_configured: true,
@@ -64,31 +221,11 @@ function makeOperator(overrides: Partial<OperatorSettings> = {}): OperatorSettin
   };
 }
 
-function serveSettings({
-  status = makeStatus(),
-  operator = makeOperator(),
-  operatorFails = false,
-  downloadedStatus,
-}: {
-  status?: SetupStatus;
-  operator?: OperatorSettings;
-  operatorFails?: boolean;
-  downloadedStatus?: SetupStatus;
-} = {}) {
+function serveSettings(view: SettingsView = makeView()) {
   server.use(
-    // 404 from /setup/status is how a completed setup signals itself.
-    http.get("/setup/status", () =>
-      HttpResponse.json({ code: "HTTPError", detail: "Not Found" }, { status: 404 }),
-    ),
-    http.get("/api/settings/s3", () => HttpResponse.json(status)),
-    http.get("/api/settings/operator", () =>
-      operatorFails
-        ? HttpResponse.json({ code: "HTTPError", detail: "operator unavailable" }, { status: 503 })
-        : HttpResponse.json(operator),
-    ),
-    http.post("/api/settings/download-models", () =>
-      HttpResponse.json(downloadedStatus ?? makeStatus()),
-    ),
+    http.get("/api/settings", () => HttpResponse.json(view)),
+    http.get("/api/settings/s3", () => HttpResponse.json(makeSetupStatus())),
+    http.get("/api/settings/operator", () => HttpResponse.json(makeOperator())),
   );
 }
 
@@ -102,300 +239,344 @@ function renderSettings() {
   );
 }
 
-describe("SettingsPage operator facts", () => {
-  // Only the S3 card + bucket-count logic is pinned here; the per-field
-  // operator inventory (headings, backend strings, threshold echoes) is
-  // render trivia. The deleted-row absence asserts stay as regression
-  // guards against the removed fields/path creeping back.
-  it("renders the S3 card with a complete bucket count and no download button", async () => {
-    serveSettings();
-    renderSettings();
-
-    expect(await screen.findByText("Object storage (S3)")).toBeVisible();
-    expect(await screen.findByText("media-bucket")).toBeVisible();
-    // Complete model state is unchanged: count shown, no download button.
-    expect(screen.getByText("19 artifacts in bucket")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Download models" })).not.toBeInTheDocument();
-
-    // Deleted rows must stay deleted (cleanup-regression guards).
-    expect(screen.queryByText("0.25")).not.toBeInTheDocument();
-    expect(screen.queryByText("/data/models")).not.toBeInTheDocument();
-    expect(screen.queryByText("Models directory")).not.toBeInTheDocument();
-    expect(screen.queryByText("Voice AS-norm")).not.toBeInTheDocument();
-    expect(screen.queryByText("Voice QMF k")).not.toBeInTheDocument();
-  });
-
-  it("shows partial bucket state with counts and the download button", async () => {
-    const user = userEvent.setup();
-    serveSettings({
-      status: makeStatus({ models_state: "partial", models_total: 19, models_done: 3 }),
-    });
-    renderSettings();
-
-    expect(await screen.findByText("3 of 19 artifacts in bucket")).toBeVisible();
-    expect(
-      screen.queryByText("No model artifacts detected in the bucket yet."),
-    ).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Download models" }));
-
-    expect(await screen.findByText("19 artifacts in bucket")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Download models" })).not.toBeInTheDocument();
-  });
-
-  it("does not fetch operator facts when the initial setup load fails", async () => {
-    let operatorCalls = 0;
-    server.use(
-      http.get("/setup/status", () =>
-        HttpResponse.json({ code: "HTTPError", detail: "status exploded" }, { status: 500 }),
-      ),
-      http.get("/api/settings/operator", () => {
-        operatorCalls += 1;
-        return HttpResponse.json(makeOperator());
-      }),
-    );
-    renderSettings();
-
-    expect(await screen.findByText("status exploded")).toBeVisible();
-    expect(screen.getByText("Object storage (S3)")).toBeVisible();
-    // No second, stacked alert from an operator fetch on a failed load.
-    expect(operatorCalls).toBe(0);
-    expect(screen.queryByText("Language & speech")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
-  });
-
-  it("renders operator sections in declared slot order from the pure row builders", async () => {
-    serveSettings();
-    renderSettings();
-
-    expect(await screen.findByText("Language & speech")).toBeVisible();
-    const slots = resolveWidgetSlots(OPERATOR_SECTIONS, makeOperator());
-    expect(slots.map((slot) => slot.id)).toEqual(["language", "thresholds", "backends", "limits"]);
-    expect(slots.map((slot) => slot.label)).toEqual([
-      "Language & speech",
-      "Matching thresholds",
-      "Backends",
-      "Limits & queues",
-    ]);
-    for (const slot of slots) {
-      expect(slot.a11y.headingLevel).toBe(2);
-      expect(slot.a11y.keyboard).toEqual([]);
-      expect(slot.a11y.motion).toBe("none");
-      expect(slot.a11y.liveRegion).toBe("none");
-    }
-    // Every section's rows come from its existing pure row builder.
-    expect(screen.getByText("faster-whisper")).toBeVisible();
-    expect(screen.getByText("0.65")).toBeVisible();
-    expect(screen.getByText("yunet-detector")).toBeVisible();
-    expect(screen.getByText("cpu,gpu:0")).toBeVisible();
-    expect(screen.queryByText("Voice AS-norm")).not.toBeInTheDocument();
-
-    const headings = slots.map((slot) =>
-      screen.getByRole("heading", { level: 2, name: slot.label }),
-    );
-    for (let index = 1; index < headings.length; index += 1) {
-      expect(
-        headings[index - 1]?.compareDocumentPosition(headings[index] as Node) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-    }
-  });
-
-  it("keeps the S3 card when the operator facts fail to load", async () => {
-    serveSettings({ operatorFails: true });
-    renderSettings();
-
-    expect(await screen.findByText("Object storage (S3)")).toBeVisible();
-    expect(await screen.findByText("media-bucket")).toBeVisible();
-    expect(await screen.findByText("operator unavailable")).toBeVisible();
-    expect(screen.queryByText("Language & speech")).not.toBeInTheDocument();
-    expect(screen.queryByText("Matching thresholds")).not.toBeInTheDocument();
-  });
-});
-
-function makeIncompleteStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {
-  return makeStatus({
-    setup_complete: false,
-    s3_configured: false,
-    s3_endpoint_url: null,
-    s3_bucket: null,
-    s3_region: null,
-    s3_addressing_style: null,
-    access_key_present: false,
-    secret_key_present: false,
-    models_state: "not_started",
-    models_total: 0,
-    models_done: 0,
-    ...overrides,
-  });
+interface PutCapture {
+  revision?: number;
+  values?: Record<string, unknown>;
 }
 
-interface CapturedSetupPost {
-  tokenHeader: string | null;
-  body: Record<string, unknown> | null;
-}
-
-function serveSetup(
-  {
-    testS3,
-    complete,
-    captured,
-  }: {
-    testS3?: () => Response;
-    complete?: () => Response;
-    captured: { test?: CapturedSetupPost; complete?: CapturedSetupPost };
-  } = { captured: {} },
+function servePut(
+  capture: PutCapture,
+  respond: () => Response = () => HttpResponse.json(makeView({ revision: 8 })),
 ) {
   server.use(
-    http.get("/setup/status", () => HttpResponse.json(makeIncompleteStatus())),
-    http.post("/setup/test-s3", async ({ request }) => {
-      captured.test = {
-        tokenHeader: request.headers.get("x-setup-token"),
-        body: (await request.clone().json()) as Record<string, unknown>,
+    http.put("/api/settings", async ({ request }) => {
+      const body = (await request.clone().json()) as {
+        revision: number;
+        values: Record<string, unknown>;
       };
-      return testS3 ? testS3() : HttpResponse.json({ ok: true, error_code: null });
-    }),
-    http.post("/setup/complete", async ({ request }) => {
-      captured.complete = {
-        tokenHeader: request.headers.get("x-setup-token"),
-        body: (await request.clone().json()) as Record<string, unknown>,
-      };
-      return complete ? complete() : HttpResponse.json({ ...makeStatus(), ok: true });
+      capture.revision = body.revision;
+      capture.values = body.values;
+      return respond();
     }),
   );
 }
 
-async function fillSetupForm(
-  user: ReturnType<typeof userEvent.setup>,
-  { token = "setup-token-value" }: { token?: string } = {},
-) {
-  await user.type(screen.getByLabelText("Endpoint URL"), "https://s3.example.test:9000");
-  await user.type(screen.getByLabelText("Bucket"), "media-bucket");
-  await user.type(screen.getByLabelText("Access key"), "test-access-key");
-  await user.type(screen.getByLabelText("Secret key"), "test-secret-key");
-  await user.type(screen.getByLabelText("Setup token"), token);
-}
+// ------------------------------------------------------------------ tests
 
-describe("SettingsPage first-run setup", () => {
-  it("renders the embedded setup section under the Settings heading", async () => {
-    serveSetup();
+describe("SettingsPage rendering", () => {
+  it("renders every server group and its values with restart badges", async () => {
+    serveSettings();
     renderSettings();
 
-    // Await the wizard-only step heading first (the loading state renders the
-    // same "Settings" h1, so awaiting the h1 alone can race the swap).
+    expect(await screen.findByRole("heading", { level: 2, name: "Storage" })).toBeVisible();
+    expect(screen.getByRole("heading", { level: 2, name: "Matching and identity" })).toBeVisible();
     expect(
-      await screen.findByRole("heading", { level: 2, name: "S3 object storage" }),
+      screen.getByRole("heading", { level: 2, name: "Authentication and access" }),
     ).toBeVisible();
-    // Host page supplies the only h1; the embedded shell and step are h2s.
-    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
-    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
-    expect(screen.getByRole("heading", { level: 2, name: "First-run setup" })).toBeVisible();
-    expect(screen.getByLabelText("Setup token")).toBeVisible();
-    expect(screen.queryByText("Object storage (S3)")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 3, name: "S3 object storage" })).toBeVisible();
+    expect(screen.getByRole("heading", { level: 3, name: "Single sign-on (OIDC)" })).toBeVisible();
+
+    expect(screen.getByLabelText("S3 endpoint URL")).toHaveValue("https://s3.example.test:9000");
+    expect(screen.getByLabelText("Voice match floor")).toHaveValue(0.65);
+    // Advertised metadata min may come from an exclusive `gt` validator: the
+    // UI must not turn it into an inclusive HTML bound.
+    const leaseTtl = screen.getByLabelText("GPU lease TTL (ms)");
+    expect(leaseTtl).not.toHaveAttribute("min");
+    expect(leaseTtl).not.toHaveAttribute("max");
+    expect(screen.getByLabelText("OIDC enabled")).not.toBeChecked();
+    expect(screen.getByLabelText("Secure cookies")).not.toBeChecked();
+
+    // Secrets render as state only - never a value.
+    expect(screen.getByText("Configured")).toBeVisible();
+    expect(screen.getAllByText("Not set").length).toBeGreaterThanOrEqual(1);
+    expect(document.querySelector('input[value="stored-secret"]')).toBeNull();
+
+    // Restart-required fields carry a visible badge.
+    expect(screen.getAllByText("Restart required: worker")).toHaveLength(2);
+
+    // Deployment facts are read-only and secret-free.
+    expect(screen.getByRole("heading", { level: 2, name: "Deployment (read-only)" })).toBeVisible();
+    expect(screen.getByText("postgres:5432/dossier")).toBeVisible();
+    expect(screen.getByText("configured")).toBeVisible();
   });
 
-  it("tests the S3 connection with the setup token in the X-Setup-Token header", async () => {
-    const user = userEvent.setup();
-    const captured: { test?: CapturedSetupPost; complete?: CapturedSetupPost } = {};
-    serveSetup({ captured });
+  it("lists stored-secret decryption failures without leaking anything", async () => {
+    serveSettings(
+      makeView({
+        secret_errors: { s3_secret_key: "settings_key_missing" },
+      }),
+    );
     renderSettings();
-    await screen.findByRole("heading", { level: 2, name: "S3 object storage" });
-    await fillSetupForm(user);
 
+    expect(await screen.findByText(/stored value cannot be decrypted/i)).toBeVisible();
+    expect(screen.getByText(/settings_key_missing/)).toBeVisible();
+  });
+});
+
+describe("SettingsPage editing", () => {
+  it("tracks dirty state, resets, and saves only changed values with the revision", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    const capture: PutCapture = {};
+    servePut(capture);
+    renderSettings();
+
+    const input = await screen.findByLabelText("Voice match floor");
+    await user.clear(input);
+    await user.type(input, "0.7");
+
+    expect(screen.getByText(/Unsaved changes/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+
+    await user.click(screen.getByRole("button", { name: "Reset" }));
+    expect(input).toHaveValue(0.65);
+    expect(screen.getByText(/No unsaved changes/)).toBeVisible();
+
+    await user.clear(input);
+    await user.type(input, "0.7");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText("Settings saved.")).toBeVisible();
+    expect(capture.revision).toBe(7);
+    expect(capture.values).toEqual({ match_floor: 0.7 });
+  });
+
+  it("sends a replacement secret and omits untouched secrets", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    const capture: PutCapture = {};
+    servePut(capture);
+    renderSettings();
+
+    const secret = await screen.findByLabelText("S3 secret key");
+    await user.type(secret, "replacement-secret");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(capture.values).toBeDefined());
+    expect(capture.values).toEqual({ s3_secret_key: "replacement-secret" });
+  });
+
+  it("clears a configured secret explicitly and can undo", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    const capture: PutCapture = {};
+    servePut(capture);
+    renderSettings();
+
+    await screen.findByLabelText("S3 access key");
+    await user.click(screen.getAllByRole("button", { name: "Clear" })[0] as HTMLElement);
+    expect(screen.getByText("Will be cleared")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Undo clear" }));
+    expect(screen.queryByText("Will be cleared")).not.toBeInTheDocument();
+
+    await user.click(screen.getAllByRole("button", { name: "Clear" })[0] as HTMLElement);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(capture.values).toBeDefined());
+    expect(capture.values).toEqual({ s3_access_key: null });
+  });
+
+  it("never renders or submits the masked placeholder of a stored secret", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    const capture: PutCapture = {};
+    servePut(capture);
+    renderSettings();
+
+    const secret = await screen.findByLabelText("S3 access key");
+    expect(secret).toHaveValue("");
+    await user.type(secret, "typed-value");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(capture.values).toBeDefined());
+    expect(capture.values?.s3_access_key).toBe("typed-value");
+    expect(JSON.stringify(capture.values)).not.toContain("••");
+  });
+});
+
+describe("SettingsPage validation and conflicts", () => {
+  it("maps 422 field errors into the summary, inline error and focus", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    servePut({}, () =>
+      HttpResponse.json(
+        {
+          code: "ValidationError",
+          detail: "settings validation failed",
+          fields: { match_floor: "must be less than or equal to 1" },
+        },
+        { status: 422 },
+      ),
+    );
+    renderSettings();
+
+    const input = await screen.findByLabelText("Voice match floor");
+    await user.clear(input);
+    await user.type(input, "2");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText("Please fix the following problem")).toBeVisible();
+    expect(screen.getAllByText("Voice match floor: must be less than or equal to 1")).toHaveLength(
+      2,
+    );
+    expect(document.title).toBe("Error: Settings");
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    const summary = screen.getByText("Please fix the following problem").closest("div");
+    expect(document.activeElement).toBe(summary);
+
+    await user.click(
+      screen.getByRole("link", { name: "Voice match floor: must be less than or equal to 1" }),
+    );
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("requires OIDC issuer, client and redirect before enabling it client-side", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    const capture: PutCapture = {};
+    servePut(capture);
+    renderSettings();
+
+    await user.click(await screen.findByLabelText("OIDC enabled"));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText("Please fix the following problems")).toBeVisible();
+    expect(
+      screen.getAllByText("OIDC issuer URL: required when OIDC is enabled").length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(capture.values).toBeUndefined();
+  });
+
+  it("shows a reload path on a 409 revision conflict", async () => {
+    const user = userEvent.setup();
+    let gets = 0;
+    const stale = makeView();
+    const fresh = makeView({
+      revision: 9,
+      etag: '"settings-9"',
+      values: { match_floor: 0.75 },
+    });
+    server.use(
+      http.get("/api/settings", () => {
+        gets += 1;
+        return HttpResponse.json(gets === 1 ? stale : fresh);
+      }),
+      http.get("/api/settings/s3", () => HttpResponse.json(makeSetupStatus())),
+      http.get("/api/settings/operator", () => HttpResponse.json(makeOperator())),
+      http.put("/api/settings", () =>
+        HttpResponse.json(
+          { code: "settings_conflict", detail: "settings revision conflict" },
+          { status: 409 },
+        ),
+      ),
+    );
+    renderSettings();
+
+    const input = await screen.findByLabelText("Voice match floor");
+    await user.clear(input);
+    await user.type(input, "0.7");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText(/revision conflict/i)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Reload settings" }));
+
+    await waitFor(() => expect(screen.getByLabelText("Voice match floor")).toHaveValue(0.75));
+    expect(screen.queryByText(/revision conflict/i)).not.toBeInTheDocument();
+  });
+
+  it("banners saved restart-required fields with their process", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    const view = makeView();
+    servePut({}, () =>
+      HttpResponse.json({ ...view, revision: 8, restart_required: ["models_dir"] }),
+    );
+    renderSettings();
+
+    const input = await screen.findByLabelText("Models directory");
+    await user.clear(input);
+    await user.type(input, "/srv/models");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText(/Restart worker to apply: Models directory/)).toBeVisible();
+  });
+});
+
+describe("SettingsPage S3 draft test", () => {
+  it("tests the draft values without persisting anything", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    const capture: Record<string, unknown> = {};
+    let puts = 0;
+    server.use(
+      http.post("/api/settings/test-s3", async ({ request }) => {
+        Object.assign(capture, (await request.clone().json()) as Record<string, unknown>);
+        return HttpResponse.json({ ok: true, error_code: null });
+      }),
+      http.put("/api/settings", () => {
+        puts += 1;
+        return HttpResponse.json(makeView({ revision: 8 }));
+      }),
+    );
+    renderSettings();
+
+    const endpoint = await screen.findByLabelText("S3 endpoint URL");
+    await user.clear(endpoint);
+    await user.type(endpoint, "https://draft.example.test:9000");
+    await user.type(screen.getByLabelText("S3 access key"), "draft-access");
     await user.click(screen.getByRole("button", { name: "Test connection" }));
 
     expect(
       await screen.findByText("Connection succeeded: the bucket answered a read-only check."),
     ).toBeVisible();
-    expect(captured.test?.tokenHeader).toBe("setup-token-value");
-    expect(captured.test?.body).toMatchObject({
-      s3_endpoint_url: "https://s3.example.test:9000",
-      s3_bucket: "media-bucket",
-      s3_access_key: "test-access-key",
-    });
+    expect(capture.s3_endpoint_url).toBe("https://draft.example.test:9000");
+    expect(capture.s3_bucket).toBe("media-bucket");
+    expect(capture.s3_access_key).toBe("draft-access");
+    expect(capture.s3_secret_key).toBeUndefined();
+    expect(puts).toBe(0);
   });
 
-  it("surfaces a rejected setup token in the error summary, inline, and with focus", async () => {
+  it("reports a structured probe failure", async () => {
     const user = userEvent.setup();
-    const captured: { test?: CapturedSetupPost; complete?: CapturedSetupPost } = {};
-    serveSetup({
-      captured,
-      testS3: () =>
-        HttpResponse.json({ code: "HTTPError", detail: "invalid setup token" }, { status: 403 }),
-    });
+    serveSettings();
+    server.use(
+      http.post("/api/settings/test-s3", () =>
+        HttpResponse.json({ ok: false, error_code: "access_denied" }),
+      ),
+    );
     renderSettings();
-    await screen.findByRole("heading", { level: 2, name: "S3 object storage" });
-    await fillSetupForm(user, { token: "wrong-token" });
 
+    await screen.findByLabelText("S3 endpoint URL");
     await user.click(screen.getByRole("button", { name: "Test connection" }));
 
-    const message =
-      "That setup token isn't valid. Check the API logs (docker compose logs api) for this boot's setup_token= line and try again — if too many attempts invalidated it, restart the API to mint a new one.";
-    expect(captured.test?.tokenHeader).toBe("wrong-token");
-    expect(await screen.findByText("Please fix the following problem")).toBeVisible();
-    // Summary item and the inline field error both carry the message.
-    expect(screen.getAllByText(message)).toHaveLength(2);
-    expect(document.title).toBe("Error: First-run setup");
-    // Focus moved to the summary on the empty-to-non-empty transition.
-    const summary = screen.getByText("Please fix the following problem").closest("div");
-    expect(document.activeElement).toBe(summary);
-    expect(screen.getByLabelText("Setup token")).toHaveAttribute("aria-invalid", "true");
-
-    // The summary link focuses the token field.
-    await user.click(screen.getByRole("link", { name: message }));
-    expect(document.activeElement).toBe(screen.getByLabelText("Setup token"));
-  });
-
-  it("completes setup against the token-gated endpoint and shows the completion panel", async () => {
-    const user = userEvent.setup();
-    const captured: { test?: CapturedSetupPost; complete?: CapturedSetupPost } = {};
-    serveSetup({ captured });
-    renderSettings();
-    await screen.findByRole("heading", { level: 2, name: "S3 object storage" });
-    await fillSetupForm(user);
-
-    await user.click(screen.getByRole("button", { name: "Complete setup" }));
-
-    expect(
-      await screen.findByRole("heading", { level: 2, name: "Object storage is configured" }),
-    ).toBeVisible();
-    expect(captured.complete?.tokenHeader).toBe("setup-token-value");
-    expect(captured.complete?.body).toMatchObject({
-      s3_endpoint_url: "https://s3.example.test:9000",
-      s3_bucket: "media-bucket",
-    });
-    // Masked summary: configured facts shown, credential values never rendered.
-    expect(screen.getByText("https://s3.example.test:9000")).toBeVisible();
-    expect(screen.getAllByText("••••••••")).toHaveLength(2);
-    expect(screen.queryByText("test-access-key")).not.toBeInTheDocument();
-    expect(screen.queryByText("test-secret-key")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Open Dossier" })).toBeVisible();
-    // Focus moved to the completion heading.
-    expect(document.activeElement).toBe(
-      screen.getByRole("heading", { level: 2, name: "Object storage is configured" }),
-    );
+    expect(await screen.findByText("The endpoint rejected the credentials.")).toBeVisible();
   });
 });
 
-describe("Settings extracted wizard and model artifacts", () => {
-  it("exposes SetupWizard and ModelArtifacts from their own modules", () => {
-    expect(typeof SetupWizard).toBe("function");
-    expect(typeof ModelArtifacts).toBe("function");
+describe("SettingsPage model artifacts", () => {
+  it("preserves download retry for partial buckets", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    server.use(
+      http.get("/api/settings/s3", () =>
+        HttpResponse.json(makeSetupStatus({ models_state: "partial", models_done: 3 })),
+      ),
+      http.post("/api/settings/download-models", () => HttpResponse.json(makeSetupStatus())),
+    );
+    renderSettings();
+
+    expect(await screen.findByText("3 of 19 artifacts in bucket")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Download models" }));
+    expect(await screen.findByText("19 artifacts in bucket")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Download models" })).not.toBeInTheDocument();
   });
 });
 
 describe("SettingsPage axe", () => {
-  it("finds no serious or critical violations on operator settings", async () => {
+  it("finds no serious or critical violations", async () => {
     serveSettings();
     renderSettings();
-    await screen.findByText("Language & speech");
-    await expectNoSeriousAxeViolations(document.body);
-  });
-
-  it("finds no serious or critical violations in the first-run wizard", async () => {
-    serveSetup();
-    renderSettings();
-    await screen.findByRole("heading", { level: 2, name: "S3 object storage" });
+    await screen.findByRole("heading", { level: 2, name: "Storage" });
     await expectNoSeriousAxeViolations(document.body);
   });
 });

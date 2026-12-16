@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 from app.api.deps import UoWDep
 from app.api.schemas.errors import errors
 from app.api.schemas.settings import (
+    BootstrapFactOut,
     SettingFieldOut,
     SettingGroupOut,
     SettingSectionOut,
@@ -41,7 +42,12 @@ from app.core.settings_errors import (
     SettingsValidationError,
 )
 from app.core.settings_registry import SETTINGS_SECTIONS, parse_etag_revision
-from app.services.settings import SettingsService, SettingsUpdateResult, SettingsView
+from app.services.settings import (
+    BootstrapFact,
+    SettingsService,
+    SettingsUpdateResult,
+    SettingsView,
+)
 
 router = APIRouter(tags=["settings"])
 
@@ -135,7 +141,21 @@ def _resolve_expected_revision(if_match: str | None, body_revision: int | None) 
     return expected
 
 
-def _build_settings_out(view: SettingsView) -> SettingsOut:
+def _build_bootstrap_out(
+    facts: tuple[BootstrapFact, ...],
+) -> list[BootstrapFactOut]:
+    return [
+        BootstrapFactOut(
+            key=fact.key,
+            label=fact.label,
+            value=fact.value,
+            configured=fact.configured,
+        )
+        for fact in facts
+    ]
+
+
+def _build_settings_out(view: SettingsView, facts: tuple[BootstrapFact, ...] = ()) -> SettingsOut:
     sections: list[SettingSectionOut] = []
     for section in SETTINGS_SECTIONS:
         groups: list[SettingGroupOut] = []
@@ -184,6 +204,7 @@ def _build_settings_out(view: SettingsView) -> SettingsOut:
         updated_by=view.updated_by,
         sections=sections,
         values=dict(view.values),
+        bootstrap=_build_bootstrap_out(facts),
         s3_access_key_configured=bool(view.secret_configured.get("s3_access_key", False)),
         s3_secret_key_configured=bool(view.secret_configured.get("s3_secret_key", False)),
         oidc_client_secret_configured=bool(view.secret_configured.get("oidc_client_secret", False)),
@@ -191,8 +212,10 @@ def _build_settings_out(view: SettingsView) -> SettingsOut:
     )
 
 
-def _build_update_out(result: SettingsUpdateResult) -> SettingsUpdateOut:
-    base = _build_settings_out(result.view)
+def _build_update_out(
+    result: SettingsUpdateResult, facts: tuple[BootstrapFact, ...] = ()
+) -> SettingsUpdateOut:
+    base = _build_settings_out(result.view, facts)
     return SettingsUpdateOut(
         **base.model_dump(),
         restart_required=list(result.restart_required),
@@ -211,10 +234,12 @@ async def get_settings(
     """Return grouped metadata, non-secret values, revision and ETag."""
 
     try:
-        view = await SettingsService(uow).get_view()
+        service = SettingsService(uow)
+        view = await service.get_view()
+        facts = service.bootstrap_facts()
     except SettingsStoreError as exc:
         return _settings_error_response(exc)
-    out = _build_settings_out(view)
+    out = _build_settings_out(view, facts)
     response.headers["ETag"] = out.etag
     return out
 
@@ -235,14 +260,16 @@ async def update_settings(
 
     try:
         expected = _resolve_expected_revision(if_match, payload.revision)
-        result = await SettingsService(uow).update(
+        service = SettingsService(uow)
+        result = await service.update(
             expected_revision=expected,
             raw_values=payload.values,
             actor=_actor(request),
         )
+        facts = service.bootstrap_facts()
     except SettingsStoreError as exc:
         return _settings_error_response(exc)
-    out = _build_update_out(result)
+    out = _build_update_out(result, facts)
     response.headers["ETag"] = out.etag
     response.headers["Cache-Control"] = "no-store"
     return out

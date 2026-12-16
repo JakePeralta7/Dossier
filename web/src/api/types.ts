@@ -33,6 +33,15 @@ export type SetupStatus = Schemas["SetupStatusOut"] & {
 export type S3ConnectionTest = Schemas["S3ConnectionTestOut"];
 export type S3AddressingStyle = Schemas["SetupCompleteRequest"]["s3_addressing_style"];
 
+// Unified Settings UI (GET/PUT /api/settings, POST /api/settings/test-s3).
+export type SettingsView = Schemas["SettingsOut"];
+export type SettingsUpdateResult = Schemas["SettingsUpdateOut"];
+export type SettingField = Schemas["SettingFieldOut"];
+export type SettingGroup = Schemas["SettingGroupOut"];
+export type SettingSection = Schemas["SettingSectionOut"];
+export type BootstrapFact = Schemas["BootstrapFactOut"];
+export type SettingsS3TestInput = Schemas["SettingsS3TestRequest"];
+
 export type Season = Schemas["SeasonOut"];
 export type Show = Schemas["ShowOut"];
 export type ShowDetail = Schemas["ShowDetailOut"];

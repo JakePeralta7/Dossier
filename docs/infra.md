@@ -44,9 +44,10 @@ Size the volume for the sum of the Tier 2 per-container cache caps (each cache-u
 enforces `DOSSIER_STORAGE_CACHE_MAX_BYTES` independently; 192 GiB at the 64 GiB default across
 `worker` + `worker-gpu` + `filmcraft`), plus headroom for api/train scratch on the same
 volume (up to train's scratch bound while a train job runs), or lower the caps per service. The `config` volume holds
-the persisted operator settings (`settings.json`), the wizard-written S3 key files and,
-when OIDC auth is used, the `oidc_state.key` state-cookie HMAC key: read-write in `api`
-only, read-only in the workers/train. Back it up together with `pgdata`.
+the legacy `settings.json`/secret-file archives (one-time import sources, never written)
+and, when OIDC auth is used, the `oidc_state.key` state-cookie HMAC key: read-write in
+`api` only, read-only in the workers/train. The live runtime settings and encrypted
+secrets are in PostgreSQL (`pgdata`). Back the config volume up together with `pgdata`.
 
 `compose.storage.yaml` can bind the mutable volumes (`pgdata`, `valkeydata`, `uploads`,
 `workcache`) under `DOSSIER_DATA_HOST` (default `D:/Dossier`) when C: is small.
@@ -73,7 +74,17 @@ chmod 600 secrets/postgres_password
 
 The secret file is the single source of the Postgres password; there is no plaintext password environment variable anywhere. It must be unreadable by other users (`chmod 600`). Changing the file later does **not** change an already-initialized database's password: use `ALTER ROLE dossier PASSWORD '...'` (and restart the app services) for that.
 
-S3 is the only storage backend, but no host S3 secret files are needed before the first start: the setup wizard writes the key pair onto the config volume. See [Secrets](#secrets).
+Also export `DOSSIER_SETTINGS_KEY` before the first start (at least 32 characters, kept out of
+git and backed up with the database):
+
+```bash
+export DOSSIER_SETTINGS_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+```
+
+Without it the setup wizard can save no secret: completion fails with coded
+`settings_key_missing` and no settings are written.
+
+S3 is the only storage backend, but no host S3 secret files are needed before the first start: the `/setup` wizard stores the endpoint, bucket and encrypted key pair in PostgreSQL. See [Secrets](#secrets).
 
 Then:
 
@@ -82,24 +93,24 @@ git submodule update --init --recursive
 docker compose -f compose.yaml -f compose.dev.yaml up --build
 ```
 
-On first boot (no completion marker on the config volume) the API runs in **setup mode**:
+On first boot (no completion marker in PostgreSQL) the API runs in **setup mode**:
 `/health` answers 200, `/readyz` answers 503 with canonical `{status, checks}` plus legacy
 `setup_complete: false`, every other API route answers 503 `setup_required`, and the SPA
-redirects to the wizard. Retrieve the
+redirects every route to the standalone `/setup` page. Retrieve the
 per-boot one-time token (minted in memory and logged once at boot; it dies with the
 process) from the API logs and open the wizard:
 
 ```bash
 docker compose logs api   # find the setup_token=<token> line from this boot
-# open http://localhost:8000 and enter the token in the wizard
+# open http://localhost:8000 (redirects to /setup) and enter the token
 # (restarting the API mints and logs a new token)
 ```
 
 The wizard collects the S3 endpoint, bucket, region, addressing style and the access/secret
 keys, probes the bucket read-only (`HeadBucket`), then downloads, verifies, and uploads the
 pinned model artifacts to the bucket's `models/` prefix and only after that succeeds persists
-`settings.json` and the mode-600 key files on the config volume and invalidates the token;
-`/setup/*` answers 404 from then on. If the model download/upload fails, setup stays
+the S3 values plus encrypted secrets and then the completion marker in PostgreSQL, and
+invalidates the token; `/setup/*` answers 404 from then on. If the model download/upload fails, setup stays
 incomplete with the token valid for a retry from the wizard; already-configured installs
 can retry the same download+upload via `POST /api/settings/download-models` (returns
 status, 422 when already running or failed). Jobs and newly constructed object stores
@@ -111,7 +122,7 @@ header are rejected fail-closed with 400 `InvalidHost`; the Compose healthcheck 
 `/health` via `127.0.0.1`, so it always sends a trusted loopback `Host` and never flaps
 during setup.
 
-- UI: <http://localhost:8000/ui/> (the wizard until setup completes)
+- UI: <http://localhost:8000/ui/> (redirects to `/setup` until setup completes)
 - Liveness: <http://localhost:8000/health> (always 200)
 - Readiness: <http://localhost:8000/readyz> (503 until setup completes and the live S3
   config is configured, then runs the Postgres/Valkey dependency checks)
@@ -130,42 +141,32 @@ docker compose -f compose.yaml -f compose.dev.yaml down -v
 
 ## Configuration
 
-There is no env file, and the app never reads one. Background configuration reaches the
-containers as **environment variables**: `compose.yaml`'s `x-app-env` anchor forwards every
-non-optional runtime setting (with its `app/config.py` default) into `api`, `worker`,
-`worker-gpu`, `filmcraft` and `train`, so a value exported in the host shell (or set per
-service in a local Compose override) interpolates into the container environment; host-side
-processes read the same variables directly. Optional OIDC auth settings are the deliberate
-exception: `compose.yaml` forwards `DOSSIER_OIDC_*` and `DOSSIER_COOKIE_SECURE` to the
-`api` service only (workers never serve authenticated routes, so the client secret stays
-out of their environments). It never forwards `POSTGRES_PASSWORD` (there is
-no such variable; the password is a file secret), `DOSSIER_TEST_DATABASE_URL` or
-`DOSSIER_MIGRATION_DATABASE_URL` — the migration URL, when a production override sets one,
-reaches only the `migrate` service (see [Database roles](#database-roles)). The operator
-S3 settings are the exception: they normally live in the wizard-written persisted
-file on the config volume, and the corresponding `DOSSIER_S3_*`
-environment variables are an override layer on top of it (env > persisted > defaults), set
-in a local Compose override's `environment:` or the host shell — never via a file the
-repository ships.
+There is no env file, and the app never reads one. Configuration has two classes
+(ADR 0009):
 
-Optional settings that cannot accept an empty value are deliberately not
-forwarded: `DOSSIER_VAD_MODEL_PATH`, `DOSSIER_VAD_ENERGY_FIXED_DB` and `DOSSIER_UI_DIR`
-(path fields would turn an empty value into `Path(".")` instead of `None`, and the numeric
-one rejects an empty string). Set them per service in a local Compose override, which is the
-supported escape hatch:
+1. **Bootstrap env-only** - needed before the PostgreSQL settings store loads, or
+   cryptographic/process material. `compose.yaml`'s `x-app-env` anchor forwards only
+   these into `api`, `worker`, `worker-gpu`, `filmcraft` and `train`:
+   `DOSSIER_ENV`, `DOSSIER_DATABASE_URL`, `DOSSIER_DATABASE_PASSWORD_FILE`,
+   `DOSSIER_VALKEY_URL`, `DOSSIER_CONFIG_DIR`, `DOSSIER_SETTINGS_KEY`, the DB pool knobs
+   (`DOSSIER_DB_ECHO`, `DOSSIER_DB_POOL_SIZE`, `DOSSIER_DB_MAX_OVERFLOW`,
+   `DOSSIER_DB_POOL_RECYCLE_S`, `DOSSIER_DB_POOL_TIMEOUT_S`) and
+   `DOSSIER_EDITOR_TOKEN_SECRET`; `DOSSIER_QUEUE_NAME`/`DOSSIER_WORKER_MAX_JOBS` are set
+   per worker service. `DOSSIER_UPLOAD_DIR` and `DOSSIER_ASD_DEVICE` are kept only as
+   one-time legacy import sources so the volume-backed staging and GPU ASD defaults survive
+   the upgrade; they are ignored afterwards. Compose never forwards `POSTGRES_PASSWORD`
+   (there is no such variable; the password is a file secret), `DOSSIER_TEST_DATABASE_URL`
+   or
+   `DOSSIER_MIGRATION_DATABASE_URL` - the migration URL, when a production override sets
+   one, reaches only the `migrate` service (see [Database roles](#database-roles)).
+2. **Runtime settings (UI-owned)** - everything else (S3, OIDC, thresholds, backends,
+   paths, limits, retention, queue tuning, cookie security, trusted hosts, ...) is stored
+   in PostgreSQL and edited in the Settings UI at `/settings` (or through the
+   `/api/settings` API). Legacy `DOSSIER_*` environment variables for these keys are
+   imported once when the store has no value for the key, then ignored: they are never
+   live configuration.
 
-```yaml
-# compose.local.yaml
-services:
-  api:
-    environment:
-      DOSSIER_VAD_MODEL_PATH: /data/models/silero_vad.onnx
-  worker:
-    environment:
-      DOSSIER_VAD_MODEL_PATH: /data/models/silero_vad.onnx
-```
-
-Key runtime settings:
+Key bootstrap settings:
 
 - `DOSSIER_ENV` — `dev` or `prod`; `dev` runs the full startup schema check, `prod` does not
 - `DOSSIER_DATABASE_URL` — async psycopg URL. Compose passes the password-free
@@ -173,72 +174,39 @@ Key runtime settings:
 - `DOSSIER_DATABASE_PASSWORD_FILE` — path to the Postgres password secret;
   `app/config.py` injects it into the DSN at startup
 - `DOSSIER_VALKEY_URL` — `redis://valkey:6379/0`
-- `DOSSIER_QUEUE_NAME` — arq queue for this worker (`cpu`, `gpu:0`, `edit`, `train`); Compose sets it per service
-- `DOSSIER_FACE_BACKEND`, `DOSSIER_DIARIZER_BACKEND`, `DOSSIER_ASD_BACKEND`,
-  `DOSSIER_VOICE_BACKEND`, `DOSSIER_VAD_BACKEND` — registry keys resolved at startup
-- `DOSSIER_MATCH_FLOOR`, `DOSSIER_MATCH_MARGIN`, `DOSSIER_ASD_*` — matching/ASD gates
-- `DOSSIER_DATASETS_DIR`, `DOSSIER_MODELS_DIR`, `DOSSIER_EXPORTS_DIR` — data roots
-  (ephemeral scratch/cache in Compose; the bucket is the storage of record).
-  `DOSSIER_RUNS_DIR` is train-only: the training worker reads it directly for its
-  scratch root, and Compose sets it on the `train` service only
-- `DOSSIER_RESOURCES_GC_GRACE_DAYS`, `DOSSIER_EXPORTS_RETENTION_DAYS` — the resource
-  GC grace window (default 7 days) and export retention (default 30 days; `0` keeps every
-  export) for the `gc_resources`/`gc_exports` maintenance jobs
-- Object storage is S3-only (no per-root backend switches): every root lives in
-  the one external bucket. `DOSSIER_S3_ENDPOINT_URL`, `DOSSIER_S3_BUCKET` and
-  `DOSSIER_S3_REGION` (default `us-east-1`) select it (normally via the persisted
-  wizard settings on the config volume; env vars override), and the key pair comes
-  from the `DOSSIER_S3_ACCESS_KEY_FILE`/`DOSSIER_S3_SECRET_KEY_FILE` files. The GC
-  sweeps are listing-based and fail closed (zero deletes, path-free warning) on any
-  listing or reference failure. See [storage.md](storage.md)
-- `DOSSIER_STORAGE_CACHE_DIR`, `DOSSIER_STORAGE_CACHE_MAX_BYTES` — the Tier 2
-  working-set cache (Phase 4: managed masters in the datasets bucket,
-  materialized locally for subprocess jobs). Defaults `/data/workcache` and
-  64 GiB, sized from measured bundle pin sets (E11 pin set 34.8 GB; ASD pinned
-  subset ~31 GiB — one maximal pin set plus headroom). The `workcache` volume mounts at `/data`
-  in the workers and train (where the Tier 2 cache lives) and also in `api`,
-  which uses it only as ephemeral scratch and streams bucket objects itself —
-  it never pins masters in the cache. See
-  [storage.md](storage.md#object-store-phase-4-managed-masters--working-set-cache)
-- `DOSSIER_UPLOAD_DIR` — multipart staging; Compose sets `/data/uploads` on `api` and the workers
-- `DOSSIER_FILMCRAFT_CLI_PATH`, `DOSSIER_FILMCRAFT_EXPECTED_VERSION` —
-  the FilmCraft CLI binary and the version asserted at `edit` worker startup
-  (defaults `/usr/local/bin/filmcraft-cli`, `0.21.1`). The CLI's own writable
-  data directory is the image's unprefixed `FILMCRAFT_DATA_DIR=/tmp/filmcraft`,
-  not an app setting.
-- `DOSSIER_CAPTIONS_FONT_SIZE`, `DOSSIER_CAPTIONS_MARGIN`, `DOSSIER_CAPTIONS_COLOR` — the caption
-  track style the build applies (defaults `42`, `0.06` of the frame height, `#ffffff`); the font
-  family comes from the show's font resource or FilmCraft's bundled fallback
-- `DOSSIER_RENDER_STILL_TIMEOUT_S`, `DOSSIER_RENDER_MAX_STILLS` — one on-demand QC still's
-  per-call time budget (default 60 s) and the most stills one render set may contain (default 8)
-- `DOSSIER_EXPORT_TIMEOUT_S`, `DOSSIER_EXPORT_MAX_BYTES` — the export's inner deadline
-  (default 3 h, inside the 4 h task timeout) and the size cap of a published deliverable
-  (default 32 GiB)
-- Optional OIDC auth (API-only, env-only, default off): `DOSSIER_OIDC_ENABLED`
-  (`false`), `DOSSIER_OIDC_ISSUER_URL`, `DOSSIER_OIDC_CLIENT_ID`,
-  `DOSSIER_OIDC_CLIENT_SECRET` (optional for public PKCE clients),
-  `DOSSIER_OIDC_REDIRECT_URI`, `DOSSIER_OIDC_ALLOWED_GROUPS` (CSV; blank =
-  any authenticated subject) and `DOSSIER_COOKIE_SECURE` (`false`; `true`
-  always sets `Secure` on auth cookies). See
-  [Authentication (optional OIDC)](#authentication-optional-oidc).
-- `DOSSIER_EDITOR_TOKEN_SECRET`, `DOSSIER_EDITOR_TOKEN_TTL_S` - the editor session
-  capability: an optional HMAC secret (unset = a random process-local secret, so
-  sessions end at restart) and the token lifetime (default 12 h). The token is a
-  capability, not authentication, and is never logged.
-- `DOSSIER_ASR_BACKEND`, `DOSSIER_ASR_MODEL_PATH`, `DOSSIER_ASR_HEBREW_MODEL_PATH`,
-  `DOSSIER_ASR_LANGUAGE`, `DOSSIER_ASR_DEVICE`, `DOSSIER_ASR_MAX_CHARS_PER_CUE`,
-  `DOSSIER_ASR_CPS`, `DOSSIER_ASR_SHERPA_ENCODER`/`_DECODER`/`_TOKENS` - local speech
-  recognition for the `transcribe` task (defaults `faster-whisper`, the pinned
-  multilingual snapshot, auto language, cpu, 42 characters per cue and 15 cps).
-  A Hebrew show selects the Hebrew snapshot and `he`. See
-  [models.md](models.md#speech-recognition).
+- `DOSSIER_CONFIG_DIR` — legacy state/import location (`/config`): OIDC state-cookie
+  key plus the read-only `settings.json`/secret archives
+- `DOSSIER_SETTINGS_KEY` — bootstrap `SecretStr` encryption key (>= 32 chars) for
+  UI-managed secrets in PostgreSQL. Generate a high-entropy value, e.g.
+  `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Never logged or
+  persisted. **Losing it makes every stored secret unreadable** (S3 keys, OIDC
+  client secret): keep it with the database backup. Rotating it requires re-entering
+  each secret in the UI (or clearing it) after the restart.
+- `DOSSIER_QUEUE_NAME` / `DOSSIER_WORKER_MAX_JOBS` — arq queue for this worker
+  (`cpu`, `gpu:0`, `edit`, `train`) and its concurrency; Compose sets both per service
+- `DOSSIER_DB_ECHO`, `DOSSIER_DB_POOL_SIZE`, `DOSSIER_DB_MAX_OVERFLOW`,
+  `DOSSIER_DB_POOL_RECYCLE_S`, `DOSSIER_DB_POOL_TIMEOUT_S` — connection-pool bootstrap
+- `DOSSIER_EDITOR_TOKEN_SECRET` — optional editor capability HMAC secret (unset = a
+  random process-local secret, so sessions end at restart). The token is a capability,
+  not authentication, and is never logged.
+- `DOSSIER_API_HOST` / `DOSSIER_API_PORT` / `DOSSIER_UI_DIR` /
+  `DOSSIER_FILMCRAFT_UI_DIR` / `DOSSIER_MIGRATION_DATABASE_URL` — bind, baked UI
+  paths and migration URL (the images set the UI paths; Compose does not forward them)
+- `DOSSIER_RUNS_DIR` is train-only: the training worker reads it directly for its
+  scratch root, and Compose sets it on the `train` service only.
 
-Model paths default under `DOSSIER_MODELS_DIR`, but `x-app-env` passes them
-explicitly. An explicit path wins over `app/config.py`'s `models_dir` rebase, so
-change the model path variables too if you move `DOSSIER_MODELS_DIR`. A host-pinned
-path set via `DOSSIER_*_MODEL_PATH` is a host file and is never uploaded — not by
-wizard completion, not by `POST /api/settings/download-models`, and not by the
-operator `tools/fetch_models.py` CLI.
+Everything else is a runtime setting: edit it in the Settings UI (`/settings`) or the
+`/api/settings` API. Each field carries its label, description, type, bounds and
+restart-required badge in the UI; the catalog comes from the backend registry
+(`app/core/settings_registry.py`). Legacy `DOSSIER_*` env values for runtime fields are
+imported once, names-only, and never override stored values.
+
+Most runtime settings apply live (the API/worker refresh the PostgreSQL snapshot per
+request/task). Three are persisted immediately but marked restart-required in the UI and
+in `PUT /api/settings` responses: `models_dir` (the worker materializes the model cache at
+startup), `filmcraft_expected_version` (asserted at edit-worker startup) and
+`queue_names` (validated against configured task queues at startup). Restart the
+`worker`/`worker-gpu`/`filmcraft` processes that consume them.
 
 ### Secrets
 
@@ -250,17 +218,18 @@ The Postgres password is a Compose file secret, not an environment value:
   `docker compose config` shows only the path. The train image uses a POSIX-sh
   entrypoint that writes a mode-600 pgpass file and exports `PGPASSFILE` because
   training code talks to psycopg directly instead of `app.config`.
-- `migrate` receives no env file and none of the app services' environment: it gets the same passwordless `DOSSIER_DATABASE_URL` + `DOSSIER_DATABASE_PASSWORD_FILE` shape (dev reuses the one `postgres_password` secret) and never sees the S3 key files. A production override gives it a dedicated DDL-role secret + `DOSSIER_MIGRATION_DATABASE_URL` instead (see the `migrate` comment in `compose.yaml`).
-- The single shared object-store key pair lives on the config volume as
-  wizard-written files (`/config/secrets/s3_access_key`, `/config/secrets/s3_secret_key`,
-  mode 600): `api` writes them read-write, `worker`/`worker-gpu`/`filmcraft`/`train`
-  mount the config volume read-only. There is no
-  per-service key in v1, so every backend service can read, write and delete the whole
-  bucket (accepted risk, see [storage.md](storage.md)). `postgres` and `migrate` never
-  see them. `app/config.py` reads the pair from the files through
-  `DOSSIER_S3_ACCESS_KEY_FILE` / `DOSSIER_S3_SECRET_KEY_FILE` (the persisted settings);
-  the values are never environment variables and never logged. Host runs may instead
-  point those variables at local key files.
+- `migrate` receives no env file and none of the app services' environment: it gets the same passwordless `DOSSIER_DATABASE_URL` + `DOSSIER_DATABASE_PASSWORD_FILE` shape (dev reuses the one `postgres_password` secret) and never sees runtime secrets. A production override gives it a dedicated DDL-role secret + `DOSSIER_MIGRATION_DATABASE_URL` instead (see the `migrate` comment in `compose.yaml`).
+- The single shared object-store key pair is stored **encrypted in PostgreSQL**
+  (`settings_secrets`, Fernet ciphertext under `DOSSIER_SETTINGS_KEY`): entered in the
+  first-run `/setup` wizard or rotated in the Settings UI, write-only over the API. There
+  is no per-service key in v1, so every backend service can read, write and delete the
+  whole bucket (accepted risk, see [storage.md](storage.md)). `postgres` and `migrate`
+  never see the plaintext. The old `/config/secrets/s3_*` files are import-only archives.
+  The values are never environment variables and never logged.
+- `DOSSIER_SETTINGS_KEY` is bootstrap material like the Postgres password: it must be
+  backed up (with `pgdata`) but never committed. Losing it leaves the encrypted secrets
+  unreadable (coded errors, no plaintext fallback); rotating it means re-entering the S3
+  keys and OIDC client secret in the UI.
 
 The secret path is overridable with `POSTGRES_PASSWORD_FILE=/path/to/file`.
 When OIDC auth is used, the state-cookie HMAC key lives on the same config volume at
@@ -270,62 +239,70 @@ config-volume backup. See [Authentication (optional OIDC)](#authentication-optio
 ### Authentication (optional OIDC)
 
 Dossier includes an optional OIDC authorization-code + PKCE gate, **off by default**. With
-`DOSSIER_OIDC_ENABLED=false` the middleware is a complete pass-through (no cookies, headers
+OIDC disabled the middleware is a complete pass-through (no cookies, headers
 or route changes) and the DD1 LAN-direct posture is untouched. Enable it to harden an
 instance reached by untrusted clients; keep network controls and TLS as well.
 
-Configuration is environment-only (never persisted to `settings.json`; Compose forwards the
-seven auth variables to `api` only, with safe defaults). The full variable table lives in
-[README.md](../README.md#authentication-optional-oidc); required when enabled are a
-non-blank issuer URL, client id and redirect URI, and the client secret is optional.
+Configuration is UI-owned: Settings > Authentication (or `/api/settings`), persisted in
+PostgreSQL with the client secret encrypted under `DOSSIER_SETTINGS_KEY`. Required when
+enabled are a non-blank issuer URL, client id and redirect URI; the client secret is
+optional (public PKCE clients). The settings API rejects enabling OIDC without the three
+required values, and rejects clearing one while it stays enabled. The UI form is in
+[README.md](../README.md#authentication-optional-oidc).
 
-- **Provider requirements.** Register the exact
-  `DOSSIER_OIDC_REDIRECT_URI` (for example
+- **Provider requirements.** Register the exact redirect URI configured in
+  Settings (for example
   `https://dossier.example.test/api/auth/oidc/callback`) as an authorization-code client
   with PKCE S256. Discovery is fetched from
-  `<DOSSIER_OIDC_ISSUER_URL>/.well-known/openid-configuration`; its `issuer` must match the
-  configured issuer and it must advertise the authorization, token and JWKS endpoints.
+  `<issuer>/.well-known/openid-configuration`; its `issuer` must match the configured
+  issuer and it must advertise the authorization, token and JWKS endpoints.
   id_tokens must be signed with RS256, RS384 or RS512 and pass iss/aud/azp/exp/nbf/iat/sub/
   nonce validation against the issuer JWKS. No TLS verification is disabled. If the
   provider advertises a userinfo endpoint it is fetched fail-closed (display profile only;
   it never overrides id_token claims or supplies groups).
-- **Allowed groups.** `DOSSIER_OIDC_ALLOWED_GROUPS` is a comma-separated list checked
+- **Allowed groups.** The comma-separated allowed-groups setting is checked
   against the validated id_token's `groups` claim before userinfo is fetched. A blank list
   admits any authenticated subject; a missing or malformed `groups` claim is denied when a
   list is configured (callback 403 `oidc_group_denied`).
 - **Sessions, CSRF and cookies.** Successful login persists `auth_users` and
   `auth_sessions` (migration `0024`; raw session tokens are never stored, only their
   sha256 hash) and sets the `dossier_session` cookie: HttpOnly, SameSite=Lax, Path=/,
-  max-age 7 days, `Secure` per `DOSSIER_COOKIE_SECURE`/request scheme. Sessions expire
+  max-age 7 days, `Secure` per the Secure-cookies setting/request scheme. Sessions expire
   after 12 h idle or 7 d absolute, with a 60 s touch throttle. Protected API mutations
   require `X-CSRF-Token` matching the session-bound token (403 `csrf_invalid`); GETs are
   exempt. The login flow uses a signed 5-minute `dossier_oidc_state` cookie and validates
   `next` as a local path only.
 - **Reverse proxy / TLS guidance.** When TLS terminates at a reverse proxy and the API
-  itself sees plain HTTP, set `DOSSIER_COOKIE_SECURE=true` so auth cookies always carry
+  itself sees plain HTTP, enable the Secure-cookies toggle so auth cookies always carry
   `Secure` regardless of the scheme the API observes; serve the app over HTTPS only in
-  that case. With `DOSSIER_COOKIE_SECURE=false` (default) cookies are marked `Secure` only
+  that case. With it disabled (default) cookies are marked `Secure` only
   when the request scheme seen by the API is https. Add the public hostname to
-  `DOSSIER_TRUSTED_HOSTS` as usual for non-loopback hosts.
+  Trusted hosts as usual for non-loopback hosts.
 - **State key and backup.** The state-cookie HMAC key is created on first login/callback
   need at `<config_dir>/oidc_state.key` (32 random bytes, atomic `O_EXCL` create, mode
   0600; parent config dir must exist). In Compose that is `/config/oidc_state.key` on the
-  `config` volume, read-write in `api` only. Include it in the config-volume backup with
-  `settings.json` and the S3 key files; losing it only invalidates in-flight 5-minute
-  state cookies, not database sessions.
+  `config` volume, read-write in `api` only. Include it in the config-volume backup;
+  losing it only invalidates in-flight 5-minute state cookies, not database sessions.
+  Back up `DOSSIER_SETTINGS_KEY` with `pgdata` (the OIDC client secret is encrypted with
+  it).
 - **Setup wizard.** `AuthGateMiddleware` sits after `SetupGateMiddleware` and
   `/api/setup/*` is public, so the first-run wizard works without a login; protected API
   and WebSocket routes are gated once setup completes.
-- **Misconfiguration fails closed.** If `DOSSIER_OIDC_ENABLED=true` but issuer URL,
-  client id or redirect URI is blank, protected API routes answer 503
+- **Misconfiguration fails closed.** If the stored config has OIDC enabled but issuer
+  URL, client id or redirect URI is blank (the settings API refuses to create it; a
+  legacy import or direct database write can), protected API routes answer 503
   `auth_misconfigured` and WebSockets close 1008 before accept; the session probe
   `GET /api/auth/session` answers 200 `{auth_enabled: true, authenticated: false}`, login
   answers 503, and the startup warning lists the missing setting names only (never
-  values). Other error codes: protected API 401 `auth_required`, 403 `csrf_invalid`;
-  session lookup failure 503 `auth_unavailable`; login discovery failure 502
-  `oidc_discovery_failed`; callback 400 `oidc_invalid_state`, 401 `oidc_invalid_token`,
-  403 `oidc_group_denied`, 502 `oidc_unavailable`, 503 `auth_unavailable`; disabled
-  auth routes 404 `oidc_not_configured`. Session lookup errors fail closed too.
+  values). **Recovery:** the gate also blocks `/api/settings`, so repair the rows in
+  PostgreSQL directly (`settings_values`: set `oidc_enabled` to `false` or fill the
+  missing values, then bump `settings_state.revision`). The per-request snapshot refresh
+  applies it without a restart. Other
+  error codes: protected API 401 `auth_required`, 403 `csrf_invalid`; session lookup
+  failure 503 `auth_unavailable`; login discovery failure 502 `oidc_discovery_failed`;
+  callback 400 `oidc_invalid_state`, 401 `oidc_invalid_token`, 403 `oidc_group_denied`,
+  502 `oidc_unavailable`, 503 `auth_unavailable`; disabled auth routes 404
+  `oidc_not_configured`. Session lookup errors fail closed too.
 - **Users and limits.** Users are auto-provisioned by immutable `(issuer, subject)` with
   `email`/`name`/`preferred_username` refreshed per login. Every admitted user has full
   application access; per-user roles/authorization are not implemented in this phase.
@@ -508,9 +485,9 @@ Two factual implications of the app code, unchanged by the flip:
   includes loopback) or an SSH tunnel — a LAN browser cannot complete
   setup even though it can reach the port.
 - LAN access by hostname/IP additionally needs that name in the
-  trusted-host allowlist (`DOSSIER_TRUSTED_HOSTS`, comma-separated, set
-  via a local Compose override's `environment:` — the base Compose
-  `x-app-env` deliberately does not pass it); loopback names
+  trusted-host allowlist (Settings > Authentication, `trusted_hosts`,
+  comma-separated; persisted in PostgreSQL. Legacy
+  `DOSSIER_TRUSTED_HOSTS` is an import source only); loopback names
   (`localhost`, `127.0.0.1`, `::1`) are always trusted, anything else
   gets `400 InvalidHost`.
 
@@ -823,13 +800,13 @@ docker compose -f compose.yaml -f compose.dev.yaml exec -T postgres \
 docker compose -f compose.yaml -f compose.dev.yaml up -d
 ```
 
-Back up `pgdata`, the `config` volume and the bucket **together, consistently**: the bucket
-holds every data root (masters, models, runs, exports, resources) and the config volume holds
-the S3 endpoint/bucket settings and key files the database rows assume (plus
-`oidc_state.key` when OIDC auth is used — losing it only invalidates in-flight 5-minute
-login state cookies). Restoring `pgdata` without the config volume silently reopens
-first-run setup against a populated bucket (the wizard probes and warns instead of
-overwriting — completing it re-points the app at that bucket). The `workcache` volume is derived/ephemeral scratch and is never backed up.
+Back up `pgdata`, the `config` volume, the bucket and **`DOSSIER_SETTINGS_KEY`** together,
+consistently: the bucket holds every data root (masters, models, runs, exports, resources),
+PostgreSQL holds the runtime settings, encrypted secrets and the setup marker, and the
+config volume holds only the OIDC state-cookie key (plus legacy archives). Losing the
+settings key makes the encrypted secrets unreadable (re-enter the S3 keys and OIDC client
+secret in the UI); losing `oidc_state.key` only invalidates in-flight 5-minute login state
+cookies. The `workcache` volume is derived/ephemeral scratch and is never backed up.
 
 The `pg_dump`/`pg_restore` procedure above was re-proved end to end by the DT9
 scratch restore drill (throwaway containers, boot + `/readyz` + spot queries

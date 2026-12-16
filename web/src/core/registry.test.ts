@@ -35,6 +35,7 @@ describe("route registry contract", () => {
       "show",
       "episode",
       "mapping",
+      "setup",
       "settings",
       "editor",
     ]);
@@ -48,11 +49,13 @@ describe("route registry contract", () => {
       episode: "/episodes/:id",
       mapping: "/episodes/:id/mapping",
       editor: "/episodes/:id/editor",
+      setup: "/setup",
       jobs: "/jobs",
       models: "/models",
       settings: "/settings",
     });
     expect(routeFeatures.filter((feature) => feature.shell === "none").map((f) => f.id)).toEqual([
+      "setup",
       "editor",
     ]);
     for (const feature of routeFeatures) {
@@ -89,8 +92,9 @@ describe("route registry contract", () => {
       if (feature.nav) {
         expect(navSections.has(feature.nav.section), feature.id).toBe(true);
       }
-      if (!feature.nav) {
-        // Every non-nav detail route declares which nav section owns it.
+      if (!feature.nav && feature.shell === "app") {
+        // Every non-nav detail route inside the shell declares which nav
+        // section owns it. Full-screen surfaces (/setup) have no nav.
         expect(feature.navSection, feature.id).toBeDefined();
       }
       if (feature.navSection) {
@@ -175,6 +179,7 @@ describe("route registry contract", () => {
   it("declares route-owned query presets over frozen QUERY_KEYS roots", () => {
     const allowedRoots = new Set([
       "setup",
+      "settings",
       "readyz",
       "dashboard",
       "shows",
@@ -207,7 +212,7 @@ describe("route registry contract", () => {
     expect(byId.jobs.queryPreset.poll?.intervalMs).toBe(4000);
     expect(byId.episode.queryPreset.poll?.intervalMs).toBe(2500);
     expect(byId.mapping.queryPreset.poll?.intervalMs).toBe(2500);
-    expect(byId.settings.queryPreset.poll?.intervalMs).toBe(2000);
+    expect(byId.setup.queryPreset.poll?.intervalMs).toBe(2000);
   });
 
   it("shares poll-while-active presets between route metadata and query hooks", () => {

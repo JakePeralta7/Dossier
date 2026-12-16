@@ -28,8 +28,8 @@ compose.test.yaml     host tests: publish Postgres and create dossier_test
 
 `datasets/`, `runs/`, `exports/` and `app/ui/` are gitignored. In Compose every data root
 lives in the single external S3 bucket; the only volumes are `pgdata`, `valkeydata`,
-`uploads` (staging), `workcache` (ephemeral scratch/cache) and `config` (persisted operator
-settings + wizard-written S3 key files).
+`uploads` (staging), `workcache` (ephemeral scratch/cache) and `config` (legacy settings/
+secret archives plus the OIDC state-cookie key; live settings are in PostgreSQL).
 
 ## Layers
 
@@ -200,9 +200,9 @@ for operational data (`docs/data-governance.md` states the same policy).
 The operator procedure lives in `docs/infra.md` (`## Backup and restore`):
 logical `pg_dump -Fc` before a migration on a non-empty database, restore
 with `pg_restore --clean --if-exists` into an empty database, and back up
-`pgdata`, the `config` volume (persisted operator settings and S3 key
-files live there) and the bucket together, consistently — a database
-restored without its `config` volume reopens first-run setup. Dumps and
+`pgdata`, the `config` volume (OIDC state-cookie key plus legacy archives)
+and the bucket together, consistently, plus `DOSSIER_SETTINGS_KEY` (it
+decrypts the secrets stored in `pgdata`). Dumps and
 volumes carry the same secrets custody as the database itself
 (`docs/data-governance.md`); encryption at rest is the operator's.
 A DT9 scratch drill (throwaway Postgres containers only) re-proved the
@@ -551,10 +551,11 @@ Compose is the only runtime (see [infra.md](infra.md)). DT10 close-out:
   `API_BIND_HOST=127.0.0.1` remains the documented loopback hardening
   profile.
 - **Consequences.** Any LAN/VPN device that can reach the host can
-  reach the app, and Dossier has no per-user authentication yet - the
-  remaining gates are the loopback-only setup-token wizard, the
-  trusted-`Host` allowlist and per-session editor capability tokens.
-  Treat the LAN as the trust boundary: do not port-forward this bind.
+  reach the app; per-user authentication is the optional, default-off OIDC
+  gate (DD3), so the remaining default gates are the loopback-only
+  setup-token wizard, the trusted-`Host` allowlist and per-session editor
+  capability tokens. Treat the LAN as the trust boundary: do not
+  port-forward this bind.
   Full warning and override procedure: `docs/infra.md` (Published bind
   (DD1)).
 - **Date.** 2026-12-15 (user ruling superseding the loopback proposal;
@@ -584,14 +585,17 @@ Compose is the only runtime (see [infra.md](infra.md)). DT10 close-out:
 - **Context.** DD1 makes the LAN/VPN reachability boundary the default
   posture, with no per-user authentication. Exposing Dossier beyond a
   trusted LAN needs an authentication gate without changing the default
-  LAN workflow or letting persisted settings.json alter auth.
+  LAN workflow or letting a misconfigured settings value lock the instance.
 - **Decision.** Add an optional provider-agnostic OIDC authorization-code +
-  PKCE (S256) gate configured only through environment variables
-  (`DOSSIER_OIDC_ENABLED` default `false`, issuer URL, client id, optional
-  client secret, redirect URI, CSV allowed groups, `DOSSIER_COOKIE_SECURE`
-  default `false`). These fields are never in `PERSISTED_FIELDS`.
-  Disabled auth is a complete middleware bypass (no cookies, headers or
-  route changes), preserving DD1. Enabled, `AuthGateMiddleware` sits
+  PKCE (S256) gate. Its runtime fields (`oidc_enabled` default `false`,
+  issuer URL, client id, write-only client secret, redirect URI, allowed
+  groups, `cookie_secure`) are UI-owned and stored in PostgreSQL (the
+  client secret encrypted; amended 2026-12-16 by the settings-unification
+  standard/ADR 0009). The settings API rejects enabling OIDC without a
+  non-blank issuer URL, client id and redirect URI, because the gate fails
+  closed on every protected route (including the settings API) when
+  incomplete. Disabled auth is a complete middleware bypass (no cookies,
+  headers or route changes), preserving DD1. Enabled, `AuthGateMiddleware` sits
   after `SetupGateMiddleware`: `/health`, `/readyz`, the auth
   session/login/callback routes, `/api/setup/*` and non-API static/SPA
   paths stay public; other `/api/*` routes require a valid
@@ -614,7 +618,8 @@ Compose is the only runtime (see [infra.md](infra.md)). DT10 close-out:
   refreshed per login; migration `0024` adds both tables. The state-cookie
   HMAC key is a random 32-byte file `<config_dir>/oidc_state.key`
   (atomic create, mode 0600) on the config volume. Enabled but incomplete
-  config (missing issuer/client id/redirect URI) fails closed: protected
+  config (a legacy import or direct store write; the settings API rejects
+  it) fails closed: protected
   API routes answer 503 `auth_misconfigured` (WebSockets close 1008 before
   accept), the session probe reports
   `auth_enabled: true, authenticated: false`, login answers 503, and the
@@ -687,17 +692,22 @@ storage.py` is its own minimal sync client for dataset materialization
 and run/model uploads.
 
 Operator configuration is not an env file: there is none, and the app never reads one.
-Background knobs arrive as environment variables (host shell / Compose interpolation into
-`x-app-env`, with `app/config.py` defaults). Optional OIDC auth settings are env-only too
-(forwarded to the `api` service only) and can never be enabled from `settings.json`. The
-operator S3 settings persist in
-`settings.json` on the `config` volume (env vars override the file when set), written by the
-first-run setup wizard: with no completion marker the API boots into setup mode — `/health`
-200, `/readyz` 503 degraded (canonical `checks.setup` = `not_configured`,
-legacy `setup_complete: false` frozen), every other API route 503 `setup_required` —
-and the wizard (loopback `Host` + per-boot one-time token logged as `setup_token=` in the
-API logs) collects and
-probes the bucket settings. See [storage.md](storage.md#persisted-operator-settings-settingsjson).
+Bootstrap configuration (database DSN/password file, Valkey URL, encryption key, pool and
+process wiring) arrives as a strict allowlist of environment variables (host shell / Compose
+interpolation into `x-app-env`, with `app/config.py` defaults). Every other runtime setting
+(S3, OIDC, thresholds, backends, paths, limits, retention, queue tuning, cookie security,
+trusted hosts) is UI-owned and stored in PostgreSQL (`settings_values`,
+`settings_secrets` encrypted, `settings_state` with a monotonic revision); legacy
+`DOSSIER_*` env vars and `settings.json`/secret files are imported once when the store lacks
+a value and are ignored afterwards. The standalone `/setup` wizard collects the S3 bucket
+settings and downloads the model artifacts: with no completion marker the API boots into
+setup mode — `/health` 200, `/readyz` 503 degraded (canonical `checks.setup` =
+`not_configured`, legacy `setup_complete: false` frozen), every other API route 503
+`setup_required` and the SPA redirects to `/setup` — and the wizard (loopback `Host` +
+per-boot one-time token logged as `setup_token=` in the API logs) probes the bucket
+settings. Post-setup runtime settings are edited at `/settings`. See
+[storage.md](storage.md#runtime-settings-in-postgresql) and
+[infra.md](infra.md#configuration).
 
 ## Deferred decisions
 

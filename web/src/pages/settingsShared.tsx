@@ -7,6 +7,24 @@ export function errorText(err: unknown, fallback: string): string {
 
 export const MODELS_POLL_MS = 2000;
 
+/** DOM id for one setting control (also the ErrorSummary link target). */
+export function settingInputId(key: string): string {
+  return `setting-${key}`;
+}
+
+const S3_ERROR_TEXT: Record<string, string> = {
+  unreachable: "The endpoint could not be reached. Check the URL, port and network.",
+  bucket_not_found: "The bucket was not found at this endpoint.",
+  access_denied: "The endpoint rejected the credentials.",
+  invalid_request: "The endpoint rejected the request. Check the addressing style and region.",
+  not_configured: "Endpoint, bucket and both keys are required before a test can run.",
+};
+
+/** Operator wording for a structured S3 probe error code. */
+export function s3ErrorText(code: string | null | undefined): string {
+  return S3_ERROR_TEXT[code ?? ""] ?? "The connection test failed.";
+}
+
 const MODELS_ERROR_TEXT: Record<string, string> = {
   download_failed:
     "Downloading the model artifacts failed. Check the server logs and network connection, then retry.",

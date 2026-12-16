@@ -7560,6 +7560,42 @@
         ],
         "title": "Body_upload_episode_api_shows__show_id__episodes_upload_post"
       },
+      "BootstrapFactOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "configured": {
+            "type": "boolean",
+            "title": "Configured",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "BootstrapFactOut",
+        "description": "One read-only deployment fact: path, endpoint or presence status.\n\nSecret values never appear: presence-only facts carry ``value=None`` and a\n``configured`` boolean."
+      },
       "CarryoverConfirmIn": {
         "properties": {
           "attested": {
@@ -11802,6 +11838,13 @@
             "type": "object",
             "title": "Values"
           },
+          "bootstrap": {
+            "items": {
+              "$ref": "#/components/schemas/BootstrapFactOut"
+            },
+            "type": "array",
+            "title": "Bootstrap"
+          },
           "s3_access_key_configured": {
             "type": "boolean",
             "title": "S3 Access Key Configured",
@@ -11959,6 +12002,13 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Values"
+          },
+          "bootstrap": {
+            "items": {
+              "$ref": "#/components/schemas/BootstrapFactOut"
+            },
+            "type": "array",
+            "title": "Bootstrap"
           },
           "s3_access_key_configured": {
             "type": "boolean",

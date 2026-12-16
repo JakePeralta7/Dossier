@@ -28,8 +28,8 @@ fix before disclosing details anywhere else.
 
 - Do **not** attach masters or other show media, biometric samples or templates
   (voiceprints, faceprints, embeddings), database dumps, logs containing paths or
-  templates, or config-volume files (`settings.json`, the S3 key files,
-  `oidc_state.key`), OIDC client secrets, or session/CSRF cookies to a report or
+  templates, config-volume files (`settings.json` archive, `oidc_state.key`),
+  `DOSSIER_SETTINGS_KEY`, OIDC/S3 secrets, or session/CSRF cookies to a report or
   issue.
 - A reproduction must use **synthetic fixtures only**: generated media, synthetic
   identities, and invented hostnames/bucket names (for example `example.test`).
@@ -52,8 +52,11 @@ protected API routes, WebSockets close 1008 before accept, public paths limited 
 health/readiness/auth/setup/static).
 When OIDC is disabled, the remaining gates are the loopback-only setup-token wizard, the
 trusted-`Host` allowlist, and per-session editor capability tokens; see
-[docs/infra.md](docs/infra.md#published-bind-dd1). Those default postures are documented
-design decisions, not by themselves new findings. Reports that demonstrate bypassing the
+[docs/infra.md](docs/infra.md#published-bind-dd1). This also means settings are editable
+by anyone who can reach the app in the default posture (DD1), exactly like the rest of the
+application; enable OIDC before exposing the API to untrusted clients, which protects
+`/api/settings` too. Those default postures are documented design decisions, not by
+themselves new findings. Reports that demonstrate bypassing the
 remaining gates, the enabled OIDC gate (state/nonce/PKCE validation, id_token signature or
 claim checks, allowed-groups enforcement, session/CSRF enforcement, cookie flags), or
 exposure beyond a trusted LAN are welcome through the private channel above; the reporting
@@ -76,5 +79,6 @@ to list which versions receive security fixes.
   see the Encryption and access section of
   [docs/data-governance.md](docs/data-governance.md#encryption-and-access).
 - Optional OIDC auth (when enabled) stores users/sessions in Postgres and keeps the
-  state-cookie HMAC key (`oidc_state.key`) on the config volume; auth settings are
-  environment-only and never persisted to `settings.json`.
+  state-cookie HMAC key (`oidc_state.key`) on the config volume; OIDC settings are
+  UI-owned and persisted in Postgres with the client secret encrypted under
+  `DOSSIER_SETTINGS_KEY` (the legacy `settings.json` is an import-only archive).

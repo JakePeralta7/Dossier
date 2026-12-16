@@ -275,6 +275,69 @@ const operatorSettings = {
   models_dir: "/data/models",
 };
 
+const settingsView = {
+  revision: 3,
+  etag: '"settings-3"',
+  updated_at: TS,
+  updated_by: "local",
+  sections: [
+    {
+      id: "storage",
+      label: "Storage",
+      description: "Object storage, model artifacts and data directories.",
+      groups: [
+        {
+          id: "s3",
+          label: "S3 object storage",
+          description: "Endpoint, bucket and credentials.",
+          fields: [
+            {
+              key: "s3_endpoint_url",
+              label: "S3 endpoint URL",
+              description: "HTTP(S) endpoint of the S3-compatible object store.",
+              type: "string",
+              secret: false,
+              restart_required: false,
+              restart_processes: [],
+            },
+            {
+              key: "s3_access_key",
+              label: "S3 access key",
+              description: "Write-only S3 access key.",
+              type: "secret",
+              secret: true,
+              restart_required: false,
+              restart_processes: [],
+              configured: true,
+            },
+            {
+              key: "models_dir",
+              label: "Models directory",
+              description: "Root directory for model artifacts.",
+              type: "path",
+              secret: false,
+              restart_required: true,
+              restart_processes: ["worker"],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+  values: {
+    s3_endpoint_url: "https://s3.example.test:9000",
+    s3_access_key_configured: true,
+    models_dir: "/data/models",
+  },
+  bootstrap: [
+    { key: "database", label: "PostgreSQL", value: "postgres:5432/dossier", configured: true },
+  ],
+  s3_access_key_configured: true,
+  s3_secret_key_configured: false,
+  oidc_client_secret_configured: false,
+  secret_errors: {},
+};
+
 function pageOf(items: unknown[]) {
   return { items, total: items.length, limit: 100, offset: 0 };
 }
@@ -359,8 +422,10 @@ async function mockApi(page: Page) {
     if (path === "/api/jobs") return json(pageOf(jobs));
     if (/^\/api\/training\/runs\/[^/]+$/.test(path)) return json(models[0]);
     if (path === "/api/training/runs") return json(pageOf(models));
+    if (path === "/api/settings") return json(settingsView);
     if (path === "/api/settings/s3") return json(setupStatus);
     if (path === "/api/settings/operator") return json(operatorSettings);
+    if (path === "/api/settings/test-s3") return json({ ok: true, error_code: null });
     if (path === "/api/settings/download-models") return json(setupStatus);
     return json(method === "GET" ? pageOf([]) : {});
   });
@@ -483,7 +548,7 @@ test("episode: stats cards at 320, table at desktop, no h-scroll", async ({ page
   const is320 = testInfo.project.name === "chromium-mobile-320";
   await page.goto(`/ui/episodes/${EPISODE_ID}`);
   await expect(page.getByRole("heading", { name: "Pilot" })).toBeVisible();
-  await expect(page.getByText("Statistics")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Statistics" })).toBeVisible();
   if (is320) {
     await expect(page.locator("table")).toBeHidden();
     await expect(page.locator("li").filter({ hasText: "Moran" }).first()).toBeVisible();
@@ -550,6 +615,43 @@ test("models: cards at 320, table at desktop, keyboard expands", async ({ page }
 test("settings: configured view renders, no h-scroll at 320", async ({ page }, testInfo) => {
   await page.goto("/ui/settings");
   await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Storage" })).toBeVisible();
   await expectNoPageHorizontalScroll(page);
-  if (testInfo.project.name === "chromium-mobile-320") await shot(page, "settings-320");
+  if (testInfo.project.name === "chromium-mobile-320") {
+    await shot(page, "settings-320");
+    await expectNoSeriousAxe(page);
+  }
+});
+
+test("setup: standalone first-run page fits 320", async ({ page }, testInfo) => {
+  await page.route("**/setup/status", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        setup_complete: false,
+        s3_configured: false,
+        s3_endpoint_url: null,
+        s3_bucket: null,
+        s3_region: null,
+        s3_addressing_style: null,
+        access_key_present: false,
+        secret_key_present: false,
+        models_state: "not_started",
+        models_total: 0,
+        models_done: 0,
+        models_current: null,
+        models_error_code: null,
+      }),
+    }),
+  );
+  await page.goto("/ui/setup");
+  await expect(page.getByRole("heading", { level: 1, name: "First-run setup" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "S3 object storage" })).toBeVisible();
+  await expect(page.getByLabel("Setup token")).toBeVisible();
+  await expectNoPageHorizontalScroll(page);
+  if (testInfo.project.name === "chromium-mobile-320") {
+    await shot(page, "setup-320");
+    await expectNoSeriousAxe(page);
+  }
 });

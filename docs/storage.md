@@ -22,9 +22,9 @@ docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml up -d
 ```
 
 It moves Postgres, Valkey, uploads and the derived workcache under
-`DOSSIER_DATA_HOST`. The `config` volume (persisted settings plus the
-wizard-written S3 key files) also still exists but this overlay does not move
-it; every data root is in the bucket. Create the directories first if your Docker version does not. This is
+`DOSSIER_DATA_HOST`. The `config` volume (legacy settings/secrets archives
+plus the OIDC state-cookie key) also still exists but this overlay does not
+move it; every data root is in the bucket. Create the directories first if your Docker version does not. This is
 the quickest fix when the Docker WSL disk is filling C:.
 
 ## Uploads
@@ -119,59 +119,58 @@ uses the ephemeral workcache scratch (`/data`) the app services mount. Editor
 sessions bind the canonical resources path for translation while streaming
 bucket blobs through the session resource route (Phase 3).
 
-## Persisted operator settings (`settings.json`)
+## Runtime settings in PostgreSQL
 
-Operator S3 settings persist in `<config_dir>/settings.json`
-(`DOSSIER_CONFIG_DIR`, default `/config` - the `config` compose volume:
-read-write in `api`, read-only in `worker`/`worker-gpu`/`filmcraft`/`train`)
-instead of an env file, which the app does not read at all. Precedence
-everywhere is **env > persisted file > code defaults** (init kwargs beat env
-in tests). The first-run setup wizard (Phase 3b) is the writer; the reader
-contract it implements against is:
+Durable runtime settings, encrypted secrets and the setup completion marker
+live in PostgreSQL, in the tables added by migration `0025`:
+`settings_values` (key + JSONB value), `settings_secrets` (key + Fernet
+ciphertext only) and `settings_state` (singleton row with a global monotonic
+revision, `setup_completed_at`, `legacy_imported_at` and update actor/time).
+The Settings UI and `/api/settings` API are the only writers.
+`DOSSIER_SETTINGS_KEY` is bootstrap-only env material (>= 32 chars, never
+logged or persisted); the Fernet key is derived from it with
+`base64url(sha256(key))`. Missing key: non-secret settings stay usable, secret
+writes fail closed with `settings_key_missing` and stored secrets are
+unreadable (coded `secret_errors`, never plaintext fallback).
 
-```json
-{
-  "schema_version": 1,
-  "setup_completed_at": "2026-12-10T12:00:00Z",
-  "s3_endpoint_url": "https://<endpoint>:9000",
-  "s3_bucket": "<bucket>",
-  "s3_region": "us-east-1",
-  "s3_addressing_style": "path",
-  "s3_access_key_file": "/config/secrets/s3_access_key",
-  "s3_secret_key_file": "/config/secrets/s3_secret_key"
-}
-```
+Precedence is **explicit init kwargs > persisted PostgreSQL values > code
+defaults**. Environment variables for runtime fields are never live
+configuration: they are read once by the legacy importer and then ignored.
+Bootstrap-only fields (database DSN/password file, Valkey URL, settings key,
+bind/paths, queue/worker wiring) remain env/init/default driven.
 
-Only the six operator keys above may carry into settings - bootstrap
-fields (database/queue/`*_dir` paths, backend switches) in the file are
-ignored, so the file can never redirect the database or code paths.
+Legacy sources are read-only import inputs, never written again:
+`<config_dir>/settings.json` (schema_version 1+), the old
+`<config_dir>/secrets/{s3_access_key,s3_secret_key,oidc_client_secret}` files
+and legacy `DOSSIER_*` env values. The importer runs once (guarded by the
+`legacy_imported_at` marker) when the store lacks a value, validates each
+field with the normal settings validators, encrypts secrets, logs setting
+names only and never overrides an existing PostgreSQL value. The old files
+stay on disk as an archive; after import they are ignored.
 `s3_addressing_style` is `path` (default) | `virtual` | `auto` and is wired
 into the boto3 client (`auto` omits the knob, letting botocore decide).
 
 Failure and setup semantics:
 
-- **Missing file** = pre-setup defaults; the app imports and boots into setup
-  mode. `Settings.setup_complete` is true only when a current-schema file
-  carries a non-empty `setup_completed_at`; S3 completeness is the live
-  resolver's verdict (`app.storage.resolve_s3_config(...).configured`:
-  endpoint + bucket + both key files named). Absent/incomplete S3 config
-  never raises at import (including
-  `tools/export_openapi.py`); the storage factories fail closed at use
-  time instead. An *explicitly set but unreadable/empty* key file is broken
-  config and still raises at settings construction.
-- **Malformed file** (bad JSON, non-object, missing/wrong
-  `schema_version`) fails closed with a `ValueError` naming the file -
-  corrupt is never treated as absent.
-- **Live pickup:** factories re-resolve S3 config through an mtime-checked
-  provider on every construction (`app.storage.resolve_s3_config`), so a
-  wizard write is picked up without restart; env vars still win, explicit
-  init kwargs on a `Settings` instance still win over both. Bootstrap
-  singletons are not re-resolved. The training worker has its own reader of
-  the same file/format (`training/dossier_training/storage.py`), and
-  `tools/spike_s3.py` falls back to it under env vars when run against the
-  real environment.
-- `app.config.write_persisted_settings()` is the shared atomic
-  (tmp-write/fsync/rename) writer restricted to the operator keys.
+- **Setup mode** is driven by the PostgreSQL completion marker
+  (`settings_state.setup_completed_at`), never by file presence.
+  `Settings.setup_complete` is true only when the marker is set; S3
+  completeness is the live resolver's verdict
+  (`app.storage.resolve_s3_config(...).configured`: endpoint + bucket + both
+  secret values). Absent/incomplete S3 config never raises at import
+  (including `tools/export_openapi.py`); the storage factories fail closed at
+  use time instead.
+- **Malformed legacy import source** (bad JSON, non-object, missing/wrong
+  `schema_version`, oversized/non-regular file) is warning-only and skipped;
+  content and values are never logged. Corrupt legacy data never blocks boot.
+- **Live pickup:** request and task loaders refresh the validated PostgreSQL
+  snapshot before handling each request/task and apply it to the live
+  `Settings` object, so saved changes are visible without restart (explicit
+  init kwargs still win). Fields consumed only at worker startup
+  (`models_dir`, `filmcraft_expected_version`, `queue_names`) are persisted
+  immediately but marked restart-required in the API/UI. The training worker
+  reads the same tables through `training/dossier_training/storage.py` with
+  its own sync loader and one-time training-owned legacy import.
 
 ### First-run setup wizard (Phase 3b)
 
@@ -180,8 +179,8 @@ On first boot (no completion marker) the API serves only the wizard UI,
 legacy `setup_complete: false`), and the setup routes; every other API route answers
 503 `setup_required`
 and the jobs WebSocket is closed pre-setup (code 1013, retry later). The
-SPA redirects any non-Settings route to `/settings`, where the wizard
-lives. Routes:
+SPA redirects every other route to the standalone `/setup` page, where the
+wizard lives (it is no longer embedded in `/settings`). Routes:
 
 - `GET /setup/status` - no token needed, loopback `Host` only while
   incomplete. Returns secret-free facts only: `setup_complete`, the live
@@ -196,15 +195,16 @@ lives. Routes:
 - `POST /setup/complete` - same probe (skipped with `force: true`, the
   save-anyway hatch), then downloads, verifies, and uploads the pinned
   model artifacts to the bucket's `models/` prefix, and only after that
-  succeeds writes, in order: the secret files
-  `/config/secrets/s3_access_key|s3_secret_key` (0600, atomic), settings
-  without the marker, settings with `setup_completed_at` (the marker is
-  what `setup_complete` reads, written only after the model
-  download/upload succeeds), and finally invalidates the setup token in
-  memory. If the model download/upload fails, setup stays incomplete (no
-  marker) with the token still valid: retry completion from the wizard.
-  Blank key fields keep the stored secret; blank with nothing stored is
-  an error on first setup.
+  succeeds writes, in order: one PostgreSQL transaction with the S3
+  values and encrypted secrets but no marker, then the model download
+  completes, then a second transaction writes `setup_completed_at` (the
+  marker is what `setup_complete` reads), and finally the setup token is
+  invalidated in memory. If the model download/upload fails, setup stays
+  incomplete (no marker) with the token still valid: retry completion
+  from the wizard. Blank key fields keep the stored secret; blank with
+  nothing stored is an error on first setup. A missing
+  `DOSSIER_SETTINGS_KEY` fails the completion with coded
+  `settings_key_missing` and no writes.
 
 Both POSTs require the one-time per-boot token: minted in memory while
 setup is incomplete (no token file is written) and logged once at warning
@@ -215,9 +215,10 @@ as `setup_token=<token>` - retrieve it host-side from the API logs, e.g.
 token dies with the API process; after 10 consecutive failed attempts it
 is invalidated and cannot be re-minted in the same process - restart the
 API to mint (and log) a new one.
-After completion all of `/setup/*` returns 404: re-setup and S3 secret
-rotation are host-side operations (replace the volume secret files, or
-reset the volume), never web endpoints. The Settings page reads the
+After completion all of `/setup/*` returns 404. S3 credentials are rotated
+in the Settings UI at `/settings` (write-only fields: type a replacement or
+clear it explicitly; values are never returned), not through the setup
+endpoints. The Settings page reads the
 same secret-free facts post-setup from `GET /api/settings/s3`
 (including the `models_state`/`models_total`/`models_done`/
 `models_current`/`models_error_code` fields). For already-configured
@@ -225,8 +226,9 @@ installs, `POST /api/settings/download-models` retries the same model
 download+upload: it returns status, or 422 when already running or
 failed.
 
-A `Host`-header allowlist (`DOSSIER_TRUSTED_HOSTS`, comma-separated,
-bootstrap/env-only - never persisted, never wizard-writable) rejects
+A `Host`-header allowlist (`trusted_hosts`, comma-separated, UI-owned in
+Settings > Authentication and persisted in PostgreSQL; legacy
+`DOSSIER_TRUSTED_HOSTS` is an import source only) rejects
 untrusted hosts with 400 as a DNS-rebinding defense; loopback names are
 always permitted, and the defaults also include `testserver`/`test`,
 the Starlette/httpx in-process transport hostnames that cannot occur on
@@ -490,24 +492,19 @@ fail-closed `StorageError` (the caller retries the whole write). A
 provider rejection at runtime always surfaces as a domain error with a
 fixed, secret-free message.
 
-The single shared key is delivered as file secrets, mirroring
-`postgres_password` but living on the config volume rather than the host:
-the setup wizard writes `/config/secrets/s3_access_key` and
-`/config/secrets/s3_secret_key` (mode 600). `api` mounts the config volume
-read-write in order to write them; `worker`, `worker-gpu`, `filmcraft` and
-`train` mount it read-only - never `postgres` or `migrate`.
-`app/config.py` reads
-the key from those files (never from environment values, never logged);
-host runs may instead point `DOSSIER_S3_ACCESS_KEY_FILE` /
-`DOSSIER_S3_SECRET_KEY_FILE` at local key files as the env override layer.
-With no endpoint/bucket/key files configured the app boots into setup mode
-instead of failing (see the wizard contract above); an explicitly set but
-unreadable/empty key file is broken config and still raises.
+The single shared key pair is stored encrypted in PostgreSQL
+(`settings_secrets`, Fernet ciphertext under the bootstrap
+`DOSSIER_SETTINGS_KEY`); the API decrypts it for storage calls and every
+worker process decrypts it from the same tables at use time. It is entered in
+the first-run `/setup` wizard or rotated in the Settings UI (write-only), and
+it is never an environment value, a file on the config volume, or a log line.
+The old `/config/secrets/s3_*` files are import-only archives.
+With no endpoint/bucket/secret configured the app boots into setup mode
+instead of failing (see the wizard contract above).
 **Accepted risk, stated plainly:** one pair serves every backend service,
 so any of them can read, write and delete the whole bucket; there is no
 per-service least privilege in v1. Revisit only if the localhost/VPN
 posture changes. The base `compose.yaml` mounts **no** host S3 secret:
-the wizard writes the pair onto the config volume, so a first
 `docker compose up` needs no dummy secret files.
 
 Fresh installs are bucket-first: resources are uploaded through the API into
@@ -960,9 +957,8 @@ e. **Back up, then retire the old volumes.** Take a consistent
    ```
 
 **Compose / volume retirement.** The base compose file is the only shape:
-S3 is the only backend and the wizard-written config volume carries the
-key pair, so `up` needs no dummy secret files and there is no opt-in
-backend overlay. The former datasets/models/runs/exports/resources
+S3 is the only backend and the encrypted key pair lives in PostgreSQL, so
+`up` needs no dummy secret files and there is no opt-in backend overlay. The former datasets/models/runs/exports/resources
 volumes are deleted; the remaining `workcache` volume (mounted at `/data`)
 holds only ephemeral scratch and caches (`models` download cache, `runs`
 training staging, datasets/exports/resources staging).

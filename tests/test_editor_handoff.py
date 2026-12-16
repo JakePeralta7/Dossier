@@ -19,8 +19,6 @@ from pathlib import Path
 
 import pytest
 
-from app.config import Settings
-
 ROOT = Path(__file__).resolve().parents[1]
 API_DOCKERFILE = ROOT / "docker" / "api.Dockerfile"
 
@@ -29,36 +27,23 @@ FILMCRAFT_WEB_URL = (
 )
 FILMCRAFT_WEB_SHA256 = "76ac2218397c3a1452dd3b9c7f434be1040820e9d4eff0d6c25f272276200854"
 
-# Feature-extraction settings whose Compose forwarding is pinned by the
-# rendered-config test below: env var name -> Settings field name.
-FEATURE_EXTRACTION_ENV = {
-    "DOSSIER_VOICE_WINDOW_S": "voice_window_s",
-    "DOSSIER_VOICE_MIN_WINDOW_S": "voice_min_window_s",
-    "DOSSIER_VOICE_MAX_WINDOWS": "voice_max_windows",
-    "DOSSIER_VOICE_CROSSTALK_GATE_DB": "voice_crosstalk_gate_db",
-    "DOSSIER_VOICE_ASNORM": "voice_asnorm",
-    "DOSSIER_VOICE_QMF_K": "voice_qmf_k",
-    "DOSSIER_ASD_AGGREGATION": "asd_aggregation",
-    "DOSSIER_ASD_SMOOTHING_FRAMES": "asd_smoothing_frames",
-    "DOSSIER_ASD_COMPETITION": "asd_competition",
-    "DOSSIER_ASD_TRACKED_CROPS": "asd_tracked_crops",
-    "DOSSIER_FACE_MATCH_FLOOR": "face_match_floor",
-    "DOSSIER_FACE_MATCH_MARGIN": "face_match_margin",
-}
-
-
-def _compose_env_value(value: object) -> str:
-    """How a Settings default renders as a Compose ``environment`` string.
-
-    ``None`` renders blank (config.py reads a blank optional gate back as
-    ``None``) and bools render lower-case, matching ``compose.yaml``.
-    """
-
-    if value is None:
-        return ""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return str(value)
+# UI-owned runtime settings that Compose must NOT forward any more: they are
+# persisted in PostgreSQL and the environment is only a one-time legacy import
+# source (ADR 0009). Representative feature-extraction keys are pinned here.
+UI_OWNED_RUNTIME_ENV = (
+    "DOSSIER_VOICE_WINDOW_S",
+    "DOSSIER_VOICE_MIN_WINDOW_S",
+    "DOSSIER_VOICE_MAX_WINDOWS",
+    "DOSSIER_VOICE_CROSSTALK_GATE_DB",
+    "DOSSIER_VOICE_ASNORM",
+    "DOSSIER_VOICE_QMF_K",
+    "DOSSIER_ASD_AGGREGATION",
+    "DOSSIER_ASD_SMOOTHING_FRAMES",
+    "DOSSIER_ASD_COMPETITION",
+    "DOSSIER_ASD_TRACKED_CROPS",
+    "DOSSIER_FACE_MATCH_FLOOR",
+    "DOSSIER_FACE_MATCH_MARGIN",
+)
 
 
 def _render_api_environment(env: dict[str, str]) -> dict[str, str]:
@@ -79,14 +64,13 @@ def _render_api_environment(env: dict[str, str]) -> dict[str, str]:
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not installed")
-def test_compose_config_renders_feature_extraction_env() -> None:
+def test_compose_config_forwards_only_bootstrap_env() -> None:
     env = dict(os.environ)
-    # Start from a clean slate for every key pinned below so host values
-    # cannot leak in; the three overrides then prove forwarding wins.
     for name in (
-        *FEATURE_EXTRACTION_ENV,
+        *UI_OWNED_RUNTIME_ENV,
         "DOSSIER_EDITOR_TOKEN_SECRET",
         "DOSSIER_EDITOR_TOKEN_TTL_S",
+        "DOSSIER_SETTINGS_KEY",
     ):
         env.pop(name, None)
     env.update(
@@ -94,25 +78,26 @@ def test_compose_config_renders_feature_extraction_env() -> None:
             "DOSSIER_VOICE_CROSSTALK_GATE_DB": "6.0",
             "DOSSIER_FACE_MATCH_FLOOR": "0.9",
             "DOSSIER_ASD_TRACKED_CROPS": "true",
+            "DOSSIER_EDITOR_TOKEN_SECRET": "editor-secret",
+            "DOSSIER_SETTINGS_KEY": "compose-render-key-0123456789abcdef",
         }
     )
     rendered = _render_api_environment(env)
 
-    defaults = Settings(_env_file=None)
-    overrides = {
-        "DOSSIER_VOICE_CROSSTALK_GATE_DB": "6.0",
-        "DOSSIER_FACE_MATCH_FLOOR": "0.9",
-        "DOSSIER_ASD_TRACKED_CROPS": "true",
-    }
-    for name, field in FEATURE_EXTRACTION_ENV.items():
-        expected = overrides.get(name, _compose_env_value(getattr(defaults, field)))
-        assert rendered[name] == expected, name
+    # Runtime settings are PostgreSQL-backed: even when present in the host
+    # environment Compose must not forward them as live container config.
+    for name in UI_OWNED_RUNTIME_ENV:
+        assert name not in rendered, name
+    assert "DOSSIER_EDITOR_TOKEN_TTL_S" not in rendered
 
-    # The editor capability-token settings forward too: an unset secret
-    # renders blank (the app falls back to a process-local random secret)
-    # and the TTL default is the Settings default, not a literal here.
-    assert rendered["DOSSIER_EDITOR_TOKEN_SECRET"] == ""
-    assert rendered["DOSSIER_EDITOR_TOKEN_TTL_S"] == str(defaults.editor_token_ttl_s)
+    # Bootstrap values are forwarded.
+    assert rendered["DOSSIER_SETTINGS_KEY"] == "compose-render-key-0123456789abcdef"
+    assert rendered["DOSSIER_EDITOR_TOKEN_SECRET"] == "editor-secret"
+
+    # Two UI-owned keys stay only as one-time legacy import sources so the
+    # Compose defaults (upload staging volume, GPU ASD) survive the upgrade.
+    assert rendered["DOSSIER_UPLOAD_DIR"] == "/data/uploads"
+    assert rendered["DOSSIER_ASD_DEVICE"] == "cuda"
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not installed")

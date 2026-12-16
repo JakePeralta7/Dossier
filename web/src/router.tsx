@@ -172,10 +172,10 @@ export function RouteBoundary({ feature, page: Page }: RouteBoundaryProps) {
 
 /**
  * First-run redirect guard: while setup is incomplete, the only useful
- * page is the wizard, which lives at /settings - send every other route
- * there. A 404 from /setup/status means setup already completed (the
- * route locks out), and any other failure leaves routing untouched so a
- * transient status error never traps the operator on a blank page.
+ * page is the standalone wizard at /setup - send every other route there.
+ * A 404 from /setup/status means setup already completed (the route locks
+ * out), and any other failure leaves routing untouched so a transient
+ * status error never traps the operator on a blank page.
  */
 function SetupGuard() {
   const location = useLocation();
@@ -187,8 +187,8 @@ function SetupGuard() {
   // do not redirect.
   const incomplete = status ? !status.setup_complete : false;
 
-  if (incomplete && location.pathname !== "/settings") {
-    return <Navigate to="/settings" replace />;
+  if (incomplete && location.pathname !== "/setup") {
+    return <Navigate to="/setup" replace />;
   }
   return <Outlet />;
 }
