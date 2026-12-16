@@ -1,26 +1,26 @@
 """Provider-agnostic object storage behind one async protocol.
 
-Live re-read seam (Task 4 boundary): every factory resolves its endpoint/bucket/region/addressing
-style and key-file paths through :func:`resolve_s3_config` on *every*
-construction, so a wizard write to ``<config_dir>/settings.json`` is picked
-up without a process restart. Precedence per field is init kwargs (on the
-``Settings`` instance) > live environment > live persisted file > the
-instance's as-constructed value. Already-imported singletons for bootstrap
-fields (database, queue, dirs) are unaffected by design, and no other
-``settings.*`` call site is re-resolved - only these factories and the
-worker model-materialization seam consult the live resolver.
+Live re-read seam: every factory resolves its endpoint/bucket/region/addressing
+style and stored credentials through :func:`resolve_s3_config` on every
+construction, so persisted PostgreSQL settings changes (setup completion or the
+settings API) are picked up without a process restart. Precedence per field is
+explicit init kwargs on the ``Settings`` instance > persisted PostgreSQL
+values applied to the live settings snapshot > defaults. Environment variables
+for persisted S3 fields are never live configuration. Secret values are held
+in SecretStr and never logged, returned by status endpoints or embedded in
+error messages; no secret files are read at use time.
 """
 
 from __future__ import annotations
 
-import os
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 import anyio
+from pydantic import SecretStr
 
 from app.core.exceptions import StorageError
 from app.storage.base import (
@@ -40,30 +40,6 @@ if TYPE_CHECKING:
     from app.config import Settings
 
 
-def read_credential_file(path: Path | None, variable: str) -> str:
-    """Read one key file; errors name the setting, never the file's contents."""
-
-    if path is None:
-        raise StorageError(f"{variable} is not configured")
-    try:
-        value = Path(path).read_text(encoding="utf-8").strip()
-    except OSError:
-        raise StorageError(f"{variable} cannot be read") from None
-    if not value:
-        raise StorageError(f"{variable} is empty")
-    return value
-
-
-_S3_ENV_VARS = {
-    "s3_endpoint_url": "DOSSIER_S3_ENDPOINT_URL",
-    "s3_bucket": "DOSSIER_S3_BUCKET",
-    "s3_region": "DOSSIER_S3_REGION",
-    "s3_addressing_style": "DOSSIER_S3_ADDRESSING_STYLE",
-    "s3_access_key_file": "DOSSIER_S3_ACCESS_KEY_FILE",
-    "s3_secret_key_file": "DOSSIER_S3_SECRET_KEY_FILE",
-}
-
-
 @dataclass(frozen=True)
 class ResolvedS3Config:
     """Effective S3 settings for one factory call (see :func:`resolve_s3_config`)."""
@@ -72,73 +48,92 @@ class ResolvedS3Config:
     bucket: str = ""
     region: str = "us-east-1"
     addressing_style: str = "path"
-    access_key_file: Path | None = None
-    secret_key_file: Path | None = None
+    access_key: SecretStr | None = field(default=None, repr=False)
+    secret_key: SecretStr | None = field(default=None, repr=False)
+    access_key_present: bool = False
+    secret_key_present: bool = False
+    secrets_error: str | None = None
 
     @property
     def configured(self) -> bool:
-        """Endpoint + bucket present and both key files named (contents unchecked)."""
+        """Endpoint + bucket present and both stored credentials usable."""
 
         return bool(
             self.endpoint_url.strip()
             and self.bucket.strip()
-            and self.access_key_file is not None
-            and self.secret_key_file is not None
+            and self.access_key_present
+            and self.secret_key_present
+            and self.access_key is not None
+            and self.secret_key is not None
+            and not self.secrets_error
         )
 
 
-def _path_or_none(value: Any) -> Path | None:
+def _secret_text(value: Any) -> str:
     if value is None:
-        return None
-    text = str(value)
-    return Path(text) if text else None
+        return ""
+    if isinstance(value, SecretStr):
+        return value.get_secret_value().strip()
+    return str(value).strip()
 
 
 def resolve_s3_config(config: Settings) -> ResolvedS3Config:
-    """Resolve the effective S3 config for ``config`` at use time (live seam).
+    """Resolve effective S3 config from explicit init kwargs + PostgreSQL.
 
-    Per field: explicit init kwargs on the instance win, then the live
-    process environment, then the live persisted file (mtime-checked via
-    ``app.config.live_persisted_settings``), then the instance's
-    as-constructed value. A malformed persisted file raises its fail-closed
-    ``ValueError`` naming the file instead of silently resolving stale data.
+    The live persisted snapshot is applied to ``config`` by the request/task
+    loader (or by a sync loader when a standalone process calls this directly).
+    A missing/invalid ``DOSSIER_SETTINGS_KEY`` leaves stored secrets unreadable
+    (fail closed, coded secret error) without leaking ciphertext or paths.
     """
 
-    from app.config import DEFAULT_CONFIG_DIR, live_persisted_settings
-
     explicit: frozenset[str] = getattr(config, "_explicit_init_fields", frozenset())
-    # Blank/dot config dirs are absent (never Path(".")): fall back to a
-    # non-blank env value, then the code default.
-    raw_dir = getattr(config, "config_dir", None)
-    dir_text = str(raw_dir).strip() if raw_dir is not None else ""
-    if dir_text and dir_text != ".":
-        config_dir_value: Path = Path(dir_text)
-    else:
-        env_dir = (os.environ.get("DOSSIER_CONFIG_DIR") or "").strip()
-        config_dir_value = Path(env_dir) if env_dir and env_dir != "." else DEFAULT_CONFIG_DIR
-    parsed = live_persisted_settings(config_dir_value)
-    persisted: dict[str, Any] = parsed.values if parsed is not None else {}
+    s3_fields = {
+        "s3_endpoint_url",
+        "s3_bucket",
+        "s3_region",
+        "s3_addressing_style",
+        "s3_access_key",
+        "s3_secret_key",
+    }
+    from app.core.settings_runtime import cache_is_initialized_for
+
+    if not cache_is_initialized_for(config) and not s3_fields <= explicit:
+        from app.core.settings_sync import refresh_runtime_settings_sync
+
+        refresh_runtime_settings_sync(config)
 
     def pick(field: str, default: Any) -> Any:
-        if field in explicit:
-            return getattr(config, field, default)
-        env_var = _S3_ENV_VARS[field]
-        if env_var in os.environ:
-            env_value = os.environ[env_var]
-            if isinstance(env_value, str) and env_value.strip():
-                return env_value
-            # Present-but-blank env is absent: fall through to persisted.
-        if field in persisted:
-            return persisted[field]
         return getattr(config, field, default)
 
+    endpoint_url = str(pick("s3_endpoint_url", "") or "").strip()
+    bucket = str(pick("s3_bucket", "") or "").strip()
+    region = str(pick("s3_region", "us-east-1") or "").strip() or "us-east-1"
+    addressing_style = str(pick("s3_addressing_style", "path") or "").strip().lower() or "path"
+
+    secret_errors: dict[str, str] = dict(getattr(config, "_persisted_secret_errors", {}) or {})
+    persisted_keys: frozenset[str] = getattr(config, "_persisted_secret_keys", frozenset())
+
+    def resolve_secret(field: str) -> tuple[SecretStr | None, bool, str | None]:
+        value = _secret_text(pick(field, ""))
+        if field in explicit:
+            return (SecretStr(value) if value else None, bool(value), None)
+        present = bool(value) or field in persisted_keys
+        error = secret_errors.get(field)
+        return (SecretStr(value) if value else None, present, error)
+
+    access_key, access_present, access_error = resolve_secret("s3_access_key")
+    secret_key, secret_present, secret_error = resolve_secret("s3_secret_key")
+    errors = [code for code in (access_error, secret_error) if code]
     return ResolvedS3Config(
-        endpoint_url=str(pick("s3_endpoint_url", "") or "").strip(),
-        bucket=str(pick("s3_bucket", "") or "").strip(),
-        region=str(pick("s3_region", "us-east-1") or "").strip() or "us-east-1",
-        addressing_style=(str(pick("s3_addressing_style", "path") or "").strip().lower() or "path"),
-        access_key_file=_path_or_none(pick("s3_access_key_file", None)),
-        secret_key_file=_path_or_none(pick("s3_secret_key_file", None)),
+        endpoint_url=endpoint_url,
+        bucket=bucket,
+        region=region,
+        addressing_style=addressing_style,
+        access_key=access_key,
+        secret_key=secret_key,
+        access_key_present=access_present,
+        secret_key_present=secret_present,
+        secrets_error=errors[0] if errors else None,
     )
 
 
@@ -148,29 +143,28 @@ def create_s3_object_store(
     bucket: str,
     region: str = "us-east-1",
     addressing_style: str = "path",
-    access_key_file: Path | None,
-    secret_key_file: Path | None,
+    access_key: str | None,
+    secret_key: str | None,
 ) -> S3ObjectStore:
-    """Build the S3 adapter, reading the single shared key from its files.
-
-    Fail-closed at use time: an absent endpoint or bucket raises a
-    ``StorageError`` naming the setting (setup-mode imports stay clean;
-    the factory is the authority once a caller actually wants the bucket).
-    """
+    """Build the S3 adapter from resolved in-memory credentials (fail closed)."""
 
     endpoint = endpoint_url.strip()
     if not endpoint:
         raise StorageError("DOSSIER_S3_ENDPOINT_URL is not configured")
-    bucket = bucket.strip()
-    if not bucket:
+    resolved_bucket = bucket.strip()
+    if not resolved_bucket:
         raise StorageError("DOSSIER_S3_BUCKET is not configured")
+    if not access_key:
+        raise StorageError("S3 access key is not configured")
+    if not secret_key:
+        raise StorageError("S3 secret key is not configured")
     return S3ObjectStore.from_config(
         endpoint_url=endpoint,
-        bucket=bucket,
+        bucket=resolved_bucket,
         region=region.strip() or "us-east-1",
         addressing_style=addressing_style,
-        access_key=read_credential_file(access_key_file, "DOSSIER_S3_ACCESS_KEY_FILE"),
-        secret_key=read_credential_file(secret_key_file, "DOSSIER_S3_SECRET_KEY_FILE"),
+        access_key=access_key,
+        secret_key=secret_key,
     )
 
 
@@ -178,13 +172,23 @@ def _s3_store(config: Settings) -> ObjectStore:
     """The one bucket adapter for ``config`` via the live resolver (S3-only)."""
 
     resolved = resolve_s3_config(config)
+    if resolved.secrets_error:
+        if resolved.secrets_error == "settings_key_missing":
+            raise StorageError("DOSSIER_SETTINGS_KEY is not configured")
+        if resolved.secrets_error == "settings_key_invalid":
+            raise StorageError("DOSSIER_SETTINGS_KEY is invalid")
+        raise StorageError("stored S3 credentials cannot be decrypted")
     return create_s3_object_store(
         endpoint_url=resolved.endpoint_url,
         bucket=resolved.bucket,
         region=resolved.region,
         addressing_style=resolved.addressing_style,
-        access_key_file=resolved.access_key_file,
-        secret_key_file=resolved.secret_key_file,
+        access_key=(
+            resolved.access_key.get_secret_value() if resolved.access_key is not None else None
+        ),
+        secret_key=(
+            resolved.secret_key.get_secret_value() if resolved.secret_key is not None else None
+        ),
     )
 
 
@@ -299,7 +303,6 @@ __all__ = [
     "object_store_for_resources",
     "object_store_for_runs",
     "put_stream_file",
-    "read_credential_file",
     "resolve_s3_config",
     "resources_store",
     "runs_store",

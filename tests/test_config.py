@@ -3,17 +3,35 @@
 from __future__ import annotations
 
 import json
-import os
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from app.config import (
     DEFAULT_CONFIG_DIR,
-    PERSISTED_SETTINGS_FILENAME,
-    PersistedSettingsProvider,
+    PERSISTED_ALL_FIELDS,
+    PERSISTED_FIELDS,
+    PERSISTED_SECRET_FIELDS,
     Settings,
-    write_persisted_settings,
+)
+from app.core.settings_crypto import decrypt_secret, derive_fernet_key, encrypt_secret
+from app.core.settings_errors import (
+    SettingsKeyInvalidError,
+    SettingsKeyMissingError,
+    SettingsSecretUnavailableError,
+    SettingsValidationError,
+)
+from app.core.settings_legacy import (
+    LegacySettingsError,
+    gather_legacy_sources,
+    read_legacy_settings_document,
+)
+from app.core.settings_runtime import (
+    PersistedSnapshot,
+    apply_snapshot_to_settings,
+    reset_runtime_settings_state,
+    validate_persisted_values,
 )
 from app.storage import resolve_s3_config
 
@@ -101,11 +119,11 @@ def test_password_file_must_exist(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("value", ["", "   "])
 def test_blank_face_embed_backend_is_unset(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    # Blank means unset whether it arrives as a kwarg or via the environment
-    # (compose forwards blank as ${VAR:-}); it never shadows the default.
+    # Blank explicit init remains unset; env no longer drives this persisted
+    # field (the legacy import only reads env when PostgreSQL lacks values).
     assert Settings(face_embed_backend=value).face_embed_backend is None
     monkeypatch.setenv("DOSSIER_FACE_EMBED_BACKEND", value)
-    assert Settings(_env_file=None).face_embed_backend is None
+    assert Settings(_env_file=None).face_embed_backend == "sface"
 
 
 def test_face_embed_backend_defaults_to_a_backend_and_none_disables() -> None:
@@ -215,6 +233,7 @@ def test_voice_asnorm_and_qmf_settings_default_off(
 
 
 def test_asd_env_overrides(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # Model paths stay bootstrap env-only; persisted runtime fields ignore env.
     monkeypatch.setenv("DOSSIER_ASD_MODEL_PATH", str(tmp_path / "env.onnx"))
     monkeypatch.setenv("DOSSIER_INCLUDE_ASD", "false")
     monkeypatch.setenv("DOSSIER_ASD_DEVICE", "cuda:0")
@@ -222,8 +241,11 @@ def test_asd_env_overrides(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
     settings = Settings(_env_file=None)
 
     assert settings.asd_model_path == tmp_path / "env.onnx"
-    assert settings.include_asd is False
-    assert settings.asd_device == "cuda:0"
+    assert settings.include_asd is True
+    assert settings.asd_device == "cpu"
+    explicit = Settings(_env_file=None, include_asd=False, asd_device="cuda:0")
+    assert explicit.include_asd is False
+    assert explicit.asd_device == "cuda:0"
 
 
 def test_validate_backends_accepts_a_blank_face_embed_backend(
@@ -236,205 +258,106 @@ def test_validate_backends_accepts_a_blank_face_embed_backend(
     assert [error for error in checks.validate_backends() if error.startswith("face-embed")] == []
 
 
-def test_edit_project_size_cap_env_override(
+def test_edit_project_size_cap_env_is_ignored_and_init_applies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("DOSSIER_EDIT_MAX_PROJECT_BYTES", "1024")
-    assert Settings(_env_file=None).edit_max_project_bytes == 1024
+    assert Settings(_env_file=None).edit_max_project_bytes == 67_108_864
+    assert Settings(_env_file=None, edit_max_project_bytes=1024).edit_max_project_bytes == 1024
 
 
 # --------------------------------------------------- persisted settings layer
 
 
-def _write_persisted(config_dir: Path, payload: dict[str, object]) -> Path:
-    path = config_dir / PERSISTED_SETTINGS_FILENAME
+def _clear_operator_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in PERSISTED_ALL_FIELDS:
+        monkeypatch.delenv(f"DOSSIER_{name.upper()}", raising=False)
+    for variable in ("DOSSIER_CONFIG_DIR", "DOSSIER_SETTINGS_KEY"):
+        monkeypatch.delenv(variable, raising=False)
+
+
+def _write_legacy(config_dir: Path, payload: dict[str, object]) -> Path:
+    path = config_dir / "settings.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
     return path
 
 
-def _clear_operator_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for variable in (
-        "DOSSIER_S3_ENDPOINT_URL",
-        "DOSSIER_S3_BUCKET",
-        "DOSSIER_S3_REGION",
-        "DOSSIER_S3_ADDRESSING_STYLE",
-        "DOSSIER_S3_ACCESS_KEY_FILE",
-        "DOSSIER_S3_SECRET_KEY_FILE",
-        "DOSSIER_CONFIG_DIR",
-    ):
-        monkeypatch.delenv(variable, raising=False)
+def test_persisted_field_sets_cover_the_curated_runtime_contract() -> None:
+    assert {
+        "s3_endpoint_url",
+        "s3_bucket",
+        "s3_region",
+        "s3_addressing_style",
+        "oidc_enabled",
+        "oidc_issuer_url",
+        "oidc_client_id",
+        "oidc_redirect_uri",
+        "oidc_allowed_groups",
+        "cookie_secure",
+        "match_floor",
+        "face_backend",
+        "asr_language",
+        "upload_max_files",
+        "export_max_bytes",
+    } <= PERSISTED_FIELDS
+    assert {
+        "s3_access_key",
+        "s3_secret_key",
+        "oidc_client_secret",
+    } == PERSISTED_SECRET_FIELDS
+    assert PERSISTED_FIELDS.isdisjoint(PERSISTED_SECRET_FIELDS)
+    # Bootstrap-only fields are excluded from the persisted layer.
+    assert {
+        "database_url",
+        "valkey_url",
+        "config_dir",
+        "trusted_hosts",
+        "models_dir",
+        "datasets_dir",
+        "editor_token_secret",
+        "settings_key",
+        "queue_name",
+        "ui_dir",
+        "filmcraft_cli_path",
+    }.isdisjoint(PERSISTED_ALL_FIELDS)
+    assert not hasattr(Settings(_env_file=None), "s3_access_key_file")
+    assert not hasattr(Settings(_env_file=None), "s3_secret_key_file")
 
 
-def _key_files(tmp_path: Path) -> tuple[Path, Path]:
-    access = tmp_path / "s3_access_key"
-    secret = tmp_path / "s3_secret_key"
-    access.write_text("AKID-SENTINEL\n", encoding="utf-8")
-    secret.write_text("SECRET-SENTINEL-VALUE\n", encoding="utf-8")
-    return access, secret
-
-
-def test_missing_persisted_file_uses_defaults(
+def test_persisted_fields_ignore_env_and_accept_init_kwargs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clear_operator_env(monkeypatch)
-
-    settings = Settings(config_dir=tmp_path)
-
-    assert settings.s3_endpoint_url == ""
-    assert settings.s3_bucket == ""
-    assert settings.s3_region == "us-east-1"
-    assert settings.s3_addressing_style == "path"
-    assert settings.s3_access_key_file is None
-    assert settings.s3_secret_key_file is None
-    assert settings.setup_complete is False
-    assert resolve_s3_config(settings).configured is False
-
-
-def test_persisted_file_overrides_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _clear_operator_env(monkeypatch)
-    access, secret = _key_files(tmp_path)
-    _write_persisted(
-        tmp_path,
-        {
-            "schema_version": 1,
-            "s3_endpoint_url": "https://s3.example.test:9000",
-            "s3_bucket": "file-bucket",
-            "s3_region": "eu-test-1",
-            "s3_addressing_style": "virtual",
-            "s3_access_key_file": str(access),
-            "s3_secret_key_file": str(secret),
-        },
-    )
-
-    settings = Settings(config_dir=tmp_path)
-
-    assert settings.s3_endpoint_url == "https://s3.example.test:9000"
-    assert settings.s3_bucket == "file-bucket"
-    assert settings.s3_region == "eu-test-1"
-    assert settings.s3_addressing_style == "virtual"
-    assert settings.s3_access_key_file == access
-    assert settings.s3_secret_key_file == secret
-    assert resolve_s3_config(settings).configured is True
-    assert settings.setup_complete is False  # no completion marker yet
-
-
-def test_persisted_legacy_media_roots_keys_are_ignored(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A settings.json written by a version that still carried the removed
-    # media-roots settings must load gracefully: the keys are no longer in
-    # the persisted whitelist, so they are filtered out like any other
-    # non-operator key (string and array forms alike).
-    _clear_operator_env(monkeypatch)
-    _write_persisted(
-        tmp_path,
-        {
-            "schema_version": 1,
-            "setup_completed_at": "2026-12-10T12:00:00Z",
-            "s3_bucket": "file-bucket",
-            "media_roots": '[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]',
-            "media_roots_file": "/run/config/media-roots.json",
-        },
-    )
-
-    settings = Settings(config_dir=tmp_path)
-
-    assert settings.s3_bucket == "file-bucket"
-    assert settings.setup_complete is True
-    assert not hasattr(settings, "media_roots")
-    assert not hasattr(settings, "media_roots_file")
-
-    _write_persisted(
-        tmp_path,
-        {
-            "schema_version": 1,
-            "media_roots": [{"name": "archive", "kind": "smb", "path": "/media/archive"}],
-        },
-    )
-
-    settings = Settings(config_dir=tmp_path)
-    assert not hasattr(settings, "media_roots")
-
-    # The removed env vars are likewise inert (no such settings field).
-    monkeypatch.setenv("DOSSIER_MEDIA_ROOTS", "[]")
-    monkeypatch.setenv("DOSSIER_MEDIA_ROOTS_FILE", "/run/config/media-roots.json")
-    settings = Settings(config_dir=tmp_path)
-    assert not hasattr(settings, "media_roots")
-    assert not hasattr(settings, "media_roots_file")
-
-
-def test_env_overrides_persisted_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _clear_operator_env(monkeypatch)
-    _write_persisted(
-        tmp_path,
-        {
-            "schema_version": 1,
-            "s3_bucket": "file-bucket",
-            "s3_region": "eu-test-1",
-            "s3_addressing_style": "virtual",
-        },
-    )
     monkeypatch.setenv("DOSSIER_S3_BUCKET", "env-bucket")
-    monkeypatch.setenv("DOSSIER_S3_REGION", "ap-test-2")
-    monkeypatch.setenv("DOSSIER_S3_ADDRESSING_STYLE", "auto")
+    monkeypatch.setenv("DOSSIER_S3_REGION", "eu-test-1")
+    monkeypatch.setenv("DOSSIER_S3_ADDRESSING_STYLE", "virtual")
+    monkeypatch.setenv("DOSSIER_MATCH_FLOOR", "0.9")
+    monkeypatch.setenv("DOSSIER_OIDC_ENABLED", "true")
+    monkeypatch.setenv("DOSSIER_OIDC_CLIENT_SECRET", "env-secret")
 
-    settings = Settings(config_dir=tmp_path)
+    from_env = Settings(_env_file=None, config_dir=tmp_path)
 
-    assert settings.s3_bucket == "env-bucket"
-    assert settings.s3_region == "ap-test-2"
-    assert settings.s3_addressing_style == "auto"
+    assert from_env.s3_bucket == ""
+    assert from_env.s3_region == "us-east-1"
+    assert from_env.s3_addressing_style == "path"
+    assert from_env.match_floor == pytest.approx(0.65)
+    assert from_env.oidc_enabled is False
+    assert from_env.oidc_client_secret.get_secret_value() == ""
 
-
-def test_init_kwargs_override_env_and_persisted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _clear_operator_env(monkeypatch)
-    _write_persisted(tmp_path, {"schema_version": 1, "s3_bucket": "file-bucket"})
-    monkeypatch.setenv("DOSSIER_S3_BUCKET", "env-bucket")
-
-    settings = Settings(config_dir=tmp_path, s3_bucket="init-bucket")
-
-    assert settings.s3_bucket == "init-bucket"
-
-
-def test_config_dir_env_locates_the_persisted_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _clear_operator_env(monkeypatch)
-    _write_persisted(tmp_path, {"schema_version": 1, "s3_bucket": "file-bucket"})
-    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
-
-    settings = Settings()
-
-    assert settings.config_dir == tmp_path
-    assert settings.s3_bucket == "file-bucket"
-
-
-def test_blank_env_falls_through_to_the_persisted_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Present-but-blank env is absent for region/addressing/config_dir."""
-
-    _clear_operator_env(monkeypatch)
-    _write_persisted(
-        tmp_path,
-        {
-            "schema_version": 1,
-            "s3_bucket": "file-bucket",
-            "s3_region": "eu-test-1",
-            "s3_addressing_style": "virtual",
-        },
+    explicit = Settings(
+        _env_file=None,
+        config_dir=tmp_path,
+        s3_bucket="init-bucket",
+        s3_region="ap-test-2",
+        s3_addressing_style="auto",
+        match_floor=0.75,
+        oidc_client_secret="init-secret",
     )
-    monkeypatch.setenv("DOSSIER_S3_REGION", "  ")
-    monkeypatch.setenv("DOSSIER_S3_ADDRESSING_STYLE", "")
-    monkeypatch.setenv("DOSSIER_CONFIG_DIR", "")
-
-    settings = Settings(config_dir=tmp_path)
-
-    assert settings.s3_region == "eu-test-1"  # persisted, not the default
-    assert settings.s3_addressing_style == "virtual"
-    assert settings.s3_bucket == "file-bucket"
-    assert settings.config_dir == tmp_path  # init wins; blank env ignored
+    assert explicit.s3_bucket == "init-bucket"
+    assert explicit.s3_region == "ap-test-2"
+    assert explicit.s3_addressing_style == "auto"
+    assert explicit.match_floor == pytest.approx(0.75)
+    assert explicit.oidc_client_secret.get_secret_value() == "init-secret"
 
 
 def test_blank_config_dir_env_is_the_default_never_cwd(
@@ -443,244 +366,253 @@ def test_blank_config_dir_env_is_the_default_never_cwd(
     _clear_operator_env(monkeypatch)
     monkeypatch.setenv("DOSSIER_CONFIG_DIR", "")
 
-    settings = Settings()
+    settings = Settings(_env_file=None)
 
     assert settings.config_dir == DEFAULT_CONFIG_DIR
     assert settings.config_dir != Path(".")
 
 
-def test_bootstrap_fields_are_excluded_from_the_persisted_layer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_no_dotenv_file_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_operator_env(monkeypatch)
+    (tmp_path / ".env").write_text(
+        "DOSSIER_TRUSTED_HOSTS=from-dotenv.example.test\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    settings = Settings(_env_file=None, config_dir=tmp_path)
+
+    assert "from-dotenv.example.test" not in settings.trusted_host_set
+
+
+def test_settings_key_is_bootstrap_secret_validated_and_masked(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _clear_operator_env(monkeypatch)
-    for variable in (
-        "DOSSIER_DATABASE_URL",
-        "DOSSIER_DATABASE_PASSWORD_FILE",
-        "DOSSIER_MIGRATION_DATABASE_URL",
-        "DOSSIER_VALKEY_URL",
-        "DOSSIER_MODELS_DIR",
-        "DOSSIER_STORAGE_CACHE_DIR",
-        "DOSSIER_QUEUE_NAME",
-        "DOSSIER_UI_DIR",
-        "DOSSIER_FILMCRAFT_CLI_PATH",
-        "DOSSIER_CONFIG_DIR",
-    ):
-        monkeypatch.delenv(variable, raising=False)
-    _write_persisted(
+    raw = "k" * 40
+    monkeypatch.setenv("DOSSIER_SETTINGS_KEY", raw)
+    settings = Settings(_env_file=None)
+    assert settings.settings_key.get_secret_value() == raw
+    assert raw not in repr(settings)
+    assert raw not in str(settings)
+
+    with pytest.raises(ValueError, match="DOSSIER_SETTINGS_KEY"):
+        Settings(_env_file=None, settings_key="too-short")
+    with pytest.raises(ValueError) as caught:
+        Settings(_env_file=None, settings_key="short-secret")
+    assert "short-secret" not in str(caught.value)
+
+
+def test_legacy_document_parser_accepts_schema_1_plus_and_filters_unknown(
+    tmp_path: Path,
+) -> None:
+    assert read_legacy_settings_document(tmp_path) is None
+    _write_legacy(
         tmp_path,
         {
-            "schema_version": 1,
-            "database_url": "postgresql+psycopg://evil@evil:5432/evil",
-            "migration_database_url": "postgresql+psycopg://evil@evil:5432/evil",
-            "valkey_url": "redis://evil:6379/9",
-            "models_dir": "/evil",
-            "storage_cache_dir": "/evil",
-            "queue_name": "evil",
-            "ui_dir": "/evil",
-            "filmcraft_cli_path": "/evil/cli",
-            "config_dir": "/evil",
-            "s3_bucket": "kept-bucket",
+            "schema_version": 2,
+            "setup_completed_at": "2026-12-10T00:00:00Z",
+            "s3_bucket": "b",
+            "database_url": "postgresql://evil",
         },
     )
+    raw = read_legacy_settings_document(tmp_path)
+    assert raw is not None
+    assert raw["schema_version"] == 2
 
-    settings = Settings(config_dir=tmp_path)
-
-    assert settings.database_url == "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
-    assert settings.migration_database_url is None
-    assert settings.valkey_url == "redis://localhost:6379/0"
-    assert settings.models_dir == Path("/data/models")
-    assert settings.storage_cache_dir == Path("/data/workcache")
-    assert settings.queue_name == "cpu"
-    assert settings.ui_dir is None
-    assert settings.filmcraft_cli_path == Path("/usr/local/bin/filmcraft-cli")
-    assert settings.config_dir == tmp_path
-    assert settings.s3_bucket == "kept-bucket"  # operator fields still land
-
-
-def test_malformed_persisted_file_fails_closed_naming_the_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _clear_operator_env(monkeypatch)
-    path = tmp_path / PERSISTED_SETTINGS_FILENAME
-    path.write_text('{"schema_version": 1, "s3_bucket": "SECRET-SENTINEL", ', encoding="utf-8")
-
-    with pytest.raises(ValueError) as caught:
-        Settings(config_dir=tmp_path)
-
-    message = str(caught.value)
-    assert str(path) in message
-    assert "SECRET-SENTINEL" not in message
+    sources = gather_legacy_sources(Settings(_env_file=None, config_dir=tmp_path))
+    assert sources.values["s3_bucket"] == "b"
+    assert "database_url" not in sources.values
+    assert sources.setup_completed_at == "2026-12-10T00:00:00Z"
 
 
 @pytest.mark.parametrize(
     "payload",
     [
-        {"schema_version": 999, "s3_bucket": "b"},
-        {"s3_bucket": "b"},  # schema_version missing entirely
+        {"schema_version": 0, "s3_bucket": "b"},
+        {"s3_bucket": "b"},
         {"schema_version": "1", "s3_bucket": "b"},
         ["not", "an", "object"],
     ],
 )
-def test_persisted_file_with_wrong_schema_fails_closed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: object
+def test_legacy_document_with_wrong_schema_fails_closed_without_values(
+    tmp_path: Path, payload: object
 ) -> None:
-    _clear_operator_env(monkeypatch)
-    _write_persisted(tmp_path, payload)  # type: ignore[arg-type]
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="settings\\.json"):
-        Settings(config_dir=tmp_path)
+    with pytest.raises(LegacySettingsError) as caught:
+        read_legacy_settings_document(tmp_path)
+    assert "settings.json" in str(caught.value)
+    assert "SECRET-SENTINEL" not in str(caught.value)
 
 
-def test_setup_complete_requires_the_completion_marker(
+def test_legacy_sources_gather_file_secrets_and_env_precedence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clear_operator_env(monkeypatch)
-    _write_persisted(
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    (secrets_dir / "s3_access_key").write_text("AKID-FILE\n", encoding="utf-8")
+    (secrets_dir / "s3_secret_key").write_text("SECRET-FILE\n", encoding="utf-8")
+    (secrets_dir / "oidc_client_secret").write_text("OIDC-FILE\n", encoding="utf-8")
+    _write_legacy(
         tmp_path,
-        {"schema_version": 1, "setup_completed_at": "2026-12-10T00:00:00Z", "s3_bucket": "b"},
+        {
+            "schema_version": 1,
+            "s3_endpoint_url": "https://file.example.test:9000",
+            "s3_bucket": "file-bucket",
+            "s3_region": "eu-file-1",
+            "s3_addressing_style": "virtual",
+        },
     )
-    settings = Settings(config_dir=tmp_path)
-    assert settings.setup_complete is True
+    monkeypatch.setenv("DOSSIER_S3_BUCKET", "env-bucket")
+    monkeypatch.setenv("DOSSIER_OIDC_ENABLED", "true")
+    monkeypatch.setenv("DOSSIER_OIDC_CLIENT_SECRET", "env-secret")
 
-    _write_persisted(tmp_path, {"schema_version": 1, "setup_completed_at": "", "s3_bucket": "b"})
-    assert Settings(config_dir=tmp_path).setup_complete is False
+    sources = gather_legacy_sources(Settings(_env_file=None, config_dir=tmp_path))
 
-    _write_persisted(tmp_path, {"schema_version": 1, "s3_bucket": "b"})
-    assert Settings(config_dir=tmp_path).setup_complete is False
+    assert sources.values["s3_endpoint_url"] == "https://file.example.test:9000"
+    assert sources.values["s3_bucket"] == "env-bucket"  # env beat the old file
+    assert sources.values["s3_region"] == "eu-file-1"
+    assert sources.values["oidc_enabled"] == "true"
+    assert sources.secrets == {
+        "s3_access_key": "AKID-FILE",
+        "s3_secret_key": "SECRET-FILE",
+        "oidc_client_secret": "env-secret",
+    }
 
 
-def test_explicitly_broken_key_files_still_raise_without_leaking(
+def test_legacy_sources_read_secret_file_paths_from_legacy_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clear_operator_env(monkeypatch)
-    empty = tmp_path / "empty.txt"
-    empty.write_text("SECRET-SENTINEL-VALUE\n", encoding="utf-8")
-    empty.write_text("", encoding="utf-8")
+    access_file = tmp_path / "host_access"
+    secret_file = tmp_path / "host_secret"
+    access_file.write_text("ENV-FILE-ACCESS\n", encoding="utf-8")
+    secret_file.write_text("ENV-FILE-SECRET\n", encoding="utf-8")
+    monkeypatch.setenv("DOSSIER_S3_ACCESS_KEY_FILE", str(access_file))
+    monkeypatch.setenv("DOSSIER_S3_SECRET_KEY_FILE", str(secret_file))
 
-    with pytest.raises(ValueError) as caught:
-        Settings(
-            config_dir=tmp_path,
-            s3_access_key_file=tmp_path / "does-not-exist.txt",
-            s3_secret_key_file=empty,
-        )
-    message = str(caught.value)
-    assert "DOSSIER_S3_ACCESS_KEY_FILE" in message
-    assert "DOSSIER_S3_SECRET_KEY_FILE" in message
-    assert "SECRET-SENTINEL-VALUE" not in message
+    sources = gather_legacy_sources(Settings(_env_file=None, config_dir=tmp_path))
+
+    assert sources.secrets["s3_access_key"] == "ENV-FILE-ACCESS"
+    assert sources.secrets["s3_secret_key"] == "ENV-FILE-SECRET"
 
 
-def test_no_dotenv_file_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _clear_operator_env(monkeypatch)
-    (tmp_path / ".env").write_text("DOSSIER_S3_BUCKET=from-dotenv\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
+def test_persisted_value_validation_rejects_invalid_and_unknown_without_leaking() -> None:
+    normalized = validate_persisted_values(
+        {
+            "match_floor": 0.7,
+            "include_asd": False,
+            "face_match_floor": None,
+            "oidc_allowed_groups": [" admins ", "", "reviewers"],
+            "s3_region": "",
+        }
+    )
+    assert normalized["match_floor"] == pytest.approx(0.7)
+    assert normalized["include_asd"] is False
+    assert normalized["face_match_floor"] is None
+    assert normalized["oidc_allowed_groups"] == ["admins", "reviewers"]
+    assert normalized["s3_region"] == "us-east-1"
 
-    settings = Settings(config_dir=tmp_path)
+    with pytest.raises(SettingsValidationError) as caught:
+        validate_persisted_values({"match_floor": 5.0})
+    assert "match_floor" in caught.value.fields
+    assert "5.0" not in str(caught.value)
 
+    with pytest.raises(SettingsValidationError) as unknown:
+        validate_persisted_values({"database_url": "postgresql://evil"})
+    assert "database_url" in unknown.value.fields
+
+
+def test_secret_crypto_round_trip_and_missing_key_fail_closed() -> None:
+    key = "0123456789abcdef0123456789abcdef0123456789abcdef"
+    ciphertext = encrypt_secret(key, "SECRET-SENTINEL-VALUE")
+    assert "SECRET-SENTINEL-VALUE" not in ciphertext
+    assert decrypt_secret(key, ciphertext) == "SECRET-SENTINEL-VALUE"
+    assert len(derive_fernet_key(key)) == 44
+
+    with pytest.raises(SettingsKeyMissingError) as missing:
+        encrypt_secret("", "value")
+    assert missing.value.code == "settings_key_missing"
+    assert "value" not in str(missing.value)
+
+    with pytest.raises(SettingsKeyMissingError):
+        decrypt_secret(None, ciphertext)
+
+    other_key = "fedcba9876543210fedcba9876543210fedcba9876543210"
+    with pytest.raises(SettingsSecretUnavailableError) as wrong:
+        decrypt_secret(other_key, ciphertext)
+    assert wrong.value.code == "settings_secret_unreadable"
+    assert ciphertext not in str(wrong.value)
+    assert "SECRET-SENTINEL-VALUE" not in str(wrong.value)
+
+    with pytest.raises(SettingsKeyInvalidError):
+        derive_fernet_key("short")
+
+
+def test_apply_snapshot_controls_live_operator_fields_and_setup_marker() -> None:
+    reset_runtime_settings_state()
+    settings = Settings(_env_file=None)
+    snapshot = PersistedSnapshot(
+        revision=3,
+        values={
+            "match_floor": 0.72,
+            "s3_endpoint_url": "https://s3.example.test:9000",
+            "s3_bucket": "stored-bucket",
+        },
+        secrets={"s3_access_key": "AKID", "s3_secret_key": "SECRET"},
+        secret_keys=frozenset({"s3_access_key", "s3_secret_key"}),
+        setup_completed_at=datetime(2026, 12, 10, tzinfo=UTC),
+    )
+    apply_snapshot_to_settings(snapshot, settings)
+    assert settings.match_floor == pytest.approx(0.72)
+    assert settings.s3_bucket == "stored-bucket"
+    assert settings.s3_access_key.get_secret_value() == "AKID"
+    assert settings.s3_secret_key.get_secret_value() == "SECRET"
+    assert settings.setup_complete is True
+    resolved = resolve_s3_config(settings)
+    assert resolved.configured is True
+    assert resolved.bucket == "stored-bucket"
+    assert "SECRET" not in repr(resolved)
+
+    cleared = PersistedSnapshot(revision=4, values={}, secrets={}, secret_keys=frozenset())
+    apply_snapshot_to_settings(cleared, settings)
+    assert settings.match_floor == pytest.approx(0.65)
     assert settings.s3_bucket == ""
+    assert settings.s3_access_key.get_secret_value() == ""
+    assert settings.setup_complete is False
+    assert resolved is not None
 
 
-def test_migration_password_file_completes_the_migration_dsn(tmp_path: Path) -> None:
-    secret = tmp_path / "postgres_password"
-    secret.write_text("s3cret\n", encoding="utf-8")
-
-    settings = Settings(
-        database_url=PASSWORDLESS,
-        migration_database_url="postgresql+psycopg://migrate@postgres:5432/dossier",
-        database_password_file=secret,
+def test_decryption_failure_fails_closed_without_plaintext() -> None:
+    reset_runtime_settings_state()
+    settings = Settings(_env_file=None)
+    snapshot = PersistedSnapshot(
+        revision=1,
+        values={"s3_endpoint_url": "https://s3.example.test:9000", "s3_bucket": "b"},
+        secrets={},
+        secret_keys=frozenset({"s3_access_key", "s3_secret_key"}),
+        secret_errors={
+            "s3_access_key": "settings_key_missing",
+            "s3_secret_key": "settings_key_missing",
+        },
     )
+    apply_snapshot_to_settings(snapshot, settings)
+    assert settings.s3_access_key.get_secret_value() == ""
+    resolved = resolve_s3_config(settings)
+    assert resolved.access_key_present is True
+    assert resolved.configured is False
+    assert resolved.secrets_error == "settings_key_missing"
 
-    assert settings.database_url == ("postgresql+psycopg://dossier:s3cret@postgres:5432/dossier")
-    assert settings.migration_database_url == (
-        "postgresql+psycopg://migrate:s3cret@postgres:5432/dossier"
-    )
 
-
-def test_sync_url_uses_whichever_url_migrations_actually_use(
+def test_export_openapi_imports_with_zero_configuration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """app.checks and migrations share this resolution: migration URL when
-    set (password completed by the file secret), else the app DSN."""
-    from app import checks, config
-
-    monkeypatch.delenv("DOSSIER_DATABASE_URL", raising=False)
-    monkeypatch.delenv("DOSSIER_MIGRATION_DATABASE_URL", raising=False)
-    secret = tmp_path / "postgres_password"
-    secret.write_text("s3cret\n", encoding="utf-8")
-
-    monkeypatch.setattr(
-        config,
-        "settings",
-        Settings(
-            database_url=PASSWORDLESS,
-            migration_database_url="postgresql+psycopg://migrate@postgres:5432/dossier",
-            database_password_file=secret,
-        ),
-    )
-    assert checks._sync_url() == (  # noqa: SLF001 - the shared resolution seam
-        "postgresql+psycopg://migrate:s3cret@postgres:5432/dossier"
-    )
-
-    monkeypatch.setattr(
-        config,
-        "settings",
-        Settings(database_url=PASSWORDLESS, database_password_file=secret),
-    )
-    assert checks._sync_url() == (  # noqa: SLF001
-        "postgresql+psycopg://dossier:s3cret@postgres:5432/dossier"
-    )
-
-
-def test_s3_addressing_style_defaults_validates_and_rejects_typos() -> None:
-    assert Settings(s3_addressing_style="virtual").s3_addressing_style == "virtual"
-    with pytest.raises(ValueError, match="s3_addressing_style"):
-        Settings(s3_addressing_style="bogus")
-
-
-def test_atomic_write_helper_round_trips_and_rejects_bootstrap_fields(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _clear_operator_env(monkeypatch)
-
-    path = write_persisted_settings(
-        tmp_path, {"s3_bucket": "written-bucket"}, setup_completed_at="2026-12-10T00:00:00Z"
-    )
-
-    assert path == tmp_path / PERSISTED_SETTINGS_FILENAME
-    settings = Settings(config_dir=tmp_path)
-    assert settings.s3_bucket == "written-bucket"
-    assert settings.setup_complete is True
-
-    with pytest.raises(ValueError, match="database_url"):
-        write_persisted_settings(tmp_path, {"database_url": "postgresql://evil"})
-
-
-def test_persisted_provider_rechecks_mtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _clear_operator_env(monkeypatch)
-    provider = PersistedSettingsProvider(tmp_path)
-    assert provider.get() is None
-
-    _write_persisted(tmp_path, {"schema_version": 1, "s3_bucket": "first"})
-    first = provider.get()
-    assert first is not None and first.values["s3_bucket"] == "first"
-    assert provider.get() is first  # unchanged mtime/size: cached parse
-
-    path = tmp_path / PERSISTED_SETTINGS_FILENAME
-    _write_persisted(tmp_path, {"schema_version": 1, "s3_bucket": "second-bucket"})
-    stat = path.stat()
-    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
-    second = provider.get()
-    assert second is not None and second.values["s3_bucket"] == "second-bucket"
-    assert second is not first
-
-
-def test_export_openapi_imports_with_s3_backends_and_zero_configuration(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Cheap in-process import-safety check (was a 120s subprocess smoke):
-    # schema rendering must succeed with no S3/storage configuration at all.
     _clear_operator_env(monkeypatch)
     monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
-    assert resolve_s3_config(Settings(config_dir=tmp_path)).configured is False
+    settings = Settings(_env_file=None, config_dir=tmp_path)
+    assert resolve_s3_config(settings).configured is False
 
     from tools.export_openapi import render_schema
 

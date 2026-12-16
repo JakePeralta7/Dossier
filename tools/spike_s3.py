@@ -10,23 +10,17 @@ Configuration comes from the environment:
 
 - ``DOSSIER_S3_ENDPOINT_URL`` (required), ``DOSSIER_S3_BUCKET`` (required)
 - ``DOSSIER_S3_REGION`` (optional, default ``us-east-1``)
-- Credentials: file pair ``DOSSIER_S3_ACCESS_KEY_FILE`` /
-  ``DOSSIER_S3_SECRET_KEY_FILE`` (preferred) or env pair
-  ``DOSSIER_S3_ACCESS_KEY_ID`` / ``DOSSIER_S3_SECRET_ACCESS_KEY``
-  (``AWS_*`` pair accepted as fallback)
+- Credentials: env pair ``DOSSIER_S3_ACCESS_KEY_ID`` /
+  ``DOSSIER_S3_SECRET_ACCESS_KEY`` (``AWS_*`` pair accepted as fallback)
 - ``DOSSIER_S3_ADDRESSING_STYLE``: ``path`` (default), ``virtual`` or ``auto``
 - ``DOSSIER_S3_VERSIONED_BUCKET`` (optional): a throwaway bucket with
   versioning *Enabled* for the delete-marker / conditional-vs-marker probe;
   unset leaves that probe UNVERIFIED
 
-When run against the real process environment (no explicit env mapping),
-values missing from the environment fall back to the persisted
-``<DOSSIER_CONFIG_DIR>/settings.json`` operator file (schema version 1) -
-the same env > persisted > defaults precedence as the app, so the spike
-keeps working pre-setup via env override and post-setup via the wizard's
-file. Explicit env mappings (tests, harnesses) are used verbatim.
-
-Secret *values* are never printed; the report records only presence/source.
+This standalone diagnostic never reads the legacy ``settings.json``,
+``secrets/*`` files, or the app's runtime store: pass the probe target via an
+explicit env mapping. Secret *values* are never printed; the report records
+only presence/source.
 
 Exit codes: 0 = no FAIL probes, 1 = at least one FAIL, 2 = cannot run
 (missing config or boto3 not installed)::
@@ -52,7 +46,6 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -63,8 +56,6 @@ UNVERIFIED = "UNVERIFIED"
 _ENDPOINT_VAR = "DOSSIER_S3_ENDPOINT_URL"
 _BUCKET_VAR = "DOSSIER_S3_BUCKET"
 _REGION_VAR = "DOSSIER_S3_REGION"
-_ACCESS_FILE_VAR = "DOSSIER_S3_ACCESS_KEY_FILE"
-_SECRET_FILE_VAR = "DOSSIER_S3_SECRET_KEY_FILE"
 _ACCESS_ENV_VAR = "DOSSIER_S3_ACCESS_KEY_ID"
 _SECRET_ENV_VAR = "DOSSIER_S3_SECRET_ACCESS_KEY"
 _ADDRESSING_VAR = "DOSSIER_S3_ADDRESSING_STYLE"
@@ -130,26 +121,6 @@ def _endpoint_label(url: str) -> str:
 
 
 def _credential_state(env: dict[str, str]) -> tuple[str, str | None, str | None, list[str]]:
-    access_file = env.get(_ACCESS_FILE_VAR, "").strip()
-    secret_file = env.get(_SECRET_FILE_VAR, "").strip()
-    if access_file or secret_file:
-        missing: list[str] = []
-        values: dict[str, str | None] = {"access": None, "secret": None}
-        for label, var, path in (
-            ("access", _ACCESS_FILE_VAR, access_file),
-            ("secret", _SECRET_FILE_VAR, secret_file),
-        ):
-            if not path:
-                missing.append(var)
-                continue
-            file_path = Path(path)
-            if not file_path.is_file():
-                missing.append(f"{var} (file not found: {path})")
-                continue
-            values[label] = file_path.read_text(encoding="utf-8").strip() or None
-            if values[label] is None:
-                missing.append(f"{var} (file is empty)")
-        return "file", values["access"], values["secret"], missing
     access = env.get(_ACCESS_ENV_VAR, "").strip() or env.get("AWS_ACCESS_KEY_ID", "").strip()
     secret = env.get(_SECRET_ENV_VAR, "").strip() or env.get("AWS_SECRET_ACCESS_KEY", "").strip()
     missing = []
@@ -162,50 +133,10 @@ def _credential_state(env: dict[str, str]) -> tuple[str, str | None, str | None,
     return ("env" if access and secret else "none"), access or None, secret or None, missing
 
 
-_PERSISTED_FIELD_TO_ENV = {
-    "s3_endpoint_url": _ENDPOINT_VAR,
-    "s3_bucket": _BUCKET_VAR,
-    "s3_region": _REGION_VAR,
-    "s3_addressing_style": _ADDRESSING_VAR,
-    "s3_access_key_file": _ACCESS_FILE_VAR,
-    "s3_secret_key_file": _SECRET_FILE_VAR,
-}
-
-
-def _with_persisted_overlay(environ: dict[str, str]) -> tuple[dict[str, str], list[str]]:
-    """Fill absent env keys from ``settings.json`` (env keeps precedence).
-
-    Returns the merged mapping plus any problems (an unreadable/malformed
-    persisted file is reported by name, never by content, and supplies no
-    values). Only the real process environment is overlaid - explicit env
-    mappings passed by callers are used verbatim.
-    """
-
-    merged = dict(environ)
-    config_dir = merged.get("DOSSIER_CONFIG_DIR", "").strip() or "/config"
-    path = Path(config_dir) / "settings.json"
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return merged, []
-    except OSError, UnicodeDecodeError:
-        return merged, [f"persisted settings file {path} cannot be read"]
-    try:
-        raw = json.loads(text)
-    except json.JSONDecodeError:
-        return merged, [f"persisted settings file {path} is not valid JSON"]
-    if not isinstance(raw, dict) or raw.get("schema_version") != 1:
-        return merged, [f"persisted settings file {path} has an unsupported schema_version"]
-    for field_name, variable in _PERSISTED_FIELD_TO_ENV.items():
-        if variable not in merged and field_name in raw and raw[field_name] is not None:
-            merged[variable] = str(raw[field_name])
-    return merged, []
-
-
 def _effective_env(env: dict[str, str] | None) -> tuple[dict[str, str], list[str]]:
     if env is not None:
         return dict(env), []
-    return _with_persisted_overlay(dict(os.environ))
+    return dict(os.environ), []
 
 
 def spike_env_missing(env: dict[str, str] | None = None) -> list[str]:

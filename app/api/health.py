@@ -24,8 +24,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 
+from app.api.deps import UoWDep
 from app.config import settings
 from app.db.session import engine
+from app.services.settings_store import SettingsStoreService
 from app.storage import resolve_s3_config
 
 logger = logging.getLogger("dossier.health")
@@ -220,7 +222,7 @@ async def _dependency_checks() -> JSONResponse:
     },
     include_in_schema=True,
 )
-async def readyz() -> JSONResponse:
+async def readyz(uow: UoWDep) -> JSONResponse:
     """Setup-aware readiness.
 
     Until first-run setup completes this answers 503 with the canonical
@@ -239,8 +241,9 @@ async def readyz() -> JSONResponse:
     """
 
     try:
+        await SettingsStoreService(uow).refresh_live(ensure_legacy=True, force=True)
         complete = bool(settings.setup_complete)
-    except ValueError:
+    except Exception:  # noqa: BLE001 - store unavailable reads as not-ready
         complete = False
     if not complete:
         return JSONResponse(

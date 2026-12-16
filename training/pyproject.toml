@@ -17,6 +17,8 @@ dependencies = [
   # dataset materialization and run/model uploads when a storage backend
   # selects s3. Training never imports app/, so it cannot reuse app.storage.
   "boto3>=1.41,<2",
+  # Decryption of persisted S3 credentials (DOSSIER_SETTINGS_KEY).
+  "cryptography>=44",
 ]
 # torch is deliberately not pinned: the train image
 # (pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime) provides it. Install torch in

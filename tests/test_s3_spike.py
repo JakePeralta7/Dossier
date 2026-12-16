@@ -376,31 +376,27 @@ def test_missing_config_names_variables_without_values() -> None:
     assert _ACCESS_SENTINEL not in str(excinfo.value)
 
 
-def test_config_from_files_strips_newlines_and_never_reprs_secrets(tmp_path: Path) -> None:
-    access_file = tmp_path / "access.txt"
-    secret_file = tmp_path / "secret.txt"
-    access_file.write_text("AKID-FROM-FILE\n", encoding="utf-8")
-    secret_file.write_text("SECRET-FROM-FILE\n", encoding="utf-8")
+def test_config_from_env_never_reprs_secrets() -> None:
     env = {
         "DOSSIER_S3_ENDPOINT_URL": "https://user:p4ss@s3.example.test:9000",
         "DOSSIER_S3_BUCKET": "spike-bucket",
-        "DOSSIER_S3_ACCESS_KEY_FILE": str(access_file),
-        "DOSSIER_S3_SECRET_KEY_FILE": str(secret_file),
+        "DOSSIER_S3_ACCESS_KEY_ID": "AKID-FROM-ENV",
+        "DOSSIER_S3_SECRET_ACCESS_KEY": "SECRET-FROM-ENV",
     }
 
     config = load_config(env)
 
-    assert config.access_key == "AKID-FROM-FILE"
-    assert config.secret_key == "SECRET-FROM-FILE"
-    assert config.credential_source == "file"
-    assert "SECRET-FROM-FILE" not in repr(config)
+    assert config.access_key == "AKID-FROM-ENV"
+    assert config.secret_key == "SECRET-FROM-ENV"
+    assert config.credential_source == "env"
+    assert "SECRET-FROM-ENV" not in repr(config)
     public = config.public_dict()
     assert public["access_key_present"] is True
     assert "p4ss" not in json.dumps(public)  # endpoint userinfo stripped
-    assert "SECRET-FROM-FILE" not in json.dumps(public)
+    assert "SECRET-FROM-ENV" not in json.dumps(public)
 
 
-def test_load_config_falls_back_to_the_persisted_file(
+def test_load_config_ignores_legacy_settings_and_secret_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for variable in (
@@ -408,18 +404,16 @@ def test_load_config_falls_back_to_the_persisted_file(
         "DOSSIER_S3_BUCKET",
         "DOSSIER_S3_REGION",
         "DOSSIER_S3_ADDRESSING_STYLE",
-        "DOSSIER_S3_ACCESS_KEY_FILE",
-        "DOSSIER_S3_SECRET_KEY_FILE",
         "DOSSIER_S3_ACCESS_KEY_ID",
         "DOSSIER_S3_SECRET_ACCESS_KEY",
         "AWS_ACCESS_KEY_ID",
         "AWS_SECRET_ACCESS_KEY",
     ):
         monkeypatch.delenv(variable, raising=False)
-    access_file = tmp_path / "access.txt"
-    secret_file = tmp_path / "secret.txt"
-    access_file.write_text("AKID-FROM-FILE\n", encoding="utf-8")
-    secret_file.write_text("SECRET-FROM-FILE\n", encoding="utf-8")
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    (secrets_dir / "s3_access_key").write_text("AKID-FROM-FILE\n", encoding="utf-8")
+    (secrets_dir / "s3_secret_key").write_text("SECRET-FROM-FILE\n", encoding="utf-8")
     (tmp_path / "settings.json").write_text(
         json.dumps(
             {
@@ -428,25 +422,24 @@ def test_load_config_falls_back_to_the_persisted_file(
                 "s3_bucket": "file-bucket",
                 "s3_region": "eu-file-1",
                 "s3_addressing_style": "virtual",
-                "s3_access_key_file": str(access_file),
-                "s3_secret_key_file": str(secret_file),
             }
         ),
         encoding="utf-8",
     )
     monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
 
-    config = load_config()
+    missing = spike_env_missing()
+    assert "DOSSIER_S3_ENDPOINT_URL" in missing
+    assert "DOSSIER_S3_BUCKET" in missing
 
-    assert config.endpoint_url == "https://file.example.test:9000"
-    assert config.bucket == "file-bucket"
-    assert config.region == "eu-file-1"
-    assert config.addressing_style == "virtual"
-    assert config.access_key == "AKID-FROM-FILE"
-
-    # Env still wins over the persisted file (pre-setup override hatch).
+    monkeypatch.setenv("DOSSIER_S3_ENDPOINT_URL", "https://env.example.test:9000")
     monkeypatch.setenv("DOSSIER_S3_BUCKET", "env-bucket")
-    assert load_config().bucket == "env-bucket"
+    monkeypatch.setenv("DOSSIER_S3_ACCESS_KEY_ID", "AKID-ENV")
+    monkeypatch.setenv("DOSSIER_S3_SECRET_ACCESS_KEY", "SECRET-ENV")
+    config = load_config()
+    assert config.endpoint_url == "https://env.example.test:9000"
+    assert config.bucket == "env-bucket"
+    assert config.access_key == "AKID-ENV"
 
 
 def test_versioned_bucket_env_is_parsed_as_name_only() -> None:

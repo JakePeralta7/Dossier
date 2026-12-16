@@ -26,6 +26,8 @@ dependencies = [
   # dependency-guard test keeps them out of the dev-only extra.
   "httpx>=0.28",
   "joserfc>=1.8.0,<2",
+  # At-rest encryption for persisted settings secrets (DOSSIER_SETTINGS_KEY).
+  "cryptography>=44,<52",
   "uuid-utils>=0.11",
   "numpy>=2.3",
   "fonttools>=4.59,<5",

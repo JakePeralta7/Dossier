@@ -7,16 +7,17 @@ fixed text or a closed S3 error-code vocabulary only, and provider
 exceptions are classified by code/class-name without ever stringifying
 them (a provider message may echo request or credential material).
 
-Completion write order is the safety contract: volume secret files first,
-then ``settings.json`` *without* the completion marker (which by itself is
-never ``setup_complete``), then the pinned model artifacts are downloaded
-and uploaded to the bucket, then ``settings.json`` *with* the marker, and
-the per-boot in-memory setup token invalidated last. A crash or a
-model-download failure between steps leaves a resumable, visibly
-incomplete setup - never a half-complete one that reads complete. The
-download runs awaited inside completion (the wizard polls status
-concurrently for progress); its failure withholds the marker and keeps the
-token, including under ``force`` (force only skips the S3 probe).
+Completion write order is the safety contract: first one atomic PostgreSQL
+transaction stores the S3 values and encrypted secret rows *without* the
+completion marker (which by itself is never ``setup_complete``), then the
+pinned model artifacts are downloaded and uploaded to the bucket, then a
+second transaction writes the completion marker and the per-boot in-memory
+setup token is invalidated last. A crash or a model-download failure between
+steps leaves a resumable, visibly incomplete setup - never a half-complete
+one that reads complete. The download runs awaited inside completion (the
+wizard polls status concurrently for progress); its failure withholds the
+marker and keeps the token, including under ``force`` (force only skips the
+S3 probe). No settings or secret files are written.
 """
 
 from __future__ import annotations
@@ -24,38 +25,36 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import os
 import secrets
+import sys
 import threading
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import anyio
 
-from app.config import (
-    read_persisted_settings_file,
-    write_persisted_settings,
-)
+from app.config import Settings
 from app.core.exceptions import InvalidOperationError, StorageError
+from app.core.settings_errors import (
+    SettingsKeyInvalidError,
+    SettingsKeyMissingError,
+    SettingsStoreError,
+)
 from app.services.model_download import (
     ARTIFACTS,
     ModelDownloadError,
     download_and_upload_models,
 )
+from app.services.settings_store import SettingsStoreService
+from app.services.uow import open_uow
 from app.storage import create_s3_object_store, models_store, resolve_s3_config
 
 if TYPE_CHECKING:
-    from app.config import Settings
+    from app.repositories.unit_of_work import UnitOfWork
     from app.storage import ObjectHead
 
 logger = logging.getLogger("dossier.setup")
-
-SECRETS_DIRNAME = "secrets"
-ACCESS_KEY_FILENAME = "s3_access_key"
-SECRET_KEY_FILENAME = "s3_secret_key"
 
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
@@ -204,90 +203,24 @@ def reset_setup_token_state() -> None:
         _setup_token_invalidated = False
 
 
-def volume_secret_paths(config_dir: Path | str) -> tuple[Path, Path]:
-    """The wizard-owned secret files: ``<config_dir>/secrets/s3_*``."""
+def _stored_secret(config: Settings, *, access: bool) -> str | None:
+    """The stored S3 credential from the live PostgreSQL-backed Settings layer."""
 
-    directory = Path(config_dir) / SECRETS_DIRNAME
-    return directory / ACCESS_KEY_FILENAME, directory / SECRET_KEY_FILENAME
-
-
-def _fsync_dir(directory: Path) -> None:
-    try:  # best-effort (unsupported on some platforms, e.g. Windows dirs)
-        dir_fd = os.open(directory, os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except OSError:
-        pass
-
-
-def _restrict_permissions(handle: int) -> None:
-    fchmod = getattr(os, "fchmod", None)
-    if fchmod is not None:
-        with suppress(OSError):
-            fchmod(handle, 0o600)
-
-
-# ------------------------------------------------------------------- secrets
-
-
-def _read_secret_value(path: Path | None) -> str | None:
-    if path is None:
+    field = "s3_access_key" if access else "s3_secret_key"
+    value = getattr(config, field, None)
+    if value is None:
         return None
-    try:
-        value = Path(path).read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return value or None
+    raw = value.get_secret_value() if hasattr(value, "get_secret_value") else str(value)
+    text = raw.strip()
+    return text or None
 
 
-def _stored_secret(config: Settings, *, access: bool) -> tuple[str | None, Path | None]:
-    """The stored secret value and where it came from.
-
-    The wizard-owned volume file wins; otherwise the file the live resolver
-    currently points at (a host-mounted secret file) is the stored value.
-    """
-
-    volume_access, volume_secret = volume_secret_paths(config.config_dir)
-    volume_path = volume_access if access else volume_secret
-    value = _read_secret_value(volume_path)
-    if value is not None:
-        return value, volume_path
-    resolved = resolve_s3_config(config)
-    resolved_path = resolved.access_key_file if access else resolved.secret_key_file
-    value = _read_secret_value(resolved_path)
-    if value is not None:
-        return value, resolved_path
-    return None, resolved_path
-
-
-def _effective_secret(config: Settings, submitted: str, *, access: bool) -> tuple[str, Path | None]:
+def _effective_secret(config: Settings, submitted: str, *, access: bool) -> str:
     """Submitted value if non-blank, else the stored one (blank = unchanged)."""
 
     if submitted:
-        return submitted, None
-    stored, source = _stored_secret(config, access=access)
-    return stored or "", source
-
-
-def write_secret_file(path: Path, value: str) -> None:
-    """Atomically write one secret file (tmp + fsync + rename, mode 0600)."""
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.parent / f".{path.name}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
-    handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        _restrict_permissions(handle)
-        os.write(handle, (value + "\n").encode("utf-8"))
-        os.fsync(handle)
-    finally:
-        os.close(handle)
-    try:
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    _fsync_dir(path.parent)
+        return submitted
+    return _stored_secret(config, access=access) or ""
 
 
 # --------------------------------------------------------- model download state
@@ -364,7 +297,7 @@ async def _run_model_download() -> None:
     from app.config import settings as live_settings
 
     resolved = resolve_s3_config(live_settings)
-    if not resolved.configured:
+    if not resolved.configured or resolved.secrets_error:
         raise ModelDownloadError("not_configured", "object storage is not configured")
     try:
         store = create_s3_object_store(
@@ -372,8 +305,12 @@ async def _run_model_download() -> None:
             bucket=resolved.bucket,
             region=resolved.region,
             addressing_style=resolved.addressing_style,
-            access_key_file=resolved.access_key_file,
-            secret_key_file=resolved.secret_key_file,
+            access_key=(
+                resolved.access_key.get_secret_value() if resolved.access_key is not None else None
+            ),
+            secret_key=(
+                resolved.secret_key.get_secret_value() if resolved.secret_key is not None else None
+            ),
         )
     except StorageError:
         raise ModelDownloadError("not_configured", "object storage is not configured") from None
@@ -424,18 +361,15 @@ async def run_model_download() -> dict[str, Any]:
 
 
 def build_status(config: Settings) -> dict[str, Any]:
-    """Secret-free status facts from the *live* provider, never snapshots.
+    """Secret-free status facts from the live PostgreSQL-backed settings layer.
 
-    ``setup_complete`` is live-read from disk by ``Settings`` and the S3
-    fields come through ``resolve_s3_config`` (env > persisted file >
-    snapshot), so a completion performed by another request in this same
-    process is visible immediately. A malformed persisted file raises its
-    fail-closed ``ValueError`` for the caller to map onto 503.
+    ``setup_complete`` comes from the persisted PostgreSQL state and the S3
+    fields/credential-presence come through :func:`resolve_s3_config`. A store
+    failure raises its fail-closed ``SettingsStoreError`` (a ValueError) for
+    the caller to map onto 503.
     """
 
     resolved = resolve_s3_config(config)
-    access_stored, _ = _stored_secret(config, access=True)
-    secret_stored, _ = _stored_secret(config, access=False)
     configured = resolved.configured
     return {
         "setup_complete": bool(config.setup_complete),
@@ -444,8 +378,8 @@ def build_status(config: Settings) -> dict[str, Any]:
         "s3_bucket": resolved.bucket if configured else None,
         "s3_region": resolved.region if configured else None,
         "s3_addressing_style": resolved.addressing_style if configured else None,
-        "access_key_present": access_stored is not None,
-        "secret_key_present": secret_stored is not None,
+        "access_key_present": resolved.access_key_present,
+        "secret_key_present": resolved.secret_key_present,
         **model_download_snapshot(),
     }
 
@@ -728,8 +662,8 @@ def test_connection(
 ) -> dict[str, Any]:
     """Probe submitted values (blank fields fall back to stored secrets)."""
 
-    effective_access, _ = _effective_secret(config, access_key, access=True)
-    effective_secret, _ = _effective_secret(config, secret_key, access=False)
+    effective_access = _effective_secret(config, access_key, access=True)
+    effective_secret = _effective_secret(config, secret_key, access=False)
     error_code = probe_s3_bucket(
         endpoint_url=endpoint_url,
         bucket=bucket,
@@ -744,7 +678,46 @@ def test_connection(
 # ------------------------------------------------------------------ complete
 
 
-def _persist_without_marker(
+async def _store_call(
+    config: Settings,
+    uow: UnitOfWork | None,
+    operation: Any,
+) -> Any:
+    """Run one SettingsStoreService operation with the request UoW or a fresh one."""
+
+    if uow is not None:
+        return await operation(SettingsStoreService(uow, config=config))
+    async with open_uow() as fresh_uow:
+        return await operation(SettingsStoreService(fresh_uow, config=config))
+
+
+def _store_problem(exc: SettingsStoreError) -> SetupProblem:
+    if isinstance(exc, (SettingsKeyMissingError, SettingsKeyInvalidError)):
+        return SetupProblem(
+            503,
+            "setup encryption key is not configured",
+            error_code=exc.code,
+        )
+    return SetupProblem(503, "setup configuration is unavailable", error_code=exc.code)
+
+
+async def _refresh_store(
+    config: Settings,
+    uow: UnitOfWork | None,
+    *,
+    ensure_legacy: bool = True,
+) -> None:
+    try:
+        await _store_call(
+            config,
+            uow,
+            lambda service: service.refresh_live(config, ensure_legacy=ensure_legacy, force=True),
+        )
+    except SettingsStoreError as exc:
+        raise _store_problem(exc) from None
+
+
+async def _persist_without_marker(
     config: Settings,
     *,
     endpoint_url: str,
@@ -755,62 +728,59 @@ def _persist_without_marker(
     secret_key: str,
     effective_access: str,
     effective_secret: str,
+    uow: UnitOfWork | None = None,
 ) -> dict[str, Any]:
-    """Write secrets first, then settings *without* the completion marker.
+    """Persist S3 values + encrypted secrets *without* the completion marker.
 
-    Serialized in-process: two concurrent completes (the API is a single
-    process) must not interleave into a mismatched endpoint+credentials
-    pair. Returns the persisted ``values`` for the later marker write.
-    The markerless settings alone are never ``setup_complete``; they let
-    the model download resolve the just-written S3 config through the
-    normal factories, and a failed download leaves them in place for the
-    wizard's retry.
+    Serialized in-process by the completion flow lock. The markerless state is
+    never ``setup_complete`` and lets the model download resolve the just-written
+    S3 config through the normal factories; a failed download leaves the values
+    in place for the wizard's retry.
     """
 
-    with _COMPLETE_WRITE_LOCK:
-        config_dir = Path(config.config_dir)
-        volume_access, volume_secret = volume_secret_paths(config_dir)
-
-        # Secrets first. A blank submission whose stored value already
-        # lives in the volume file leaves it untouched ("blank = unchanged").
-        if access_key:
-            write_secret_file(volume_access, access_key)
-        elif _read_secret_value(volume_access) is None:
-            write_secret_file(volume_access, effective_access)
-        if secret_key:
-            write_secret_file(volume_secret, secret_key)
-        elif _read_secret_value(volume_secret) is None:
-            write_secret_file(volume_secret, effective_secret)
-
-        try:
-            parsed = read_persisted_settings_file(config_dir)
-        except ValueError:
-            raise SetupProblem(503, "setup configuration is unavailable") from None
-        values: dict[str, Any] = dict(parsed.values) if parsed is not None else {}
-        values.update(
-            {
-                "s3_endpoint_url": endpoint_url.strip(),
-                "s3_bucket": bucket.strip(),
-                "s3_region": region.strip() or "us-east-1",
-                "s3_addressing_style": addressing_style,
-                "s3_access_key_file": str(volume_access),
-                "s3_secret_key_file": str(volume_secret),
-            }
+    del access_key, secret_key  # effective values are already resolved
+    values: dict[str, Any] = {
+        "s3_endpoint_url": endpoint_url.strip(),
+        "s3_bucket": bucket.strip(),
+        "s3_region": region.strip() or "us-east-1",
+        "s3_addressing_style": addressing_style,
+    }
+    secret_updates = {
+        "s3_access_key": effective_access,
+        "s3_secret_key": effective_secret,
+    }
+    try:
+        await _store_call(
+            config,
+            uow,
+            lambda service: service.update_settings(
+                values=values,
+                secrets=secret_updates,
+                actor="setup",
+            ),
         )
+    except SettingsStoreError as exc:
+        raise _store_problem(exc) from None
+    return values
 
-        # Settings without the marker first: not setup_complete by itself.
-        write_persisted_settings(config_dir, values, setup_completed_at=None)
-        return values
 
-
-def _write_completion_marker(config: Settings, values: dict[str, Any]) -> None:
+async def _write_completion_marker(
+    config: Settings,
+    *,
+    uow: UnitOfWork | None = None,
+) -> None:
     """Marker last, then the per-boot token is invalidated (final step)."""
 
-    with _COMPLETE_WRITE_LOCK:
-        config_dir = Path(config.config_dir)
-        marker = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-        write_persisted_settings(config_dir, values, setup_completed_at=marker)
-        invalidate_setup_token()
+    marker = datetime.now(UTC)
+    try:
+        await _store_call(
+            config,
+            uow,
+            lambda service: service.set_setup_completed(marker, actor="setup"),
+        )
+    except SettingsStoreError as exc:
+        raise _store_problem(exc) from None
+    invalidate_setup_token()
 
 
 async def complete_setup_async(
@@ -823,19 +793,20 @@ async def complete_setup_async(
     access_key: str,
     secret_key: str,
     force: bool = False,
+    uow: UnitOfWork | None = None,
 ) -> dict[str, Any]:
     """Persist a completed setup. See the module docstring for write order.
 
-    Probe (unless ``force``) -> secrets+settings without marker ->
+    Probe (unless ``force``) -> S3 values+encrypted secrets without marker ->
     awaited model download -> marker + in-memory token invalidation. A
     download failure raises a secret-free 422 SetupProblem with the marker
-    withheld and the token still valid (``force`` does not skip the
-    download).
+    withheld and the token still valid (``force`` does not skip the download).
     """
 
     async with _COMPLETE_FLOW_LOCK:
-        effective_access, access_source = _effective_secret(config, access_key, access=True)
-        effective_secret, secret_source = _effective_secret(config, secret_key, access=False)
+        await _refresh_store(config, uow)
+        effective_access = _effective_secret(config, access_key, access=True)
+        effective_secret = _effective_secret(config, secret_key, access=False)
 
         missing: dict[str, str] = {}
         if not effective_access:
@@ -848,7 +819,6 @@ async def complete_setup_async(
                 "request validation failed",
                 fields=missing,
             )
-        del access_source, secret_source  # provenance consumed below
 
         if not force:
             # Read-only probe; stays off the event loop so status polling
@@ -871,7 +841,7 @@ async def complete_setup_async(
                     fields={"s3_endpoint_url": f"S3 connection test failed ({error_code})"},
                 )
 
-        values = _persist_without_marker(
+        await _persist_without_marker(
             config,
             endpoint_url=endpoint_url,
             bucket=bucket,
@@ -881,6 +851,7 @@ async def complete_setup_async(
             secret_key=secret_key,
             effective_access=effective_access,
             effective_secret=effective_secret,
+            uow=uow,
         )
 
         try:
@@ -898,7 +869,7 @@ async def complete_setup_async(
                 error_code="download_failed",
             ) from None
 
-        _write_completion_marker(config, values)
+        await _write_completion_marker(config, uow=uow)
         return build_status(config)
 
 
@@ -915,11 +886,8 @@ def complete_setup(
 ) -> dict[str, Any]:
     """Synchronous completion wrapper over :func:`complete_setup_async`.
 
-    Preserves the original thread-friendly call shape (existing callers
-    invoke it from worker threads): with a running loop the flow runs on
-    a joined helper thread; without one it runs via ``asyncio.run``. The
-    write lock is held across the whole flow in the calling thread so
-    concurrent threaded completes serialize exactly as before.
+    Preserves the thread-friendly call shape (callers may invoke it from worker
+    threads): runs the async flow with a loop-local async engine and UnitOfWork.
     """
 
     kwargs: dict[str, Any] = {
@@ -931,18 +899,46 @@ def complete_setup(
         "secret_key": secret_key,
         "force": force,
     }
+
+    async def _run_flow() -> dict[str, Any]:
+        from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+        from sqlalchemy.pool import NullPool
+
+        from app.repositories.unit_of_work import UnitOfWork
+
+        engine = create_async_engine(config.database_url, poolclass=NullPool)
+        try:
+            async with (
+                AsyncSession(engine, expire_on_commit=False, autoflush=False) as session,
+                UnitOfWork(session) as uow,
+            ):
+                return await complete_setup_async(config, uow=uow, **kwargs)
+        finally:
+            await engine.dispose()
+
+    def _run_isolated() -> dict[str, Any]:
+        if sys.platform == "win32":
+            import selectors
+
+            loop = asyncio.SelectorEventLoop(selectors.SelectSelector())
+            try:
+                return loop.run_until_complete(_run_flow())
+            finally:
+                loop.close()
+        return asyncio.run(_run_flow())
+
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         with _COMPLETE_WRITE_LOCK:
-            return asyncio.run(complete_setup_async(config, **kwargs))
+            return _run_isolated()
 
     outcome: dict[str, Any] = {}
 
     def _run() -> None:
         try:
             with _COMPLETE_WRITE_LOCK:
-                outcome["value"] = asyncio.run(complete_setup_async(config, **kwargs))
+                outcome["value"] = _run_isolated()
         except BaseException as exc:  # noqa: BLE001 - re-raised on the loop
             outcome["error"] = exc
 
@@ -960,20 +956,17 @@ def ensure_token_when_incomplete(config: Settings) -> str | None:
     Thin incomplete-guard over :func:`get_or_create_setup_token` (the single
     minting getter): the boot lifespan and the setup routes call this so a
     token exists exactly while setup is pending, and never after completion
-    or after budget invalidation (the getter returns ``None`` then). A
-    malformed persisted file surfaces on the setup routes themselves as
-    503; here it must not wedge boot, must not mint (fail closed), and is
-    warned naming the config dir (never the token) for diagnosability.
+    or after budget invalidation (the getter returns ``None`` then). An
+    unreadable persisted setup state surfaces on the setup routes themselves
+    as 503; here it must not wedge boot, must not mint (fail closed), and is
+    warned without naming token material for diagnosability.
     """
 
     try:
         if not config.setup_complete:
             return get_or_create_setup_token()
     except ValueError:
-        logger.warning(
-            "setup token not minted: setup state under config dir %s is unavailable",
-            getattr(config, "config_dir", "<unknown>"),
-        )
+        logger.warning("setup token not minted: persisted setup state is unavailable")
     return None
 
 
@@ -1004,6 +997,4 @@ __all__ = [
     "run_model_download",
     "setup_token_matches",
     "test_connection",
-    "volume_secret_paths",
-    "write_secret_file",
 ]

@@ -1,51 +1,33 @@
-"""Environment-driven settings plus the persisted operator-settings layer.
+"""Bootstrap environment settings plus the PostgreSQL persisted-settings contract.
 
-Precedence for every field is **init kwargs > environment > persisted file >
-code defaults**. Environment *variables* (``DOSSIER_`` prefix) are still read;
-no env *file* is ever read (``env_file`` was removed - a stray env file in
-the working directory has no effect). Importing this module must never require a
-database, a queue, or any optional backend to be reachable: defaults are enough
-for the API schema to load in CI and for ``tools/export_openapi.py`` to run,
-and an absent or incomplete S3 configuration imports cleanly in setup mode
-(see ``setup_complete`` on :class:`Settings`; live S3 completeness is
-``app.storage.resolve_s3_config``).
+Durable runtime settings, encrypted secrets and the setup completion marker
+live in PostgreSQL (tables ``settings_values``, ``settings_secrets`` and
+``settings_state``, added by migration ``0025`` and loaded through
+:mod:`app.services.settings_store`). Precedence for runtime fields is
+**explicit init kwargs > persisted PostgreSQL values > code defaults**.
+Environment *variables* for runtime/persisted fields are never live
+configuration: they are only read once by the legacy importer when PostgreSQL
+has no value yet (names-only warnings). Bootstrap-only fields stay
+environment/init/default driven. No env *file* is ever read (``env_file`` was
+removed - a stray env file in the working directory has no effect).
 
-Persisted layer (Task 4; the setup wizard in Task 5 writes this file)
---------------------------------------------------------------------
-Path: ``<config_dir>/settings.json`` where ``config_dir`` is the
-``config_dir`` setting (env ``DOSSIER_CONFIG_DIR``, init kwarg, or the
-``/config`` container default). Schema::
+Importing this module must never require a database, a queue, or any optional
+backend to be reachable: defaults are enough for the API schema to load in CI
+and for ``tools/export_openapi.py`` to run, and an absent or incomplete S3
+configuration imports cleanly in setup mode (see ``setup_complete`` on
+:class:`Settings`; live S3 completeness is ``app.storage.resolve_s3_config``).
 
-    {
-      "schema_version": 1,
-      "setup_completed_at": "2026-12-10T12:00:00Z",   // completion marker or null
-      "s3_endpoint_url": "https://<endpoint>:9000",
-      "s3_bucket": "<bucket>",
-      "s3_region": "us-east-1",
-      "s3_addressing_style": "path",                  // "path" | "virtual" | "auto"
-      "s3_access_key_file": "/config/secrets/s3_access_key",
-      "s3_secret_key_file": "/config/secrets/s3_secret_key"
-    }
-
-Only the keys in :data:`PERSISTED_FIELDS` (plus the ``schema_version`` /
-``setup_completed_at`` metadata) carry into settings; bootstrap fields
-(database, queue, ``*_dir`` paths, ...) are env/defaults-only and any such key
-in the file is ignored. A missing file is the normal pre-setup state (code
-defaults). A malformed file, a non-object document, or a missing/wrong
-``schema_version`` fails closed with a ``ValueError`` naming the file -
-corrupt is never treated as absent. Error messages name settings and files,
-never file contents.
+The old ``<config_dir>/settings.json`` file (schema version 1+) and
+``<config_dir>/secrets/*`` files are read-only legacy sources during the
+one-time import; they are never written or read afterwards and are left
+untouched on disk as an archive. ``DOSSIER_SETTINGS_KEY`` is bootstrap-only
+encryption material for stored secrets (never logged, never persisted).
 """
 
 from __future__ import annotations
 
-import json
-import os
-import secrets
 import tempfile
-import threading
-from collections.abc import Mapping
-from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -107,278 +89,106 @@ PERSISTED_SETTINGS_SCHEMA_VERSION = 1
 PERSISTED_SETTINGS_FILENAME = "settings.json"
 DEFAULT_CONFIG_DIR = Path("/config")
 
-#: The only operator settings the persisted ``settings.json`` may carry.
-#: Everything else (database/queue/path bootstrap, backend switches) is
-#: env/init/defaults only and is filtered out of the file even if present.
+#: Runtime settings persisted in PostgreSQL (the UI-owned settings contract).
+#: Everything else (database/queue/path bootstrap, model paths, trusted hosts,
+#: signing keys, ...) stays bootstrap-only env/init/default configuration.
 PERSISTED_FIELDS: frozenset[str] = frozenset(
     {
+        # Existing S3 operator settings.
         "s3_endpoint_url",
         "s3_bucket",
         "s3_region",
         "s3_addressing_style",
-        "s3_access_key_file",
-        "s3_secret_key_file",
-    }
-)
-
-
-@dataclass(frozen=True)
-class PersistedSettingsFile:
-    """One parsed persisted-settings document (metadata plus filtered values)."""
-
-    path: Path
-    schema_version: int
-    setup_completed_at: str | None
-    values: dict[str, Any]
-    mtime_ns: int
-    size_bytes: int
-
-
-def persisted_settings_path(config_dir: Path | str) -> Path:
-    return Path(config_dir) / PERSISTED_SETTINGS_FILENAME
-
-
-def _persisted_error(path: Path, reason: str) -> ValueError:
-    return ValueError(f"persisted settings file {path}: {reason}")
-
-
-def read_persisted_settings_file(
-    config_dir: Path | str,
-) -> PersistedSettingsFile | None:
-    """Parse ``<config_dir>/settings.json``; None when the file is absent.
-
-    Malformed JSON, a non-object document, a missing/wrong schema version,
-    or an unreadable file raises ``ValueError`` naming the file (fail
-    closed: corrupt is not absent). Messages never carry file contents.
-    """
-
-    path = persisted_settings_path(config_dir)
-    try:
-        stat = path.stat()
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise _persisted_error(path, f"cannot be read ({exc.strerror or 'os error'})") from None
-    if not path.is_file():
-        raise _persisted_error(path, "is not a regular file")
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise _persisted_error(path, f"cannot be read ({exc.strerror or 'os error'})") from None
-    except UnicodeDecodeError:
-        raise _persisted_error(path, "is not valid UTF-8") from None
-    try:
-        raw = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise _persisted_error(
-            path,
-            f"invalid JSON ({exc.msg} at line {exc.lineno} column {exc.colno})",
-        ) from None
-    if not isinstance(raw, dict):
-        raise _persisted_error(path, "must contain a JSON object")
-    version = raw.get("schema_version")
-    if (
-        not isinstance(version, int)
-        or isinstance(version, bool)
-        or version != PERSISTED_SETTINGS_SCHEMA_VERSION
-    ):
-        raise _persisted_error(
-            path,
-            f"unsupported or missing schema_version (expected {PERSISTED_SETTINGS_SCHEMA_VERSION})",
-        )
-    marker = raw.get("setup_completed_at")
-    if marker is not None and not isinstance(marker, str):
-        raise _persisted_error(path, "setup_completed_at must be a string or null")
-    values = {name: raw[name] for name in sorted(PERSISTED_FIELDS) if name in raw}
-    return PersistedSettingsFile(
-        path=path,
-        schema_version=version,
-        setup_completed_at=marker,
-        values=values,
-        mtime_ns=stat.st_mtime_ns,
-        size_bytes=stat.st_size,
-    )
-
-
-class PersistedSettingsProvider:
-    """Mtime/size-checked cache over :func:`read_persisted_settings_file`.
-
-    Repeated ``get()`` calls re-stat the file and return the cached parse
-    while ``(mtime_ns, size)`` is unchanged; a changed signature re-reads.
-    A missing file caches as None. Malformed content raises ``ValueError``
-    and is never cached.
-    """
-
-    def __init__(self, config_dir: Path | str) -> None:
-        self._config_dir = Path(config_dir)
-        self._lock = threading.Lock()
-        self._loaded = False
-        self._signature: tuple[int, int] | None = None
-        self._cached: PersistedSettingsFile | None = None
-
-    @property
-    def path(self) -> Path:
-        return persisted_settings_path(self._config_dir)
-
-    def get(self) -> PersistedSettingsFile | None:
-        with self._lock:
-            try:
-                stat = self.path.stat()
-            except FileNotFoundError:
-                self._cached = None
-                self._signature = None
-                self._loaded = True
-                return None
-            except OSError as exc:
-                raise _persisted_error(
-                    self.path, f"cannot be read ({exc.strerror or 'os error'})"
-                ) from None
-            signature = (stat.st_mtime_ns, stat.st_size)
-            if self._loaded and signature == self._signature:
-                return self._cached
-            parsed = read_persisted_settings_file(self._config_dir)
-            self._cached = parsed
-            self._signature = (parsed.mtime_ns, parsed.size_bytes) if parsed is not None else None
-            self._loaded = True
-            return self._cached
-
-    def invalidate(self) -> None:
-        with self._lock:
-            self._loaded = False
-            self._signature = None
-            self._cached = None
-
-
-_providers: dict[Path, PersistedSettingsProvider] = {}
-_providers_lock = threading.Lock()
-
-
-def get_persisted_settings_provider(
-    config_dir: Path | str,
-) -> PersistedSettingsProvider:
-    key = persisted_settings_path(config_dir).resolve()
-    with _providers_lock:
-        provider = _providers.get(key)
-        if provider is None:
-            provider = PersistedSettingsProvider(config_dir)
-            _providers[key] = provider
-        return provider
-
-
-def live_persisted_settings(
-    config_dir: Path | str,
-) -> PersistedSettingsFile | None:
-    """The current persisted file via the shared mtime-checked provider."""
-
-    return get_persisted_settings_provider(config_dir).get()
-
-
-def write_persisted_settings(
-    config_dir: Path | str,
-    values: Mapping[str, Any],
-    *,
-    setup_completed_at: str | None = None,
-) -> Path:
-    """Atomically write ``settings.json`` carrying only operator fields.
-
-    Task 5's wizard is the production writer; this helper is the shared
-    tmp-write/fsync/rename implementation it can reuse. Keys outside
-    :data:`PERSISTED_FIELDS` are rejected by name (never by value).
-    """
-
-    unknown = sorted(set(values) - PERSISTED_FIELDS)
-    if unknown:
-        raise ValueError(
-            "persisted settings may only carry operator fields; refused: " + ", ".join(unknown)
-        )
-    payload: dict[str, Any] = {
-        "schema_version": PERSISTED_SETTINGS_SCHEMA_VERSION,
-        "setup_completed_at": setup_completed_at,
-        **{name: values[name] for name in sorted(PERSISTED_FIELDS) if name in values},
-    }
-    try:
-        text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-    except (TypeError, ValueError) as exc:
-        raise ValueError("persisted settings values must be JSON-serializable") from exc
-    directory = Path(config_dir)
-    directory.mkdir(parents=True, exist_ok=True)
-    path = persisted_settings_path(directory)
-    temporary = (
-        directory / f".{PERSISTED_SETTINGS_FILENAME}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
-    )
-    try:
-        with temporary.open("w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    try:  # best-effort directory fsync (unsupported on some platforms)
-        dir_fd = os.open(directory, os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except OSError:
-        pass
-    get_persisted_settings_provider(config_dir).invalidate()
-    return path
-
-
-class PersistedSettingsSource(PydanticBaseSettingsSource):
-    """Settings source for the persisted JSON layer (below env, above defaults).
-
-    The file is parsed at source construction. A malformed file yields no
-    values here; the ``Settings`` model validator then re-reads it and
-    raises the fail-closed ``ValueError`` (wrapped as a validation error),
-    so construction never proceeds on corrupt persisted state.
-    """
-
-    def __init__(self, settings_cls: type[BaseSettings], config_dir: Path | str) -> None:
-        super().__init__(settings_cls)
-        self.config_dir = Path(config_dir)
-        self.parsed: PersistedSettingsFile | None
-        try:
-            self.parsed = read_persisted_settings_file(self.config_dir)
-        except ValueError:
-            self.parsed = None
-
-    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
-        if self.parsed is not None and field_name in PERSISTED_FIELDS:
-            return self.parsed.values.get(field_name), field_name, False
-        return None, field_name, False
-
-    def __call__(self) -> dict[str, Any]:
-        return dict(self.parsed.values) if self.parsed is not None else {}
-
-
-#: Env vars whose present-but-blank value means "absent" (fall through to
-#: the persisted file, then defaults) instead of shadowing them with an
-#: empty string that validates as a bogus region/style or as ``Path(".")``.
-_BLANK_AS_ABSENT_ENV_FIELDS: frozenset[str] = frozenset(
-    {
-        "config_dir",
-        "s3_region",
-        "s3_addressing_style",
+        # Optional OIDC auth configuration (secret stored separately).
         "oidc_enabled",
         "oidc_issuer_url",
         "oidc_client_id",
-        "oidc_client_secret",
         "oidc_redirect_uri",
         "oidc_allowed_groups",
         "cookie_secure",
+        # Operator/runtime settings.
+        "face_backend",
+        "face_embed_backend",
+        "diarizer_backend",
+        "asd_backend",
+        "asd_device",
+        "vad_backend",
+        "voice_backend",
+        "asr_backend",
+        "asr_language",
+        "asr_device",
+        "match_floor",
+        "match_margin",
+        "face_match_floor",
+        "face_match_margin",
+        "asd_floor",
+        "asd_ratio",
+        "asd_hold_s",
+        "asd_min_run_s",
+        "face_score_floor",
+        "face_sample_every_s",
+        "face_max_frames",
+        "face_max_coverage_frames",
+        "face_min_width",
+        "face_max_cy",
+        "voice_window_s",
+        "voice_min_window_s",
+        "voice_max_windows",
+        "voice_join_gap_s",
+        "asd_smoothing_frames",
+        "asd_aggregation",
+        "asd_competition",
+        "asd_tracked_crops",
+        "include_asd",
+        "asr_max_chars_per_cue",
+        "asr_cps",
+        "upload_max_files",
+        "upload_max_bytes",
+        "storage_cache_max_bytes",
+        "storage_presigned_url_ttl_s",
+        "resources_max_bytes",
+        "resources_max_per_show",
+        "resources_gc_grace_days",
+        "exports_retention_days",
+        "audio_cache",
+        "editor_token_ttl_s",
+        "edit_max_project_bytes",
+        "captions_font_size",
+        "captions_margin",
+        "captions_color",
+        "render_still_timeout_s",
+        "render_max_stills",
+        "export_timeout_s",
+        "export_max_bytes",
     }
 )
 
+#: Runtime secrets encrypted at rest in PostgreSQL (key -> ciphertext column).
+PERSISTED_SECRET_FIELDS: frozenset[str] = frozenset(
+    {
+        "s3_access_key",
+        "s3_secret_key",
+        "oidc_client_secret",
+    }
+)
+
+#: Every persisted key, secret or not.
+PERSISTED_ALL_FIELDS: frozenset[str] = PERSISTED_FIELDS | PERSISTED_SECRET_FIELDS
+
+
+def persisted_settings_path(config_dir: Path | str) -> Path:
+    """Legacy archive location: ``<config_dir>/settings.json`` (import only)."""
+
+    return Path(config_dir) / PERSISTED_SETTINGS_FILENAME
+
+
+#: Env vars whose present-but-blank value means "absent" instead of shadowing
+#: defaults with an empty string (config_dir is bootstrap-only).
+_BLANK_AS_ABSENT_ENV_FIELDS: frozenset[str] = frozenset({"config_dir"})
+
 
 class _BlankAsAbsentEnvSource(EnvSettingsSource):
-    """Env source dropping blank values for :data:`_BLANK_AS_ABSENT_ENV_FIELDS`.
-
-    Dropping (rather than defaulting) is what makes blank env *absent* in
-    the precedence chain: the persisted layer below supplies the value,
-    and code defaults apply only when the persisted file lacks the field.
-    """
+    """Env source dropping blank values for :data:`_BLANK_AS_ABSENT_ENV_FIELDS`."""
 
     def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
         value, key, is_complex = super().get_field_value(field, field_name)
@@ -399,18 +209,24 @@ class _BlankAsAbsentEnvSource(EnvSettingsSource):
         return data
 
 
-def _resolve_config_dir(init_kwargs: Mapping[str, Any]) -> Path:
-    """Where the persisted file lives for this construction: init > env > default.
+class _BootstrapEnvSource(_BlankAsAbsentEnvSource):
+    """Environment source restricted to bootstrap-only fields.
 
-    A present-but-blank (or ``"."``) value in either layer is absent:
-    ``Path("")`` would otherwise silently relocate the persisted file to
-    the process working directory.
+    Runtime/persisted fields (including secrets) are deliberately removed:
+    their environment variables are read only once by the legacy PostgreSQL
+    importer and are never live configuration afterwards (DD1/ADR 0009).
     """
 
-    for raw in (init_kwargs.get("config_dir"), os.environ.get("DOSSIER_CONFIG_DIR")):
-        if raw is not None and str(raw).strip() not in {"", "."}:
-            return Path(str(raw).strip())
-    return DEFAULT_CONFIG_DIR
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        if field_name in PERSISTED_ALL_FIELDS:
+            return None, field_name, False
+        return super().get_field_value(field, field_name)
+
+    def __call__(self) -> dict[str, Any]:
+        data = super().__call__()
+        for field_name in PERSISTED_ALL_FIELDS:
+            data.pop(field_name, None)
+        return data
 
 
 class Settings(BaseSettings):
@@ -429,39 +245,57 @@ class Settings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
-        """init > env > persisted JSON > defaults; dotenv is dropped entirely.
+        """init > bootstrap env > defaults; dotenv is dropped entirely.
 
         ``env_file`` is gone from the config *and* the dotenv source is not
         returned, so no env file (even an explicitly passed ``_env_file``)
-        is ever read. Env *variables* still beat the persisted file.
+        is ever read. Environment variables for runtime/persisted fields are
+        stripped in the bootstrap env source: PostgreSQL is the only live
+        persisted layer.
         """
 
-        persisted = PersistedSettingsSource(
-            settings_cls,
-            _resolve_config_dir(getattr(init_settings, "init_kwargs", {}) or {}),
-        )
-        # env_settings carries the model-config wiring; rebuild it as the
-        # blank-as-absent subclass so blank DOSSIER_S3_REGION /
-        # DOSSIER_S3_ADDRESSING_STYLE / DOSSIER_CONFIG_DIR values fall
-        # through to the persisted layer instead of shadowing it.
-        blank_aware_env = _BlankAsAbsentEnvSource(settings_cls)
-        return init_settings, blank_aware_env, persisted, file_secret_settings
+        bootstrap_env = _BootstrapEnvSource(settings_cls)
+        return init_settings, bootstrap_env, file_secret_settings
 
     _explicit_init_fields: frozenset[str] = PrivateAttr(default=frozenset())
+    _persisted_setup_completed_at: datetime | None = PrivateAttr(default=None)
+    _persisted_secret_errors: dict[str, str] = PrivateAttr(default_factory=dict)
+    _persisted_secret_keys: frozenset[str] = PrivateAttr(default=frozenset())
+    _persisted_applied_fields: set[str] = PrivateAttr(default_factory=set)
 
     def __init__(self, **values: Any) -> None:
         super().__init__(**values)
-        # Provenance for the live re-read seam in app.storage: fields the
-        # caller set explicitly must not be overridden by a later wizard
-        # write, while env/file-sourced fields may be re-resolved live.
+        key_text = self.settings_key.get_secret_value()
+        if key_text and len(key_text) < 32:
+            from app.core.settings_errors import SettingsKeyInvalidError
+
+            raise SettingsKeyInvalidError()
+        # Provenance for the live storage resolver: fields the caller set
+        # explicitly win over the live PostgreSQL persisted layer.
         self._explicit_init_fields = frozenset(name for name in values if not name.startswith("_"))
 
     env: Literal["dev", "prod"] = "dev"
 
-    # Persisted-layer location. Bootstrap-owned like the database DSN: it
-    # comes from init/env/defaults only (it is not itself a persisted field),
-    # so the file cannot redirect where it is read from.
+    # Legacy config volume location (state-cookie HMAC key and the read-only
+    # legacy import sources). Bootstrap-owned like the database DSN.
     config_dir: Path = DEFAULT_CONFIG_DIR
+
+    # Bootstrap-only encryption key for secrets stored in PostgreSQL
+    # (SecretStr; >= 32 chars; never logged or persisted). Missing/blank means
+    # secret writes fail closed with a coded error and stored secrets cannot
+    # be decrypted.
+    settings_key: SecretStr = SecretStr("")
+
+    @field_validator("settings_key", mode="before")
+    @classmethod
+    def _normalize_settings_key(cls, value: Any) -> Any:
+        if value is None:
+            return SecretStr("")
+        if isinstance(value, SecretStr):
+            return SecretStr(value.get_secret_value().strip())
+        if isinstance(value, str):
+            return SecretStr(value.strip())
+        return value
 
     # Database. The API and workers always use the async psycopg driver; the
     # migration service may point at a DDL-capable role through the separate
@@ -625,23 +459,20 @@ class Settings(BaseSettings):
         return frozenset(name.strip() for name in self.queue_names.split(",") if name.strip())
 
     @property
-    def persisted_settings_file(self) -> Path:
-        """The persisted operator-settings document for ``config_dir``."""
-
-        return persisted_settings_path(self.config_dir)
-
-    @property
     def setup_complete(self) -> bool:
-        """True only when a current-schema persisted file carries the marker.
+        """Whether the PostgreSQL setup state carries a completion marker.
 
-        Read live from disk on each access, so a wizard completing setup in
-        this process is visible immediately. A malformed file raises the
-        fail-closed ``ValueError`` from :func:`read_persisted_settings_file`
-        instead of reading as incomplete.
+        The value is applied by the live settings loader after reading/refresh;
+        this property never reads the legacy file.
         """
 
-        parsed = read_persisted_settings_file(self.config_dir)
-        return bool(parsed and parsed.setup_completed_at and parsed.setup_completed_at.strip())
+        return self._persisted_setup_completed_at is not None
+
+    @property
+    def oidc_client_secret_unavailable(self) -> bool:
+        """True when a stored OIDC client secret exists but cannot be decrypted."""
+
+        return "oidc_client_secret" in self._persisted_secret_errors
 
     # Backend selection. Names are resolved from the registries at startup;
     # a typo must fail the process, not the first request.
@@ -877,43 +708,11 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def _persisted_settings_file_must_parse(self) -> Settings:
-        """Fail closed on a corrupt persisted file (absent is fine)."""
-
-        read_persisted_settings_file(self.config_dir)
-        return self
-
-    @model_validator(mode="after")
-    def _validate_s3_storage(self) -> Settings:
-        """Deferred S3 validation: absent config is setup mode, broken is not.
-
-        Importing settings never raises merely because the endpoint, bucket,
-        or key files are missing - that is the pre-setup state the wizard
-        collects against (factories fail closed at use time instead). The
-        one import-time hard failure kept is an *explicitly set* key file
-        that cannot be read or is empty: that is broken configuration, not
-        absent configuration. Messages name the setting only - never a
-        file's contents.
-        """
+    def _normalize_s3_fields(self) -> Settings:
+        """Trim S3 text fields; absent config is setup mode (factories close)."""
 
         self.s3_endpoint_url = self.s3_endpoint_url.strip()
         self.s3_bucket = self.s3_bucket.strip()
-        problems: list[str] = []
-        for variable, path in (
-            ("DOSSIER_S3_ACCESS_KEY_FILE", self.s3_access_key_file),
-            ("DOSSIER_S3_SECRET_KEY_FILE", self.s3_secret_key_file),
-        ):
-            if path is None:
-                continue
-            try:
-                value = path.read_text(encoding="utf-8").strip()
-            except OSError:
-                problems.append(f"{variable} cannot be read")
-                continue
-            if not value:
-                problems.append(f"{variable} is empty")
-        if problems:
-            raise ValueError("; ".join(problems))
         return self
 
     # Matching gates. A wrong name is worse than a missed one.
@@ -999,24 +798,33 @@ class Settings(BaseSettings):
     # expire between minting and opening; 7 days ceiling).
     storage_presigned_url_ttl_s: int = Field(default=3600, ge=60, le=604800)
     # External provider-agnostic S3 endpoint for an ``s3`` backend. The key
-    # pair arrives as file secrets (the postgres-password precedent): values
-    # are read from the files, never from environment values, never logged.
+    # pair is stored encrypted in PostgreSQL (loaded as SecretStr, never
+    # logged); explicit init kwargs are accepted for tests/seams.
     s3_endpoint_url: str = ""
     s3_bucket: str = ""
     s3_region: str = "us-east-1"
-    # boto3 S3 addressing style (the spike tool's DOSSIER_S3_ADDRESSING_STYLE
-    # name): "path" for LAN endpoints, "virtual" for AWS-style hosts, "auto"
-    # lets botocore decide. Persisted-file eligible like the other DOSSIER_S3_*.
+    # boto3 S3 addressing style: "path" for LAN endpoints, "virtual" for
+    # AWS-style hosts, "auto" lets botocore decide.
     s3_addressing_style: Literal["path", "virtual", "auto"] = "path"
-    s3_access_key_file: Path | None = None
-    s3_secret_key_file: Path | None = None
+    s3_access_key: SecretStr = SecretStr("")
+    s3_secret_key: SecretStr = SecretStr("")
+
+    @field_validator("s3_access_key", "s3_secret_key", mode="before")
+    @classmethod
+    def _strip_s3_secret(cls, value: Any) -> Any:
+        if value is None:
+            return SecretStr("")
+        if isinstance(value, SecretStr):
+            return SecretStr(value.get_secret_value().strip())
+        if isinstance(value, str):
+            return SecretStr(value.strip())
+        return value
 
     # Optional OIDC authentication gate (default OFF: disabling it leaves
     # every route/header/cookie exactly as today, DD1 LAN-direct unchanged).
-    # All fields are env/init/defaults-only: deliberately absent from
-    # PERSISTED_FIELDS, so settings.json can never enable or alter auth.
-    # Blank equals unset; a secret is wrapped in SecretStr so repr/logs never
-    # show its value.
+    # Persisted in PostgreSQL (the client secret encrypted at rest) and
+    # refreshed before the gate/routes; blank equals unset. Secrets are
+    # SecretStr so repr/logs never show their values.
     oidc_enabled: bool = False
     oidc_issuer_url: str = ""
     oidc_client_id: str = ""

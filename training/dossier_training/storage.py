@@ -9,30 +9,19 @@ while streaming (an ETag is never a content hash), listings exhaust every
 page before returning, and errors are fixed messages that never carry
 credential material or provider text.
 
-Configuration comes from the same places the app uses (environment
-variables win over the persisted settings file, which wins over defaults;
-see the persisted-settings reader below):
-``DOSSIER_S3_ENDPOINT_URL``/``DOSSIER_S3_BUCKET``/``DOSSIER_S3_REGION``
-select the bucket (S3 is the only backend), and the single shared key
-arrives through the
-``DOSSIER_S3_ACCESS_KEY_FILE``/``DOSSIER_S3_SECRET_KEY_FILE`` files. In
-Compose those files are the wizard-written key pair on the `config` volume,
-which the train service mounts read-only at ``/config`` — there are no host
-S3 secret mounts (the persisted settings name the paths). Host runs point
-the variables at local key files instead.
-
-This module also implements its own minimal reader of the persisted
-operator-settings contract (``<config_dir>/settings.json``, schema version
-1 - the same document ``app/config.py`` reads and the Task 5 wizard writes):
-environment variables win over the persisted file, which wins over code
-defaults, exactly like the app. Training never imports ``app``; the small
-amount of parsing is duplicated deliberately so the import-linter contract
-holds. A missing file means defaults; a malformed file or a wrong schema
-version fails closed naming the file (never its contents).
+Configuration comes from the same PostgreSQL settings store the app uses:
+the ``settings_values`` rows for S3 endpoint/bucket/region/addressing-style
+and the encrypted ``settings_secrets`` rows for the access/secret key pair.
+``DOSSIER_SETTINGS_KEY`` is bootstrap-only decryption material; the database
+DSN is ``DOSSIER_DATABASE_URL``. Runtime ``DOSSIER_S3_*`` environment
+variables are not live configuration (the API/worker one-time legacy import
+moves old values into PostgreSQL). Secrets are held in memory only and never
+logged; no settings.json or secret file is read here.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -42,10 +31,22 @@ from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import psycopg
+from cryptography.fernet import Fernet, InvalidToken
+
 DATASETS_PREFIX = "datasets"
 MODELS_PREFIX = "models"
 RUNS_PREFIX = "runs"
 _CHUNK = 1024 * 1024
+
+DEFAULT_DATABASE_URL = "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
+_S3_KEYS = (
+    "s3_endpoint_url",
+    "s3_bucket",
+    "s3_region",
+    "s3_addressing_style",
+)
+_S3_SECRET_KEYS = ("s3_access_key", "s3_secret_key")
 
 
 class TrainingStorageError(RuntimeError):
@@ -69,121 +70,81 @@ def _error_code(exc: BaseException) -> str | None:
     return None
 
 
-PERSISTED_SETTINGS_SCHEMA_VERSION = 1
-PERSISTED_SETTINGS_FILENAME = "settings.json"
-_DEFAULT_CONFIG_DIR = "/config"
-
-#: The persisted keys this reader consumes (the app's contract minus media
-#: roots, which training never reads). Any other key in the file is ignored.
-_PERSISTED_S3_FIELDS = {
-    "s3_endpoint_url": "DOSSIER_S3_ENDPOINT_URL",
-    "s3_bucket": "DOSSIER_S3_BUCKET",
-    "s3_region": "DOSSIER_S3_REGION",
-    "s3_addressing_style": "DOSSIER_S3_ADDRESSING_STYLE",
-    "s3_access_key_file": "DOSSIER_S3_ACCESS_KEY_FILE",
-    "s3_secret_key_file": "DOSSIER_S3_SECRET_KEY_FILE",
-}
+def _database_dsn() -> str:
+    url = os.environ.get("DOSSIER_DATABASE_URL", DEFAULT_DATABASE_URL)
+    for prefix in ("postgresql+psycopg://", "postgresql+asyncpg://"):
+        if url.startswith(prefix):
+            return "postgresql://" + url[len(prefix) :]
+    return url
 
 
-def _persisted_config_dir() -> Path:
-    # Blank/dot values are absent, never Path(".").
-    env_dir = os.environ.get("DOSSIER_CONFIG_DIR", "").strip()
-    if env_dir and env_dir != ".":
-        return Path(env_dir)
-    return Path(_DEFAULT_CONFIG_DIR)
+def _settings_key() -> str:
+    return os.environ.get("DOSSIER_SETTINGS_KEY", "").strip()
 
 
-def read_persisted_s3_values(
-    config_dir: Path | str | None = None,
-) -> dict[str, Any]:
-    """The persisted S3 fields from ``settings.json`` ({} when absent).
-
-    A malformed document, a non-object, or a missing/wrong schema version
-    raises ``TrainingStorageError`` naming the file - never its contents.
-    """
-
-    directory = Path(config_dir) if config_dir is not None else _persisted_config_dir()
-    path = directory / PERSISTED_SETTINGS_FILENAME
+def _decrypt_secret(ciphertext: str) -> str:
+    key_text = _settings_key()
+    if not key_text:
+        raise TrainingStorageError("DOSSIER_SETTINGS_KEY is not configured")
+    if len(key_text) < 32:
+        raise TrainingStorageError("DOSSIER_SETTINGS_KEY is invalid")
+    fernet_key = base64.urlsafe_b64encode(hashlib.sha256(key_text.encode("utf-8")).digest())
     try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}
-    except (OSError, UnicodeDecodeError):
-        raise TrainingStorageError(
-            f"persisted settings file {path} cannot be read"
-        ) from None
-    try:
-        raw = json.loads(text)
-    except json.JSONDecodeError:
-        raise TrainingStorageError(
-            f"persisted settings file {path} is not valid JSON"
-        ) from None
-    if not isinstance(raw, dict):
-        raise TrainingStorageError(
-            f"persisted settings file {path} must contain a JSON object"
-        )
-    version = raw.get("schema_version")
-    if (
-        not isinstance(version, int)
-        or isinstance(version, bool)
-        or version != PERSISTED_SETTINGS_SCHEMA_VERSION
-    ):
-        raise TrainingStorageError(
-            f"persisted settings file {path} has an unsupported schema_version"
-        )
-    return {field: raw[field] for field in _PERSISTED_S3_FIELDS if field in raw}
+        return Fernet(fernet_key).decrypt(ciphertext.encode("ascii")).decode("utf-8")
+    except InvalidToken, ValueError, UnicodeError:
+        raise TrainingStorageError("stored S3 credentials cannot be decrypted") from None
 
 
-def resolve_s3_settings(
-    config_dir: Path | str | None = None,
-) -> dict[str, Any]:
-    """Effective S3 settings: env > persisted file > defaults (app parity).
+def _json_value(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def resolve_s3_settings(config_dir: Path | str | None = None) -> dict[str, Any]:
+    """Effective S3 settings from PostgreSQL (bootstrap DSN + settings key).
 
     Keys: ``endpoint_url``, ``bucket``, ``region``, ``addressing_style``,
-    ``access_key_file``, ``secret_key_file`` (paths as :class:`Path`).
+    ``access_key``, ``secret_key``. A missing/invalid settings key or
+    failed decryption fails closed with a secret-free error. ``config_dir``
+    is accepted for caller compatibility and ignored (no file reads).
     """
 
-    persisted = read_persisted_s3_values(config_dir)
-
-    def pick(field: str, default: Any) -> Any:
-        env_var = _PERSISTED_S3_FIELDS[field]
-        if env_var in os.environ:
-            env_value = os.environ[env_var]
-            if isinstance(env_value, str) and env_value.strip():
-                return env_value
-            # Present-but-blank env is absent: fall through to persisted.
-        return persisted.get(field, default)
-
-    def path_or_none(value: Any) -> Path | None:
-        if value is None:
-            return None
-        text = str(value)
-        return Path(text) if text else None
-
-    return {
-        "endpoint_url": str(pick("s3_endpoint_url", "") or "").strip(),
-        "bucket": str(pick("s3_bucket", "") or "").strip(),
-        "region": str(pick("s3_region", "us-east-1") or "").strip() or "us-east-1",
-        "addressing_style": (
-            str(pick("s3_addressing_style", "path") or "").strip().lower() or "path"
-        ),
-        "access_key_file": path_or_none(pick("s3_access_key_file", None)),
-        "secret_key_file": path_or_none(pick("s3_secret_key_file", None)),
-    }
-
-
-def _read_secret_file(variable: str, path: Path | None) -> str:
-    """Read one resolved key file; errors name the setting, never contents."""
-
-    if path is None:
-        raise TrainingStorageError(f"{variable} is not configured")
+    del config_dir
     try:
-        value = Path(path).read_text(encoding="utf-8").strip()
-    except OSError:
-        raise TrainingStorageError(f"{variable} cannot be read") from None
-    if not value:
-        raise TrainingStorageError(f"{variable} is empty")
-    return value
+        with psycopg.connect(_database_dsn(), connect_timeout=10) as connection:
+            value_rows = connection.execute(
+                "SELECT key, value FROM settings_values WHERE key = ANY(%s)",
+                (list(_S3_KEYS),),
+            ).fetchall()
+            secret_rows = connection.execute(
+                "SELECT key, ciphertext FROM settings_secrets WHERE key = ANY(%s)",
+                (list(_S3_SECRET_KEYS),),
+            ).fetchall()
+    except psycopg.Error:
+        raise TrainingStorageError("settings store is unavailable") from None
+
+    values = {str(row[0]): _json_value(row[1]) for row in value_rows}
+    secrets = {str(row[0]): str(row[1]) for row in secret_rows}
+    endpoint = str(values.get("s3_endpoint_url", "") or "").strip()
+    bucket = str(values.get("s3_bucket", "") or "").strip()
+    region = str(values.get("s3_region", "us-east-1") or "").strip() or "us-east-1"
+    addressing_style = (
+        str(values.get("s3_addressing_style", "path") or "").strip().lower() or "path"
+    )
+    access_key = _decrypt_secret(secrets["s3_access_key"]) if "s3_access_key" in secrets else None
+    secret_key = _decrypt_secret(secrets["s3_secret_key"]) if "s3_secret_key" in secrets else None
+    return {
+        "endpoint_url": endpoint,
+        "bucket": bucket,
+        "region": region,
+        "addressing_style": addressing_style,
+        "access_key": access_key,
+        "secret_key": secret_key,
+    }
 
 
 class TrainingObjectStore:
@@ -191,7 +152,7 @@ class TrainingObjectStore:
 
     def __init__(self, client: Any, bucket: str) -> None:
         if not str(bucket).strip():
-            raise TrainingStorageError("DOSSIER_S3_BUCKET is not configured")
+            raise TrainingStorageError("S3 bucket is not configured")
         self._client = client
         self._bucket = str(bucket).strip()
 
@@ -203,18 +164,18 @@ class TrainingObjectStore:
         if endpoint and "://" not in endpoint:
             endpoint = "http://" + endpoint.lstrip("/")
         if not endpoint:
-            raise TrainingStorageError("DOSSIER_S3_ENDPOINT_URL is not configured")
+            raise TrainingStorageError("S3 endpoint URL is not configured")
         bucket = resolved["bucket"]
         region = resolved["region"]
         addressing_style = resolved["addressing_style"]
         if addressing_style not in {"path", "virtual", "auto"}:
             raise TrainingStorageError("object storage is not configured")
-        access_key = _read_secret_file(
-            "DOSSIER_S3_ACCESS_KEY_FILE", resolved["access_key_file"]
-        )
-        secret_key = _read_secret_file(
-            "DOSSIER_S3_SECRET_KEY_FILE", resolved["secret_key_file"]
-        )
+        access_key = resolved["access_key"]
+        if not access_key:
+            raise TrainingStorageError("S3 access key is not configured")
+        secret_key = resolved["secret_key"]
+        if not secret_key:
+            raise TrainingStorageError("S3 secret key is not configured")
         try:
             import boto3
             from botocore.config import Config
@@ -511,9 +472,7 @@ def _object_bytes(store: TrainingObjectStore, key: str) -> bytes:
         return staged.read_bytes()
 
 
-def resolve_label_generations(
-    store: TrainingObjectStore, keys: Iterable[str]
-) -> dict[str, str]:
+def resolve_label_generations(store: TrainingObjectStore, keys: Iterable[str]) -> dict[str, str]:
     """Map each workspace prefix with labels to its current generation.
 
     Only workspaces whose ``labels/current`` pointer appears in ``keys``
@@ -645,7 +604,6 @@ __all__ = [
     "create_store_from_env",
     "materialize_prefix",
     "materialized_relative",
-    "read_persisted_s3_values",
     "resolve_label_generations",
     "resolve_s3_settings",
 ]

@@ -37,6 +37,17 @@ if TYPE_CHECKING:
 # pytest-asyncio's loop-factory hook avoids the deprecated event-loop policy.
 
 
+if sys.platform == "win32":
+    # psycopg's async driver cannot use Windows' default Proactor loop; sync
+    # TestClient portals create their loop outside pytest-asyncio, so select
+    # the selector loop at process setup as well.
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+
 def pytest_asyncio_loop_factories(
     config: object,
     item: object,  # noqa: ARG001
@@ -67,18 +78,19 @@ os.environ["DOSSIER_DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["DOSSIER_MIGRATION_DATABASE_URL"] = TEST_DATABASE_URL
 os.environ.setdefault("DOSSIER_ENV", "dev")
 
-# The suite exercises a configured (post-setup) application: point the
-# settings singleton at a completed config dir so the first-run gate lets
-# requests through. Setup-mode tests repoint ``settings.config_dir`` at
-# their own tmp dirs. The file carries only the completion marker - no
-# S3 fields - so constructing ``Settings()`` elsewhere stays unaffected.
+# The suite exercises a configured (post-setup) application. The persisted
+# state lives in PostgreSQL: the migrated test database is seeded once with a
+# completed setup marker (and the legacy import marked done) so the first-run
+# gate lets requests through. Setup-mode tests clear/restore that row in their
+# own transaction or disposable-state fixture. ``DOSSIER_CONFIG_DIR`` still
+# points at a tmp dir for the OIDC state-cookie signing key file.
 _TEST_CONFIG_DIR = Path(tempfile.gettempdir()) / "dossier-test-config"
 _TEST_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-(_TEST_CONFIG_DIR / "settings.json").write_text(
-    '{"schema_version": 1, "setup_completed_at": "2026-01-01T00:00:00Z"}\n',
-    encoding="utf-8",
-)
 os.environ["DOSSIER_CONFIG_DIR"] = str(_TEST_CONFIG_DIR)
+
+# Test fixture setting key for encrypted persisted secrets (never a real key).
+TEST_SETTINGS_KEY = "test-settings-key-0123456789abcdef0123456789abcdef"
+os.environ.setdefault("DOSSIER_SETTINGS_KEY", TEST_SETTINGS_KEY)
 
 
 def alembic_config(url: str) -> Config:
@@ -89,9 +101,51 @@ def alembic_config(url: str) -> Config:
     return config
 
 
+def _seed_baseline_settings_row(url: str, *, setup_complete: bool, legacy_imported: bool) -> None:
+    """Write the committed baseline settings_state row directly (sync helper)."""
+
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import NullPool
+
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM settings_values"))
+            connection.execute(text("DELETE FROM settings_secrets"))
+            connection.execute(
+                text(
+                    "INSERT INTO settings_state (id, revision) VALUES (1, 0) "
+                    "ON CONFLICT (id) DO NOTHING"
+                )
+            )
+            connection.execute(
+                text(
+                    "UPDATE settings_state SET "
+                    "setup_completed_at = CASE WHEN :complete THEN "
+                    "'2026-01-01T00:00:00+00:00'::timestamptz ELSE NULL END, "
+                    "legacy_imported_at = CASE WHEN :imported THEN "
+                    "'2026-01-01T00:00:00+00:00'::timestamptz ELSE NULL END, "
+                    "revision = revision + 1, updated_at = now() WHERE id = 1"
+                ),
+                {"complete": setup_complete, "imported": legacy_imported},
+            )
+    finally:
+        engine.dispose()
+
+
 @pytest.fixture(scope="session", autouse=True)
 def migrated_database() -> None:
     command.upgrade(alembic_config(TEST_DATABASE_URL), "head")
+    _seed_baseline_settings_row(TEST_DATABASE_URL, setup_complete=True, legacy_imported=True)
+
+
+@pytest.fixture(autouse=True)
+def _reset_runtime_settings_state() -> Any:
+    from app.core.settings_runtime import reset_runtime_settings_state
+
+    reset_runtime_settings_state()
+    yield
+    reset_runtime_settings_state()
 
 
 @pytest.fixture(scope="session")

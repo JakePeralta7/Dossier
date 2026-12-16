@@ -905,26 +905,35 @@ def test_s3_factory_stays_fail_closed_for_partial_configuration(
     )
     with pytest.raises(StorageError) as caught_keys:
         object_store_for_datasets(endpoint_only)
-    assert "DOSSIER_S3_ACCESS_KEY_FILE" in str(caught_keys.value)
+    assert "S3 access key is not configured" in str(caught_keys.value)
 
 
 def test_s3_factory_sees_persisted_values_written_after_construction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The live re-read seam: a wizard write needs no process restart."""
+    """The live re-read seam: persisted PostgreSQL values need no restart."""
     _clear_s3_env(monkeypatch)
+    from app.config import Settings
+    from app.core.settings_runtime import (
+        PersistedSnapshot,
+        apply_snapshot_to_settings,
+        reset_runtime_settings_state,
+    )
     from app.storage import object_store_for_datasets
 
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    parsed = Settings(
-        _env_file=None,
-        config_dir=config_dir,
-    )
+    reset_runtime_settings_state()
+    parsed = Settings(_env_file=None, config_dir=tmp_path)
     assert resolve_s3_config(parsed).configured is False
-
-    access, _secret = _write_persisted_s3(config_dir)
-    assert access.is_file()
+    snapshot = PersistedSnapshot(
+        revision=1,
+        values={
+            "s3_endpoint_url": "https://persisted.example.test:9000",
+            "s3_bucket": "persisted-bucket",
+        },
+        secrets={"s3_access_key": "AKID", "s3_secret_key": _SECRET},
+        secret_keys=frozenset({"s3_access_key", "s3_secret_key"}),
+    )
+    apply_snapshot_to_settings(snapshot, parsed)
     captured: dict[str, Any] = {}
     _install_fake_boto3(monkeypatch, captured)
 
@@ -935,18 +944,31 @@ def test_s3_factory_sees_persisted_values_written_after_construction(
     assert captured["config"].kwargs["s3"] == {"addressing_style": "path"}
 
 
-def test_s3_factory_env_still_wins_over_the_persisted_file(
+def test_s3_factory_ignores_live_env_over_persisted_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clear_s3_env(monkeypatch)
+    from app.config import Settings
+    from app.core.settings_runtime import (
+        PersistedSnapshot,
+        apply_snapshot_to_settings,
+        reset_runtime_settings_state,
+    )
     from app.storage import object_store_for_datasets
 
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    _write_persisted_s3(config_dir)
-    parsed = Settings(
-        _env_file=None,
-        config_dir=config_dir,
+    reset_runtime_settings_state()
+    parsed = Settings(_env_file=None, config_dir=tmp_path)
+    apply_snapshot_to_settings(
+        PersistedSnapshot(
+            revision=1,
+            values={
+                "s3_endpoint_url": "https://persisted.example.test:9000",
+                "s3_bucket": "persisted-bucket",
+            },
+            secrets={"s3_access_key": "AKID", "s3_secret_key": _SECRET},
+            secret_keys=frozenset({"s3_access_key", "s3_secret_key"}),
+        ),
+        parsed,
     )
     monkeypatch.setenv("DOSSIER_S3_BUCKET", "env-live-bucket")
     captured: dict[str, Any] = {}
@@ -954,23 +976,42 @@ def test_s3_factory_env_still_wins_over_the_persisted_file(
 
     store = object_store_for_datasets(parsed)
 
-    assert store.bucket == "env-live-bucket"
+    assert store.bucket == "persisted-bucket"
 
 
-def test_s3_factory_init_kwargs_win_over_the_persisted_file(
+def test_s3_factory_init_kwargs_win_over_the_persisted_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clear_s3_env(monkeypatch)
+    from app.config import Settings
+    from app.core.settings_runtime import (
+        PersistedSnapshot,
+        apply_snapshot_to_settings,
+        reset_runtime_settings_state,
+    )
     from app.storage import object_store_for_datasets
 
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    _write_persisted_s3(config_dir)
+    reset_runtime_settings_state()
+    persisted = Settings(_env_file=None, config_dir=tmp_path)
+    apply_snapshot_to_settings(
+        PersistedSnapshot(
+            revision=1,
+            values={
+                "s3_endpoint_url": "https://persisted.example.test:9000",
+                "s3_bucket": "persisted-bucket",
+            },
+            secrets={"s3_access_key": "AKID", "s3_secret_key": _SECRET},
+            secret_keys=frozenset({"s3_access_key", "s3_secret_key"}),
+        ),
+        persisted,
+    )
     parsed = Settings(
         _env_file=None,
-        config_dir=config_dir,
+        config_dir=tmp_path,
         s3_bucket="init-bucket",
         s3_endpoint_url="https://init.example.test:9000",
+        s3_access_key="INIT-AKID",
+        s3_secret_key="INIT-SECRET",
     )
     captured: dict[str, Any] = {}
     _install_fake_boto3(monkeypatch, captured)
@@ -979,25 +1020,37 @@ def test_s3_factory_init_kwargs_win_over_the_persisted_file(
 
     assert store.bucket == "init-bucket"
     assert captured["endpoint_url"] == "https://init.example.test:9000"
+    assert captured["aws_access_key_id"] == "INIT-AKID"
 
 
-def test_resolve_s3_config_blank_env_falls_through_to_persisted(
+def test_resolve_s3_config_ignores_blank_env_and_uses_persisted_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Blank region/addressing/config-dir env never shadows the file."""
-
     _clear_s3_env(monkeypatch)
+    from app.config import Settings
+    from app.core.settings_runtime import (
+        PersistedSnapshot,
+        apply_snapshot_to_settings,
+        reset_runtime_settings_state,
+    )
     from app.storage import resolve_s3_config
 
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    access, secret = _write_persisted_s3(config_dir)
-    document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
-    document["s3_region"] = "eu-file-1"
-    document["s3_addressing_style"] = "virtual"
-    (config_dir / "settings.json").write_text(json.dumps(document), encoding="utf-8")
-    assert access.is_file() and secret.is_file()
-    parsed = Settings(_env_file=None, config_dir=config_dir)
+    reset_runtime_settings_state()
+    parsed = Settings(_env_file=None, config_dir=tmp_path)
+    apply_snapshot_to_settings(
+        PersistedSnapshot(
+            revision=1,
+            values={
+                "s3_endpoint_url": "https://persisted.example.test:9000",
+                "s3_bucket": "persisted-bucket",
+                "s3_region": "eu-file-1",
+                "s3_addressing_style": "virtual",
+            },
+            secrets={"s3_access_key": "AKID", "s3_secret_key": _SECRET},
+            secret_keys=frozenset({"s3_access_key", "s3_secret_key"}),
+        ),
+        parsed,
+    )
 
     monkeypatch.setenv("DOSSIER_S3_REGION", "")
     monkeypatch.setenv("DOSSIER_S3_ADDRESSING_STYLE", "  ")
@@ -1005,8 +1058,8 @@ def test_resolve_s3_config_blank_env_falls_through_to_persisted(
 
     resolved = resolve_s3_config(parsed)
 
-    assert resolved.region == "eu-file-1"  # persisted, not us-east-1
-    assert resolved.addressing_style == "virtual"  # persisted, not path
+    assert resolved.region == "eu-file-1"
+    assert resolved.addressing_style == "virtual"
     assert resolved.bucket == "persisted-bucket"
 
 
@@ -1074,30 +1127,65 @@ def test_from_config_rejects_unknown_addressing_style(
     assert "client" not in captured
 
 
-def test_s3_settings_accept_complete_file_configuration(
+def test_storage_factory_fails_closed_when_stored_secrets_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clear_s3_env(monkeypatch)
-    access = tmp_path / "access.txt"
-    secret = tmp_path / "secret.txt"
-    access.write_text("AKID-SENTINEL\n", encoding="utf-8")
-    secret.write_text(f"{_SECRET}\n", encoding="utf-8")
+    from app.config import Settings
+    from app.core.settings_runtime import (
+        PersistedSnapshot,
+        apply_snapshot_to_settings,
+        reset_runtime_settings_state,
+    )
+    from app.storage import object_store_for_datasets
+
+    reset_runtime_settings_state()
+    parsed = Settings(_env_file=None, config_dir=tmp_path)
+    apply_snapshot_to_settings(
+        PersistedSnapshot(
+            revision=1,
+            values={
+                "s3_endpoint_url": "https://s3.example.test:9000",
+                "s3_bucket": "bucket",
+            },
+            secret_keys=frozenset({"s3_access_key", "s3_secret_key"}),
+            secret_errors={
+                "s3_access_key": "settings_key_missing",
+                "s3_secret_key": "settings_key_missing",
+            },
+        ),
+        parsed,
+    )
+
+    with pytest.raises(StorageError) as caught:
+        object_store_for_datasets(parsed)
+    assert "DOSSIER_SETTINGS_KEY" in str(caught.value)
+    assert _SECRET not in str(caught.value)
+
+
+def test_s3_settings_accept_complete_explicit_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_s3_env(monkeypatch)
 
     parsed = Settings(
         _env_file=None,
         s3_endpoint_url="  https://s3.example.test:9000  ",
         s3_bucket="bucket",
         s3_region="eu-test-1",
-        s3_access_key_file=access,
-        s3_secret_key_file=secret,
+        s3_access_key="AKID-SENTINEL",
+        s3_secret_key=_SECRET,
     )
 
     assert parsed.s3_endpoint_url == "https://s3.example.test:9000"
     assert parsed.s3_region == "eu-test-1"
     assert parsed.s3_addressing_style == "path"
-    assert resolve_s3_config(parsed).configured is True
+    resolved = resolve_s3_config(parsed)
+    assert resolved.configured is True
     assert _SECRET not in repr(parsed)
+    assert _SECRET not in repr(resolved)
     assert "AKID-SENTINEL" not in repr(parsed)
+    assert "AKID-SENTINEL" not in repr(resolved)
 
 
 # ------------------------------------------------------- gated real endpoint

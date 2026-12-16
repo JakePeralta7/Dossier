@@ -156,18 +156,13 @@ def test_datasets_backend_settings_validation(
         "DOSSIER_S3_BUCKET",
     ):
         monkeypatch.delenv(variable, raising=False)
-    access = tmp_path / "access.txt"
-    secret = tmp_path / "secret.txt"
-    access.write_text("AKID\n", encoding="utf-8")
-    secret.write_text("secret\n", encoding="utf-8")
-
     # Setup mode: no endpoint/bucket imports cleanly and reports
     # unconfigured; factories fail closed at use time instead.
     incomplete = Settings(
         _env_file=None,
         config_dir=tmp_path,
-        s3_access_key_file=access,
-        s3_secret_key_file=secret,
+        s3_access_key="AKID",
+        s3_secret_key="secret",
     )
     assert incomplete.s3_bucket == ""
     assert resolve_s3_config(incomplete).configured is False
@@ -177,8 +172,8 @@ def test_datasets_backend_settings_validation(
         config_dir=tmp_path,
         s3_endpoint_url="https://s3.example.test:9000",
         s3_bucket="bucket",
-        s3_access_key_file=access,
-        s3_secret_key_file=secret,
+        s3_access_key="AKID",
+        s3_secret_key="secret",
     )
     assert resolve_s3_config(parsed).configured is True
 

@@ -36,6 +36,7 @@ from app.core.logging import (
 )
 from app.db.session import engine
 from app.queue import tasks as _tasks  # noqa: F401  (populate TASK_REGISTRY)
+from app.services.settings_store import initialize_settings_store
 from app.services.setup import ensure_token_when_incomplete
 
 logger = logging.getLogger("dossier.api")
@@ -74,6 +75,10 @@ def _log_auth_configuration() -> None:
             "OIDC authentication is enabled but misconfigured; missing settings: %s",
             ", ".join(settings.oidc_missing_settings),
         )
+    if settings.oidc_client_secret_unavailable:
+        logger.warning(
+            "OIDC client secret is stored but cannot be decrypted; check DOSSIER_SETTINGS_KEY"
+        )
 
 
 @asynccontextmanager
@@ -94,6 +99,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from arq.connections import RedisSettings
 
     logger.info("dossier %s starting (env=%s)", __version__, settings.env)
+    try:
+        await initialize_settings_store(settings)
+    except Exception as exc:  # noqa: BLE001 - gates fail closed per request
+        logger.warning("settings store initialization failed (%s)", type(exc).__name__)
     _log_auth_configuration()
     # First boot: mint the per-boot setup token in memory when setup is
     # incomplete (logged once as ``setup_token=<token>`` for host-side

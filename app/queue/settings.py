@@ -36,6 +36,10 @@ from app.edit.runner import FilmCraftRunner
 from app.queue import tasks as _tasks  # noqa: F401  (populate TASK_REGISTRY)
 from app.queue.registry import TASK_REGISTRY, TaskSpec
 from app.services.jobs import JobService
+from app.services.settings_store import (
+    initialize_settings_store,
+    refresh_runtime_settings_async,
+)
 from app.services.uow import open_uow
 
 logger = logging.getLogger("dossier.worker")
@@ -90,6 +94,7 @@ def wrap_task(kind: str, spec: TaskSpec) -> WorkerCoroutine:
     """
 
     async def wrapped(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> Any:
+        await refresh_runtime_settings_async(settings, ensure_legacy=False)
         job_id = _job_id(ctx)
         if job_id is not None:
             await _transition(job_id, "running")
@@ -157,6 +162,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
 
     # After arq's CLI dictConfig (DT8): re-route its handler to JSON.
     install_json_logging()
+    await initialize_settings_store(settings)
 
     if settings.queue_name not in settings.queue_name_set:
         raise RuntimeError(

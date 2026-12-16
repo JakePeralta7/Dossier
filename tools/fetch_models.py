@@ -151,13 +151,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.upload_to_s3:
         try:
             resolved = resolve_s3_config(settings)
+            if resolved.secrets_error:
+                raise StorageError("stored S3 credentials cannot be decrypted")
             store = create_s3_object_store(
                 endpoint_url=resolved.endpoint_url,
                 bucket=resolved.bucket,
                 region=resolved.region,
                 addressing_style=resolved.addressing_style,
-                access_key_file=resolved.access_key_file,
-                secret_key_file=resolved.secret_key_file,
+                access_key=(
+                    resolved.access_key.get_secret_value()
+                    if resolved.access_key is not None
+                    else None
+                ),
+                secret_key=(
+                    resolved.secret_key.get_secret_value()
+                    if resolved.secret_key is not None
+                    else None
+                ),
             )
         except StorageError as exc:
             print(f"upload failed: {exc.message}", file=sys.stderr)

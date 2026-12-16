@@ -57,6 +57,8 @@ def _require_enabled() -> None:
         raise AuthRouteError("oidc_not_configured", "OIDC authentication is not enabled", 404)
     if settings.auth_misconfigured:
         raise AuthRouteError("auth_misconfigured", "OIDC authentication is misconfigured", 503)
+    if settings.oidc_client_secret_unavailable:
+        raise AuthRouteError("auth_unavailable", "authentication service is unavailable", 503)
 
 
 def _validated_next(raw: str | None) -> str:
@@ -136,7 +138,7 @@ async def auth_session(request: Request) -> AuthSessionOut:
 
     if not settings.auth_enabled:
         return AuthSessionOut(auth_enabled=False, authenticated=False)
-    if settings.auth_misconfigured:
+    if settings.auth_misconfigured or settings.oidc_client_secret_unavailable:
         return AuthSessionOut(auth_enabled=True, authenticated=False)
     resolved: ResolvedSession | None = getattr(request.state, "auth_session", None)
     if resolved is None:

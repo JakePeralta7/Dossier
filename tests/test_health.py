@@ -4,21 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
 from types import SimpleNamespace
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from sqlalchemy import text
 
 from app.api import health as health_module
-from app.main import app
-
-
-@pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        yield client
 
 
 @pytest.fixture(autouse=True)
@@ -166,12 +158,15 @@ async def test_readyz_leg_exception_is_unavailable_not_500(
 
 async def test_readyz_pre_setup_canonical_with_legacy_superset(
     client: AsyncClient,
+    uow,  # type: ignore[no-untyped-def]
     monkeypatch,
-    tmp_path,  # type: ignore[no-untyped-def]
 ) -> None:
-    # An empty config dir has no completion marker: setup is incomplete.
+    # Clear the completion marker in the test transaction: setup is incomplete.
     # The legs must not be probed on this path.
-    monkeypatch.setattr(health_module.settings, "config_dir", tmp_path)
+    await uow.session.execute(
+        text("UPDATE settings_state SET setup_completed_at = NULL WHERE id = 1")
+    )
+    await uow.session.flush()
     monkeypatch.setattr(health_module, "_check_database", _must_not_probe)
     monkeypatch.setattr(health_module, "_check_valkey", _must_not_probe)
 

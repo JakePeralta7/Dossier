@@ -21,6 +21,11 @@ from app.repositories.person import (
 from app.repositories.registry import REPOSITORY_REGISTRY, register_repository
 from app.repositories.resource import ResourceRepository
 from app.repositories.season import SeasonRepository
+from app.repositories.settings import (
+    SettingsSecretRepository,
+    SettingsStateRepository,
+    SettingsValueRepository,
+)
 from app.repositories.show import ShowRepository
 from app.repositories.track import (
     EpisodeSpeakerAuditRepository,
@@ -52,6 +57,9 @@ __all__ = [
     "ResourceRepository",
     "SeatRepository",
     "SeasonRepository",
+    "SettingsSecretRepository",
+    "SettingsStateRepository",
+    "SettingsValueRepository",
     "ShowRepository",
     "SourceRepository",
     "SpeakerTurnRepository",

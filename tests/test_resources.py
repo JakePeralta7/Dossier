@@ -728,7 +728,18 @@ def test_resource_settings_env_overrides(
     monkeypatch.setenv("DOSSIER_RESOURCES_MAX_PER_SHOW", "5")
     monkeypatch.setenv("DOSSIER_RESOURCES_GC_GRACE_DAYS", "0")
     overridden = Settings(_env_file=None)
+    # resources_dir stays bootstrap env-only; the persisted runtime limits
+    # ignore environment variables now (PostgreSQL/legacy import only).
     assert overridden.resources_dir == Path("D:/resources")
-    assert overridden.resources_max_bytes == 1024
-    assert overridden.resources_max_per_show == 5
-    assert overridden.resources_gc_grace_days == 0
+    assert overridden.resources_max_bytes == 536_870_912
+    assert overridden.resources_max_per_show == 200
+    assert overridden.resources_gc_grace_days == 7
+    explicit = Settings(
+        _env_file=None,
+        resources_max_bytes=1024,
+        resources_max_per_show=5,
+        resources_gc_grace_days=0,
+    )
+    assert explicit.resources_max_bytes == 1024
+    assert explicit.resources_max_per_show == 5
+    assert explicit.resources_gc_grace_days == 0

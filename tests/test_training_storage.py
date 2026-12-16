@@ -19,8 +19,12 @@ from urllib.parse import urlparse
 
 import psycopg
 import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.pool import NullPool
 
 from app.core.ids import new_uuid7
+from app.core.settings_crypto import encrypt_secret
+from tests.conftest import TEST_DATABASE_URL, TEST_SETTINGS_KEY
 
 pytest.importorskip("dossier_training")  # training/ is put on sys.path by conftest
 
@@ -523,11 +527,64 @@ def _clear_s3_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(variable, raising=False)
 
 
-def test_training_reader_uses_defaults_when_no_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _clear_settings_rows() -> None:
+    engine = create_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text("DELETE FROM settings_values WHERE updated_by = 'training-test'")
+            )
+            connection.execute(
+                text("DELETE FROM settings_secrets WHERE updated_by = 'training-test'")
+            )
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture
+def training_db():
+    _clear_settings_rows()
+
+    def seed(values: dict[str, Any] | None = None, secrets: dict[str, str] | None = None) -> None:
+        key = os.environ.get("DOSSIER_SETTINGS_KEY", TEST_SETTINGS_KEY)
+        engine = create_engine(TEST_DATABASE_URL, poolclass=NullPool)
+        try:
+            with engine.begin() as connection:
+                for name, value in (values or {}).items():
+                    connection.execute(
+                        text(
+                            "INSERT INTO settings_values (key, value, updated_by) "
+                            "VALUES (:key, CAST(:value AS jsonb), 'training-test') "
+                            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "
+                            "updated_at = now()"
+                        ),
+                        {"key": name, "value": json.dumps(value)},
+                    )
+                for name, plaintext in (secrets or {}).items():
+                    connection.execute(
+                        text(
+                            "INSERT INTO settings_secrets (key, ciphertext, updated_by) "
+                            "VALUES (:key, :ciphertext, 'training-test') "
+                            "ON CONFLICT (key) DO UPDATE SET ciphertext = EXCLUDED.ciphertext, "
+                            "updated_at = now()"
+                        ),
+                        {"key": name, "ciphertext": encrypt_secret(key, plaintext)},
+                    )
+        finally:
+            engine.dispose()
+
+    yield seed
+    _clear_settings_rows()
+
+
+def test_training_reader_defaults_and_ignores_env(
+    monkeypatch: pytest.MonkeyPatch, training_db: Any
 ) -> None:
     _clear_s3_env(monkeypatch)
-    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("DOSSIER_S3_ENDPOINT_URL", "https://env.example.test:9000")
+    monkeypatch.setenv("DOSSIER_S3_BUCKET", "env-bucket")
+    monkeypatch.setenv("DOSSIER_S3_REGION", "env-region-1")
+    monkeypatch.setenv("DOSSIER_S3_ADDRESSING_STYLE", "virtual")
 
     resolved = resolve_s3_settings()
 
@@ -535,121 +592,97 @@ def test_training_reader_uses_defaults_when_no_file(
     assert resolved["bucket"] == ""
     assert resolved["region"] == "us-east-1"
     assert resolved["addressing_style"] == "path"
-    assert resolved["access_key_file"] is None
-    assert resolved["secret_key_file"] is None
+    assert resolved["access_key"] is None
+    assert resolved["secret_key"] is None
 
 
-def test_training_reader_env_beats_persisted_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_training_reader_uses_postgres_values_and_secrets(
+    monkeypatch: pytest.MonkeyPatch, training_db: Any, tmp_path: Path
 ) -> None:
     _clear_s3_env(monkeypatch)
-    access = tmp_path / "s3_access_key"
-    secret = tmp_path / "s3_secret_key"
-    access.write_text("AKID\n", encoding="utf-8")
-    secret.write_text("SECRET\n", encoding="utf-8")
+    # A legacy file/env with different values must be ignored now.
     (tmp_path / "settings.json").write_text(
         json.dumps(
             {
                 "schema_version": 1,
-                "setup_completed_at": "2026-12-10T00:00:00Z",
                 "s3_endpoint_url": "https://file.example.test:9000",
                 "s3_bucket": "file-bucket",
-                "s3_region": "eu-file-1",
-                "s3_addressing_style": "virtual",
-                "s3_access_key_file": str(access),
-                "s3_secret_key_file": str(secret),
-                # Bootstrap keys in the file are never training config.
-                "database_url": "postgresql://evil",
             }
         ),
         encoding="utf-8",
     )
     monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("DOSSIER_S3_BUCKET", "env-bucket")
+    training_db(
+        {
+            "s3_endpoint_url": "https://db.example.test:9000",
+            "s3_bucket": "db-bucket",
+            "s3_region": "eu-db-1",
+            "s3_addressing_style": "virtual",
+        },
+        {"s3_access_key": "AKID-DB", "s3_secret_key": "SECRET-DB"},
+    )
 
     resolved = resolve_s3_settings()
 
-    assert resolved["endpoint_url"] == "https://file.example.test:9000"
-    assert resolved["bucket"] == "env-bucket"  # env-first, same as app
-    assert resolved["region"] == "eu-file-1"
+    assert resolved["endpoint_url"] == "https://db.example.test:9000"
+    assert resolved["bucket"] == "db-bucket"
+    assert resolved["region"] == "eu-db-1"
     assert resolved["addressing_style"] == "virtual"
-    assert resolved["access_key_file"] == access
-    assert resolved["secret_key_file"] == secret
-    assert "database_url" not in resolved
+    assert resolved["access_key"] == "AKID-DB"
+    assert resolved["secret_key"] == "SECRET-DB"
 
 
-def test_training_reader_blank_env_falls_through_to_persisted_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_training_reader_missing_settings_key_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, training_db: Any
 ) -> None:
     _clear_s3_env(monkeypatch)
-    (tmp_path / "settings.json").write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "s3_bucket": "file-bucket",
-                "s3_region": "eu-file-1",
-                "s3_addressing_style": "virtual",
-            }
-        ),
-        encoding="utf-8",
+    training_db(
+        {"s3_endpoint_url": "https://db.example.test:9000", "s3_bucket": "db-bucket"},
+        {"s3_access_key": "AKID-DB", "s3_secret_key": "SECRET-DB"},
     )
-    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
-    monkeypatch.setenv("DOSSIER_S3_REGION", "")
-    monkeypatch.setenv("DOSSIER_S3_ADDRESSING_STYLE", "  ")
+    monkeypatch.delenv("DOSSIER_SETTINGS_KEY", raising=False)
 
-    resolved = resolve_s3_settings()
+    with pytest.raises(TrainingStorageError) as caught:
+        resolve_s3_settings()
 
-    assert resolved["region"] == "eu-file-1"  # persisted, not us-east-1
-    assert resolved["addressing_style"] == "virtual"  # persisted, not path
-    assert resolved["bucket"] == "file-bucket"
+    assert "DOSSIER_SETTINGS_KEY" in str(caught.value)
+    assert "AKID-DB" not in str(caught.value)
+    assert "SECRET-DB" not in str(caught.value)
 
 
-def test_training_blank_config_dir_env_never_reads_cwd_settings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_training_reader_wrong_settings_key_fails_closed_without_leaking(
+    monkeypatch: pytest.MonkeyPatch, training_db: Any
 ) -> None:
     _clear_s3_env(monkeypatch)
-    # A settings.json sitting in the working directory must never be picked
-    # up when DOSSIER_CONFIG_DIR is blank or "." (both mean "unset"): the
-    # reader falls back to the absolute default config dir instead.
-    (tmp_path / "settings.json").write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "s3_endpoint_url": "https://cwd-sentinel.example.test:9000",
-                "s3_bucket": "cwd-sentinel-bucket",
-            }
-        ),
-        encoding="utf-8",
+    training_db(
+        {"s3_endpoint_url": "https://db.example.test:9000", "s3_bucket": "db-bucket"},
+        {"s3_access_key": "AKID-DB", "s3_secret_key": "SECRET-DB"},
     )
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DOSSIER_SETTINGS_KEY", "wrong-key-0123456789abcdef0123456789abcdef")
 
-    for blank in ("", ".", "  "):
-        monkeypatch.setenv("DOSSIER_CONFIG_DIR", blank)
-        resolved = resolve_s3_settings()
-        assert resolved["bucket"] != "cwd-sentinel-bucket"
-        assert resolved["endpoint_url"] != "https://cwd-sentinel.example.test:9000"
+    with pytest.raises(TrainingStorageError) as caught:
+        resolve_s3_settings()
 
-    # Even a malformed CWD settings.json is ignored (no fail-closed error).
-    (tmp_path / "settings.json").write_text("{not json", encoding="utf-8")
-    monkeypatch.setenv("DOSSIER_CONFIG_DIR", "")
-    resolved = resolve_s3_settings()
-    assert resolved["bucket"] != "cwd-sentinel-bucket"
+    message = str(caught.value)
+    assert "cannot be decrypted" in message
+    assert "AKID-DB" not in message
+    assert "SECRET-DB" not in message
 
 
-def test_training_reader_malformed_file_fails_closed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_training_reader_store_unavailable_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _clear_s3_env(monkeypatch)
-    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
-    (tmp_path / "settings.json").write_text(
-        '{"schema_version": 2, "s3_bucket": "SECRET-SENTINEL"}', encoding="utf-8"
+    monkeypatch.setenv(
+        "DOSSIER_DATABASE_URL",
+        "postgresql+psycopg://dossier:invalid@127.0.0.1:1/nonexistent",
     )
 
     with pytest.raises(TrainingStorageError) as caught:
         resolve_s3_settings()
 
-    assert "settings.json" in str(caught.value)
-    assert "SECRET-SENTINEL" not in str(caught.value)
+    assert "settings store is unavailable" in str(caught.value)
 
 
 class _FakeBotocoreConfig:
@@ -684,41 +717,33 @@ def fake_boto3(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("persisted_endpoint", "expected_endpoint"),
     [
-        ("https://file.example.test:9000", "https://file.example.test:9000"),
-        ("file.example.test:9000", "http://file.example.test:9000"),
+        ("https://db.example.test:9000", "https://db.example.test:9000"),
+        ("db.example.test:9000", "http://db.example.test:9000"),
     ],
     ids=["explicit-https", "schemesless-defaults-to-http"],
 )
-def test_training_from_env_reads_persisted_file(
-    tmp_path: Path,
+def test_training_from_env_reads_persisted_db(
     monkeypatch: pytest.MonkeyPatch,
+    training_db: Any,
     fake_boto3: dict[str, Any],
     persisted_endpoint: str,
     expected_endpoint: str,
 ) -> None:
     _clear_s3_env(monkeypatch)
-    access = tmp_path / "s3_access_key"
-    secret = tmp_path / "s3_secret_key"
-    access.write_text("AKID\n", encoding="utf-8")
-    secret.write_text("SECRET\n", encoding="utf-8")
-    (tmp_path / "settings.json").write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "s3_endpoint_url": persisted_endpoint,
-                "s3_bucket": "file-bucket",
-                "s3_addressing_style": "virtual",
-                "s3_access_key_file": str(access),
-                "s3_secret_key_file": str(secret),
-            }
-        ),
-        encoding="utf-8",
+    training_db(
+        {
+            "s3_endpoint_url": persisted_endpoint,
+            "s3_bucket": "db-bucket",
+            "s3_addressing_style": "virtual",
+        },
+        {"s3_access_key": "AKID-DB", "s3_secret_key": "SECRET-DB"},
     )
-    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
 
     store = TrainingObjectStore.from_env()
 
-    assert store._bucket == "file-bucket"  # noqa: SLF001 - no public accessor
+    assert store._bucket == "db-bucket"  # noqa: SLF001 - no public accessor
     assert fake_boto3["service"] == "s3"
     assert fake_boto3["endpoint_url"] == expected_endpoint
+    assert fake_boto3["aws_access_key_id"] == "AKID-DB"
+    assert fake_boto3["aws_secret_access_key"] == "SECRET-DB"
     assert fake_boto3["config"].kwargs["s3"] == {"addressing_style": "virtual"}

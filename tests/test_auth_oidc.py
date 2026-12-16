@@ -458,14 +458,23 @@ async def test_disabled_auth_login_is_404_not_configured(client: AsyncClient) ->
 
 async def test_setup_wizard_usable_pre_setup_then_gate_enforced_post_setup(
     client: AsyncClient,
+    uow: UnitOfWork,
     configured_oidc: None,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    from sqlalchemy import text
+
     monkeypatch.setattr(settings, "config_dir", tmp_path)
     monkeypatch.setattr(settings, "oidc_issuer_url", "")
     monkeypatch.setattr(settings, "oidc_client_id", "")
     monkeypatch.setattr(settings, "oidc_redirect_uri", "")
+    # Setup state lives in PostgreSQL; clear the completion marker in the
+    # shared test transaction so the wizard/gate flow starts pre-setup.
+    await uow.session.execute(
+        text("UPDATE settings_state SET setup_completed_at = NULL WHERE id = 1")
+    )
+    await uow.session.flush()
     # Complete in configured state later by restoring fields, but pre-setup
     # the setup gate must win before the auth gate (503 setup_required, not auth).
     setup_api.reset_setup_token_attempts()

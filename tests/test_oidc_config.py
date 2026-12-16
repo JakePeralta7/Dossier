@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from app.config import PERSISTED_FIELDS, Settings, write_persisted_settings
+from app.config import PERSISTED_FIELDS, PERSISTED_SECRET_FIELDS, Settings
+from app.core.settings_legacy import gather_legacy_sources
+from app.core.settings_runtime import (
+    PersistedSnapshot,
+    apply_snapshot_to_settings,
+    reset_runtime_settings_state,
+)
 
 ISSUER = "https://issuer.example.test"
 REDIRECT = "https://app.example.test/api/auth/oidc/callback"
@@ -161,10 +168,11 @@ def test_oidc_client_secret_is_masked_in_repr_and_str(
     assert sentinel not in repr(settings.oidc_client_secret)
 
 
-def test_oidc_env_csv_groups_blank_and_bool_parsing(
+def test_oidc_explicit_init_csv_groups_blank_and_bool_parsing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clear_env(monkeypatch)
+    # Persisted runtime fields ignore environment variables now.
     monkeypatch.setenv("DOSSIER_OIDC_ENABLED", "true")
     monkeypatch.setenv("DOSSIER_OIDC_ISSUER_URL", ISSUER)
     monkeypatch.setenv("DOSSIER_OIDC_CLIENT_ID", "client")
@@ -172,29 +180,43 @@ def test_oidc_env_csv_groups_blank_and_bool_parsing(
     monkeypatch.setenv("DOSSIER_OIDC_REDIRECT_URI", REDIRECT)
     monkeypatch.setenv("DOSSIER_OIDC_ALLOWED_GROUPS", " admins, , reviewers ")
     monkeypatch.setenv("DOSSIER_COOKIE_SECURE", "true")
+    from_env = _settings(tmp_path)
+    assert from_env.oidc_enabled is False
+    assert from_env.oidc_issuer_url == ""
+    assert from_env.oidc_client_secret.get_secret_value() == ""
+    assert from_env.cookie_secure is False
 
-    settings = _settings(tmp_path)
-
+    settings = _settings(
+        tmp_path,
+        oidc_enabled=True,
+        oidc_issuer_url=ISSUER,
+        oidc_client_id="client",
+        oidc_client_secret="explicit-secret",
+        oidc_redirect_uri=REDIRECT,
+        oidc_allowed_groups=" admins, , reviewers ",
+        cookie_secure=True,
+    )
     assert settings.oidc_enabled is True
     assert settings.oidc_configured is True
-    assert settings.oidc_client_secret.get_secret_value() == "env-secret"
+    assert settings.oidc_client_secret.get_secret_value() == "explicit-secret"
     assert settings.oidc_allowed_groups == ["admins", "reviewers"]
     assert settings.cookie_secure is True
 
-    # Blank env values mean unset (no parse errors, fall back to defaults).
-    _clear_env(monkeypatch)
-    monkeypatch.setenv("DOSSIER_OIDC_ENABLED", "")
-    monkeypatch.setenv("DOSSIER_COOKIE_SECURE", "   ")
-    monkeypatch.setenv("DOSSIER_OIDC_ISSUER_URL", "")
-    monkeypatch.setenv("DOSSIER_OIDC_ALLOWED_GROUPS", "")
-    blank = _settings(tmp_path)
+    # Blank explicit values mean unset.
+    blank = _settings(
+        tmp_path,
+        oidc_enabled=False,
+        cookie_secure=False,
+        oidc_issuer_url="",
+        oidc_allowed_groups="",
+    )
     assert blank.oidc_enabled is False
     assert blank.cookie_secure is False
     assert blank.oidc_issuer_url == ""
     assert blank.oidc_allowed_groups == []
 
 
-def test_oidc_fields_are_env_only_and_excluded_from_persisted_settings(
+def test_oidc_fields_are_persisted_and_file_is_import_source_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clear_env(monkeypatch)
@@ -202,12 +224,12 @@ def test_oidc_fields_are_env_only_and_excluded_from_persisted_settings(
         "oidc_enabled",
         "oidc_issuer_url",
         "oidc_client_id",
-        "oidc_client_secret",
         "oidc_redirect_uri",
         "oidc_allowed_groups",
         "cookie_secure",
     }
-    assert PERSISTED_FIELDS.isdisjoint(oidc_fields)
+    assert oidc_fields <= PERSISTED_FIELDS
+    assert "oidc_client_secret" in PERSISTED_SECRET_FIELDS
 
     persisted = tmp_path / "settings.json"
     persisted.write_text(
@@ -217,49 +239,88 @@ def test_oidc_fields_are_env_only_and_excluded_from_persisted_settings(
                 "setup_completed_at": "2026-12-16T00:00:00Z",
                 "s3_bucket": "kept-bucket",
                 "oidc_enabled": True,
-                "oidc_issuer_url": "https://evil.example.test",
-                "oidc_client_id": "evil-client",
-                "oidc_client_secret": "evil-secret",
-                "oidc_redirect_uri": "https://evil.example.test/callback",
-                "oidc_allowed_groups": ["evil-admins"],
+                "oidc_issuer_url": ISSUER,
+                "oidc_client_id": "client",
+                "oidc_redirect_uri": REDIRECT,
+                "oidc_allowed_groups": ["admins"],
                 "cookie_secure": True,
             }
         ),
         encoding="utf-8",
     )
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    (secrets_dir / "oidc_client_secret").write_text("file-secret\n", encoding="utf-8")
 
+    # Settings never reads the legacy file or env directly.
     settings = Settings(_env_file=None, config_dir=tmp_path)
-
-    assert settings.s3_bucket == "kept-bucket"
+    assert settings.s3_bucket == ""
     assert settings.oidc_enabled is False
-    assert settings.oidc_issuer_url == ""
-    assert settings.oidc_client_id == ""
-    assert settings.oidc_client_secret.get_secret_value() == ""
-    assert settings.oidc_redirect_uri == ""
-    assert settings.oidc_allowed_groups == []
-    assert settings.cookie_secure is False
     assert settings.auth_enabled is False
 
-    with pytest.raises(ValueError, match="oidc_enabled"):
-        write_persisted_settings(tmp_path, {"oidc_enabled": True})
+    # The one-time importer reads the legacy file/secret files, names only.
+    sources = gather_legacy_sources(settings)
+    assert sources.values["oidc_enabled"] is True
+    assert sources.values["oidc_issuer_url"] == ISSUER
+    assert sources.values["s3_bucket"] == "kept-bucket"
+    assert sources.secrets["oidc_client_secret"] == "file-secret"
+    assert sources.setup_completed_at == "2026-12-16T00:00:00Z"
 
 
-def test_oidc_env_still_enables_when_persisted_file_has_bogus_oidc(
+def test_oidc_snapshot_apply_enables_and_clears_live_auth(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clear_env(monkeypatch)
-    persisted = tmp_path / "settings.json"
-    persisted.write_text(
-        json.dumps({"schema_version": 1, "oidc_enabled": False}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("DOSSIER_OIDC_ENABLED", "true")
-
+    reset_runtime_settings_state()
     settings = Settings(_env_file=None, config_dir=tmp_path)
-
+    snapshot = PersistedSnapshot(
+        revision=1,
+        values={
+            "oidc_enabled": True,
+            "oidc_issuer_url": ISSUER,
+            "oidc_client_id": "client",
+            "oidc_redirect_uri": REDIRECT,
+            "oidc_allowed_groups": ["admins"],
+        },
+        secrets={"oidc_client_secret": "stored-secret"},
+        secret_keys=frozenset({"oidc_client_secret"}),
+        setup_completed_at=datetime(2026, 12, 16, tzinfo=UTC),
+    )
+    apply_snapshot_to_settings(snapshot, settings)
     assert settings.auth_enabled is True
-    assert settings.oidc_configured is False
-    assert settings.auth_misconfigured is True
+    assert settings.oidc_configured is True
+    assert settings.oidc_client_secret.get_secret_value() == "stored-secret"
+    assert settings.cookie_secure is False
+
+    cleared = PersistedSnapshot(revision=2, values={"oidc_enabled": False}, secrets={})
+    apply_snapshot_to_settings(cleared, settings)
+    assert settings.auth_enabled is False
+    assert settings.oidc_client_secret.get_secret_value() == ""
+    assert settings.oidc_allowed_groups == []
+
+
+def test_oidc_stored_client_secret_unreadable_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_env(monkeypatch)
+    reset_runtime_settings_state()
+    settings = Settings(_env_file=None, config_dir=tmp_path)
+    snapshot = PersistedSnapshot(
+        revision=1,
+        values={
+            "oidc_enabled": True,
+            "oidc_issuer_url": ISSUER,
+            "oidc_client_id": "client",
+            "oidc_redirect_uri": REDIRECT,
+        },
+        secret_keys=frozenset({"oidc_client_secret"}),
+        secret_errors={"oidc_client_secret": "settings_key_missing"},
+    )
+    apply_snapshot_to_settings(snapshot, settings)
+    assert settings.auth_enabled is True
+    assert settings.oidc_configured is True
+    assert settings.oidc_client_secret.get_secret_value() == ""
+    assert settings.oidc_client_secret_unavailable is True
 
 
 def test_oidc_missing_settings_lists_all_missing_names(

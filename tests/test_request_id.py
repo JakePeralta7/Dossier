@@ -12,18 +12,16 @@ import asyncio
 import io
 import logging
 import uuid
-from collections.abc import AsyncIterator
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from sqlalchemy import text
 from uvicorn.logging import AccessFormatter
 
 from app.api import health as health_module
 from app.api.middleware import RequestIdMiddleware, _resolve_request_id
-from app.config import settings
 from app.core.logging import (
     ACCESS_LOGGER,
     RequestIdFilter,
@@ -31,14 +29,6 @@ from app.core.logging import (
     install_request_id_filter,
     request_id_var,
 )
-from app.main import app
-
-
-@pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        yield client
 
 
 def _assert_generated(value: str, *, never: str | None = None) -> None:
@@ -155,11 +145,13 @@ async def test_valid_id_echoed_on_readyz_headers_only(
 
 async def test_id_echoed_on_pre_setup_gated_response(
     client: AsyncClient,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    uow,  # type: ignore[no-untyped-def]
 ) -> None:
-    # Empty config dir: setup incomplete, the gate answers before routing.
-    monkeypatch.setattr(settings, "config_dir", tmp_path)
+    # Setup incomplete in the test transaction: the gate answers before routing.
+    await uow.session.execute(
+        text("UPDATE settings_state SET setup_completed_at = NULL WHERE id = 1")
+    )
+    await uow.session.flush()
 
     response = await client.get("/api/shows", headers={"X-Request-ID": "corr-gated"})
 

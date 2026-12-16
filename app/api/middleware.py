@@ -33,10 +33,13 @@ Four layers, outermost first (see ``app.main``):
   (WS closes with 1008 before accept). Public session probing resolves the
   session on its public path so one lookup serves the request.
 
-The host/gate pair read ``setup_complete`` live from disk per request (``Settings``
-property), so completing the wizard in this process opens the gate
-without a restart. A malformed persisted file fails closed as 503.
-Error bodies are fixed strings - secret-free by construction.
+Before gating API/WS requests the middleware refreshes the persisted
+PostgreSQL settings snapshot (setup marker, S3, OIDC config and encrypted
+secrets) through the request unit of work, so completing setup or changing
+OIDC settings opens/locks the gates without a restart. An unreadable store
+or undecryptable OIDC secret fails closed as 503 instead of falling open or
+silently disabling auth. Error bodies are fixed strings - secret-free by
+construction.
 """
 
 from __future__ import annotations
@@ -54,6 +57,7 @@ from app.config import settings
 from app.core.auth import CSRF_HEADER, SESSION_COOKIE, constant_time_equals
 from app.core.logging import install_json_logging, request_id_var
 from app.services.auth import AuthService, ResolvedSession
+from app.services.settings_store import SettingsStoreService
 from app.services.setup import parse_host_header
 from app.services.uow import open_uow
 
@@ -209,9 +213,52 @@ def _host_from_scope(scope: dict[str, Any]) -> str:
     return ""
 
 
-def _setup_complete_live() -> bool | None:
-    """True/False from disk, or None when the persisted file is malformed."""
+async def _run_with_uow(scope: dict[str, Any], callback: Any) -> Any:
+    """Run an async callback with the request UoW override or a fresh UoW."""
 
+    app = scope.get("app")
+    overrides = getattr(app, "dependency_overrides", None)
+    override = overrides.get(get_uow) if isinstance(overrides, dict) else None
+    if override is None:
+        async with open_uow() as uow:
+            return await callback(uow)
+    produced = override()
+    if inspect.isasyncgen(produced):
+        generator: Any = produced
+        uow = await anext(generator)
+        try:
+            return await callback(uow)
+        finally:
+            await generator.aclose()
+    if inspect.isawaitable(produced):
+        uow = await produced
+        return await callback(uow)
+    return await callback(produced)
+
+
+async def _refresh_live_settings(scope: dict[str, Any]) -> bool:
+    """Refresh the PostgreSQL settings snapshot; False means unavailable."""
+
+    state = _scope_state(scope)
+    if state.get("settings_refreshed"):
+        return True
+    try:
+        await _run_with_uow(
+            scope,
+            lambda uow: SettingsStoreService(uow).refresh_live(ensure_legacy=True),
+        )
+    except Exception as exc:  # noqa: BLE001 - fail closed, log type only
+        logger.warning("settings store refresh failed (%s)", type(exc).__name__)
+        return False
+    state["settings_refreshed"] = True
+    return True
+
+
+async def _setup_complete_live(scope: dict[str, Any]) -> bool | None:
+    """True/False from PostgreSQL, or None when the store is unavailable."""
+
+    if not await _refresh_live_settings(scope):
+        return None
     try:
         return bool(settings.setup_complete)
     except ValueError:
@@ -259,7 +306,7 @@ class SetupGateMiddleware:
             await self.app(scope, receive, send)
             return
 
-        complete = _setup_complete_live()
+        complete = await _setup_complete_live(scope)
         if complete is None:
             if scope_type == "websocket":
                 await send({"type": "websocket.close", "code": 1013})
@@ -319,11 +366,6 @@ class AuthGateMiddleware:
         if scope_type not in {"http", "websocket"}:
             await self.app(scope, receive, send)
             return
-        # Disabled auth is a complete bypass: zero behavior/header changes.
-        if not settings.auth_enabled:
-            await self.app(scope, receive, send)
-            return
-
         path = str(scope.get("path") or "/")
         is_http = scope_type == "http"
         if is_http:
@@ -337,6 +379,27 @@ class AuthGateMiddleware:
                 return
             public = False
 
+        # Persisted OIDC configuration is refreshed before the gate decides;
+        # unreadable store state fails closed instead of falling open/disabled.
+        if not await _refresh_live_settings(scope):
+            if is_http:
+                await _send_http_json(
+                    send,
+                    503,
+                    {
+                        "code": "auth_unavailable",
+                        "detail": "authentication service is unavailable",
+                    },
+                )
+            else:
+                await send({"type": "websocket.close", "code": 1008})
+            return
+
+        # Disabled auth is a complete bypass: zero behavior/header changes.
+        if not settings.auth_enabled:
+            await self.app(scope, receive, send)
+            return
+
         if settings.auth_misconfigured:
             if public:
                 await self.app(scope, receive, send)
@@ -348,6 +411,23 @@ class AuthGateMiddleware:
                     {
                         "code": "auth_misconfigured",
                         "detail": "OIDC authentication is misconfigured",
+                    },
+                )
+            else:
+                await send({"type": "websocket.close", "code": 1008})
+            return
+
+        if settings.oidc_client_secret_unavailable:
+            if public:
+                await self.app(scope, receive, send)
+                return
+            if is_http:
+                await _send_http_json(
+                    send,
+                    503,
+                    {
+                        "code": "auth_unavailable",
+                        "detail": "authentication service is unavailable",
                     },
                 )
             else:

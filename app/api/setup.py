@@ -31,6 +31,7 @@ import anyio
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from app.api.deps import UoWDep
 from app.api.schemas.errors import errors
 from app.api.schemas.setup import (
     OperatorSettingsOut,
@@ -283,6 +284,7 @@ async def test_s3(
 async def complete_setup(
     payload: SetupCompleteRequest,
     request: Request,
+    uow: UoWDep,
     setup_token: Annotated[str | None, Header()] = None,
 ) -> JSONResponse:
     _require_incomplete()
@@ -300,6 +302,7 @@ async def complete_setup(
             access_key=payload.s3_access_key,
             secret_key=payload.s3_secret_key,
             force=payload.force,
+            uow=uow,
         )
     except SetupProblem as problem:
         return _problem_response(problem)

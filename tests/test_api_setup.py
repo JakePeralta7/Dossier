@@ -2,9 +2,10 @@
 lockout, pre-setup gating, and the trusted-host allowlist.
 
 All S3 probing is stubbed at the service client-builder seam - no real
-endpoint is contacted. The singleton ``settings`` is repointed at a tmp
-config dir per test; the rest of the suite runs against the completed
-config dir prepared in ``conftest``.
+endpoint is contacted. Persisted settings/secrets/setup marker live in the
+disposable PostgreSQL test database; each test resets the three settings
+tables to an incomplete, legacy-import-marked state and restores the suite
+baseline afterwards.
 """
 
 from __future__ import annotations
@@ -12,8 +13,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
-import stat
 import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -22,15 +21,161 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import create_engine, text
+from sqlalchemy.pool import NullPool
 from starlette.websockets import WebSocketDisconnect
 
 from app.api import health as health_module
 from app.api.setup import reset_setup_token_attempts
 from app.config import Settings, settings
+from app.core.settings_crypto import decrypt_secret, encrypt_secret
+from app.core.settings_runtime import reset_runtime_settings_state
 from app.main import app
 from app.services import setup as setup_service
 from app.services.model_download import ARTIFACTS, ModelDownloadError
 from app.storage import ObjectHead, resolve_s3_config
+from tests.conftest import TEST_DATABASE_URL, _seed_baseline_settings_row
+
+BASE_COMPLETE_MARKER = "2026-01-01T00:00:00+00:00"
+
+
+def _sync_conn_engine():  # noqa: ANN202 - test helper
+    return create_engine(TEST_DATABASE_URL, poolclass=NullPool)
+
+
+def _db_state() -> dict[str, Any]:
+    engine = _sync_conn_engine()
+    try:
+        with engine.connect() as connection:
+            row = connection.execute(
+                text(
+                    "SELECT revision, setup_completed_at, legacy_imported_at "
+                    "FROM settings_state WHERE id = 1"
+                )
+            ).one()
+            return {
+                "revision": row[0],
+                "setup_completed_at": row[1],
+                "legacy_imported_at": row[2],
+            }
+    finally:
+        engine.dispose()
+
+
+def _db_values() -> dict[str, Any]:
+    engine = _sync_conn_engine()
+    try:
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text("SELECT key, value FROM settings_values ORDER BY key")
+            ).all()
+            return {str(row[0]): row[1] for row in rows}
+    finally:
+        engine.dispose()
+
+
+def _db_secrets() -> dict[str, str]:
+    engine = _sync_conn_engine()
+    try:
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text("SELECT key, ciphertext FROM settings_secrets ORDER BY key")
+            ).all()
+            return {str(row[0]): str(row[1]) for row in rows}
+    finally:
+        engine.dispose()
+
+
+def _bump_state(**fields: Any) -> None:
+    assignments = ["revision = revision + 1", "updated_at = now()"]
+    params: dict[str, Any] = {}
+    for name, value in fields.items():
+        assignments.append(f"{name} = :{name}")
+        params[name] = value
+    engine = _sync_conn_engine()
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(f"UPDATE settings_state SET {', '.join(assignments)} WHERE id = 1"),
+                params,
+            )
+    finally:
+        engine.dispose()
+
+
+def _seed_setup_state(
+    *,
+    values: dict[str, Any] | None = None,
+    secrets: dict[str, str] | None = None,
+    setup_completed_at: Any = None,
+) -> None:
+    key = settings.settings_key
+    engine = _sync_conn_engine()
+    try:
+        with engine.begin() as connection:
+            for name, value in (values or {}).items():
+                connection.execute(
+                    text(
+                        "INSERT INTO settings_values (key, value, updated_by) "
+                        "VALUES (:key, CAST(:value AS jsonb), 'test') "
+                        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "
+                        "updated_at = now()"
+                    ),
+                    {"key": name, "value": json.dumps(value)},
+                )
+            for name, plaintext in (secrets or {}).items():
+                ciphertext = encrypt_secret(key, plaintext)
+                connection.execute(
+                    text(
+                        "INSERT INTO settings_secrets (key, ciphertext, updated_by) "
+                        "VALUES (:key, :ciphertext, 'test') "
+                        "ON CONFLICT (key) DO UPDATE SET ciphertext = EXCLUDED.ciphertext, "
+                        "updated_at = now()"
+                    ),
+                    {"key": name, "ciphertext": ciphertext},
+                )
+            connection.execute(
+                text(
+                    "UPDATE settings_state SET revision = revision + 1, "
+                    "setup_completed_at = :marker, updated_at = now() WHERE id = 1"
+                ),
+                {"marker": setup_completed_at},
+            )
+    finally:
+        engine.dispose()
+
+
+def _set_setting_value(name: str, value: Any) -> None:
+    engine = _sync_conn_engine()
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO settings_values (key, value, updated_by) "
+                    "VALUES (:key, CAST(:value AS jsonb), 'test') "
+                    "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "
+                    "updated_at = now()"
+                ),
+                {"key": name, "value": json.dumps(value)},
+            )
+            connection.execute(
+                text(
+                    "UPDATE settings_state SET revision = revision + 1, updated_at = now() "
+                    "WHERE id = 1"
+                )
+            )
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings_store() -> Any:
+    _seed_baseline_settings_row(TEST_DATABASE_URL, setup_complete=False, legacy_imported=True)
+    reset_runtime_settings_state()
+    yield
+    _seed_baseline_settings_row(TEST_DATABASE_URL, setup_complete=True, legacy_imported=True)
+    reset_runtime_settings_state()
+
 
 ACCESS_SENTINEL = "AKIA-SENTINEL-ACCESS-VALUE"
 SECRET_SENTINEL = "SECRET-SENTINEL-VALUE-xyz"
@@ -143,9 +288,9 @@ def _stub_probe(monkeypatch: pytest.MonkeyPatch, error: BaseException | None) ->
 
 
 def _assert_secret_free(*texts: str) -> None:
-    for text in texts:
-        assert ACCESS_SENTINEL not in text
-        assert SECRET_SENTINEL not in text
+    for value in texts:
+        assert ACCESS_SENTINEL not in value
+        assert SECRET_SENTINEL not in value
 
 
 async def _complete(client: AsyncClient, config_dir: Path, **overrides: Any) -> Any:
@@ -180,8 +325,8 @@ def test_trusted_hosts_parsing_defaults_and_persisted_exclusion(
     assert "env-host.example.com" in from_env.trusted_host_set
     monkeypatch.delenv("DOSSIER_TRUSTED_HOSTS")
 
-    # Bootstrap-excluded from the persisted layer: a hostile file entry is
-    # filtered out, never widening the allowlist.
+    # The archived file is ignored by Settings entirely (PostgreSQL is the
+    # only persisted layer); the legacy importer also excludes trusted hosts.
     (tmp_path / "settings.json").write_text(
         json.dumps(
             {
@@ -194,7 +339,12 @@ def test_trusted_hosts_parsing_defaults_and_persisted_exclusion(
     )
     from_file = Settings(config_dir=tmp_path)
     assert "evil.example.com" not in from_file.trusted_host_set
-    assert from_file.s3_bucket == "kept"
+    assert from_file.s3_bucket == ""
+    from app.core.settings_legacy import gather_legacy_sources
+
+    sources = gather_legacy_sources(from_file)
+    assert "trusted_hosts" not in sources.values
+    assert sources.values["s3_bucket"] == "kept"
 
 
 async def test_status_pre_setup_is_secret_free_and_tokenless(
@@ -283,12 +433,17 @@ def test_setup_token_ignores_stale_token_file_and_reset_mints_fresh(
 
 def test_token_not_minted_when_setup_state_unavailable_warns(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     config = Settings(config_dir=tmp_path)
-    # Corrupt the persisted file after construction: the live
-    # ``setup_complete`` read now fails closed with ValueError.
-    (tmp_path / "settings.json").write_text("{not json", encoding="utf-8")
+
+    def _unavailable(self: Settings) -> bool:
+        raise ValueError("settings store is unavailable")
+
+    # Simulate an unreadable persisted setup state: the live property fails
+    # closed with ValueError.
+    monkeypatch.setattr(Settings, "setup_complete", property(_unavailable))
 
     # Alembic's fileConfig disables loggers created at collection time
     # (see tests/test_logging.py); re-enable this one for the capture.
@@ -302,12 +457,12 @@ def test_token_not_minted_when_setup_state_unavailable_warns(
         setup_logger.disabled = was_disabled
 
     # Fail closed: no mint (hence no ``setup_token=`` log), and a warning
-    # names the config dir (never a token) for diagnosability.
+    # names the failure (never a token/value).
     assert result is None
     assert "setup_token=" not in caplog.text
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert warnings
-    assert str(tmp_path) in caplog.text
+    assert "persisted setup state is unavailable" in caplog.text
     assert setup_service.setup_token_matches("anything") is False
 
 
@@ -542,9 +697,11 @@ async def test_test_s3_stubbed_probe_outcomes(
     assert body["error_code"] == expected_code
     assert fake.head_bucket_calls == ["media-bucket"]
     _assert_secret_free(response.text)
-    # Persist nothing.
+    # Persist nothing (no legacy files and no PostgreSQL rows).
     assert not (config_dir / "settings.json").exists()
     assert not (config_dir / "secrets").exists()
+    assert _db_values() == {}
+    assert _db_secrets() == {}
 
 
 async def test_test_s3_not_configured_without_secrets(
@@ -566,13 +723,16 @@ async def test_test_s3_not_configured_without_secrets(
     _assert_secret_free(response.text)
 
 
-async def test_test_s3_blank_fields_fall_back_to_stored_volume_secrets(
+async def test_test_s3_blank_fields_fall_back_to_stored_db_secrets(
     client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Legacy files with different values must be ignored; stored PostgreSQL
+    # secrets are the only fallback.
     secrets_dir = config_dir / "secrets"
     secrets_dir.mkdir()
-    (secrets_dir / "s3_access_key").write_text("stored-access\n", encoding="utf-8")
-    (secrets_dir / "s3_secret_key").write_text("stored-secret\n", encoding="utf-8")
+    (secrets_dir / "s3_access_key").write_text("legacy-file-access\n", encoding="utf-8")
+    (secrets_dir / "s3_secret_key").write_text("legacy-file-secret\n", encoding="utf-8")
+    _seed_setup_state(secrets={"s3_access_key": "stored-access", "s3_secret_key": "stored-secret"})
     captured: dict[str, Any] = {}
 
     def builder(**kwargs: Any) -> FakeS3Client:
@@ -587,14 +747,14 @@ async def test_test_s3_blank_fields_fall_back_to_stored_volume_secrets(
         headers={"X-Setup-Token": _token()},
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
     assert response.json()["ok"] is True
     assert captured["access_key"] == "stored-access"
     assert captured["secret_key"] == "stored-secret"
     _assert_secret_free(response.text)
 
 
-async def test_complete_writes_secrets_settings_marker_and_invalidates_token(
+async def test_complete_writes_encrypted_secrets_settings_marker_and_invalidates_token(
     client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stub_probe(monkeypatch, None)
@@ -615,31 +775,39 @@ async def test_complete_writes_secrets_settings_marker_and_invalidates_token(
     _assert_secret_free(response.text)
 
     # Completion invalidates the per-boot token for this process (and no
-    # token file ever existed on the volume).
+    # token/settings/secret files were created on the volume).
     assert not (config_dir / "setup.token").exists()
+    assert not (config_dir / "settings.json").exists()
+    assert not (config_dir / "secrets").exists()
     assert setup_service.setup_token_matches(token) is False
     assert setup_service.get_or_create_setup_token() is None
 
-    access = config_dir / "secrets" / "s3_access_key"
-    secret = config_dir / "secrets" / "s3_secret_key"
-    assert access.read_text(encoding="utf-8").strip() == ACCESS_SENTINEL
-    assert secret.read_text(encoding="utf-8").strip() == SECRET_SENTINEL
-    if os.name == "posix":
-        assert stat.S_IMODE(access.stat().st_mode) == 0o600
-        assert stat.S_IMODE(secret.stat().st_mode) == 0o600
+    values = _db_values()
+    assert values["s3_bucket"] == "media-bucket"
+    assert values["s3_endpoint_url"] == "https://s3.example.test:9000"
+    assert values["s3_region"] == "us-east-1"
+    assert values["s3_addressing_style"] == "path"
+    assert "s3_access_key_file" not in values
+    assert "s3_secret_key_file" not in values
 
-    document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
-    assert document["setup_completed_at"]
-    assert document["s3_bucket"] == "media-bucket"
-    assert document["s3_access_key_file"] == str(access)
-    assert document["s3_secret_key_file"] == str(secret)
-    _assert_secret_free(json.dumps(document))
+    state = _db_state()
+    assert state["setup_completed_at"] is not None
+    secrets = _db_secrets()
+    assert set(secrets) == {"s3_access_key", "s3_secret_key"}
+    assert ACCESS_SENTINEL not in secrets["s3_access_key"]
+    assert SECRET_SENTINEL not in secrets["s3_secret_key"]
+    assert decrypt_secret(settings.settings_key, secrets["s3_access_key"]) == ACCESS_SENTINEL
+    assert decrypt_secret(settings.settings_key, secrets["s3_secret_key"]) == SECRET_SENTINEL
 
     # Live pickup without restart: the singleton was constructed before
     # completion (its snapshot fields are empty) yet the factory seam
-    # resolves the wizard-written config.
+    # resolves the persisted config.
     assert resolve_s3_config(settings).configured is True
-    assert Settings(config_dir=config_dir).setup_complete is True
+    from app.core.settings_sync import read_snapshot_sync
+
+    snapshot = read_snapshot_sync(settings)
+    assert snapshot.setup_complete is True
+    assert snapshot.values["s3_bucket"] == "media-bucket"
 
 
 async def test_complete_probe_failure_persists_nothing(
@@ -662,6 +830,8 @@ async def test_complete_probe_failure_persists_nothing(
     _assert_secret_free(response.text, caplog.text)
     assert not (config_dir / "settings.json").exists()
     assert not (config_dir / "secrets").exists()
+    assert _db_values() == {}
+    assert _db_secrets() == {}
     # Probe failure withholds the marker and keeps the token valid.
     assert setup_service.setup_token_matches(token) is True
     assert not (config_dir / "setup.token").exists()
@@ -684,13 +854,38 @@ async def test_complete_force_skips_probe_save_anyway(
     _assert_secret_free(response.text)
 
 
+async def test_complete_without_settings_key_fails_closed_coded(
+    client: AsyncClient,
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import SecretStr
+
+    monkeypatch.setattr(settings, "settings_key", SecretStr(""))
+    _stub_probe(monkeypatch, None)
+    token = _token()
+
+    response = await client.post(
+        "/setup/complete",
+        json={**PAYLOAD, "force": True},
+        headers={"X-Setup-Token": token},
+    )
+
+    assert response.status_code == 503, response.text
+    body = response.json()
+    assert body["error_code"] == "settings_key_missing"
+    _assert_secret_free(response.text)
+    assert _db_values() == {}
+    assert _db_secrets() == {}
+    assert _db_state()["setup_completed_at"] is None
+    assert setup_service.setup_token_matches(token) is True
+
+
 async def test_complete_blank_secret_keeps_stored_and_submitted_replaces(
     client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    secrets_dir = config_dir / "secrets"
-    secrets_dir.mkdir()
-    (secrets_dir / "s3_access_key").write_text("stored-access\n", encoding="utf-8")
-    (secrets_dir / "s3_secret_key").write_text("stored-secret\n", encoding="utf-8")
+    _seed_setup_state(secrets={"s3_access_key": "stored-access", "s3_secret_key": "stored-secret"})
+    before = _db_secrets()
     _stub_probe(monkeypatch, None)
 
     response = await _complete(
@@ -701,11 +896,13 @@ async def test_complete_blank_secret_keeps_stored_and_submitted_replaces(
     )
 
     assert response.status_code == 200, response.text
-    assert (secrets_dir / "s3_access_key").read_text(
-        encoding="utf-8"
-    ).strip() == "replacement-access"
-    # Blank kept the stored secret untouched.
-    assert (secrets_dir / "s3_secret_key").read_text(encoding="utf-8").strip() == "stored-secret"
+    after = _db_secrets()
+    assert decrypt_secret(settings.settings_key, after["s3_access_key"]) == "replacement-access"
+    assert after["s3_access_key"] != before["s3_access_key"]
+    # Blank kept the stored secret value (re-encrypted under the same key).
+    assert decrypt_secret(settings.settings_key, after["s3_secret_key"]) == "stored-secret"
+    assert "replacement-access" not in after["s3_access_key"]
+    assert "stored-secret" not in after["s3_secret_key"]
     _assert_secret_free(response.text)
 
 
@@ -719,6 +916,8 @@ async def test_complete_blank_secret_without_stored_is_error(
     assert "s3_access_key" in fields
     assert "s3_secret_key" in fields
     assert not (config_dir / "settings.json").exists()
+    assert _db_values() == {}
+    assert _db_secrets() == {}
 
 
 async def test_complete_validation_errors(client: AsyncClient, config_dir: Path) -> None:
@@ -744,6 +943,8 @@ async def test_complete_validation_errors(client: AsyncClient, config_dir: Path)
         assert response.status_code == 422, response.text
     _assert_secret_free(bad_scheme.text, empty_bucket.text, bad_addressing.text)
     assert not (config_dir / "settings.json").exists()
+    assert _db_values() == {}
+    assert _db_secrets() == {}
 
 
 @pytest.mark.parametrize(
@@ -769,6 +970,8 @@ async def test_complete_rejects_userinfo_query_fragment_endpoints(
     assert "urlpass123" not in response.text
     _assert_secret_free(response.text)
     assert not (config_dir / "settings.json").exists()
+    assert _db_values() == {}
+    assert _db_secrets() == {}
     assert setup_service.setup_token_matches(token) is True
     assert not (config_dir / "setup.token").exists()
 
@@ -785,8 +988,7 @@ async def test_complete_normalizes_schemesless_endpoint_to_http(
 
     assert completed.status_code == 200, completed.text
     assert completed.json()["s3_endpoint_url"] == "http://truenas.example.test:9000"
-    document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
-    assert document["s3_endpoint_url"] == "http://truenas.example.test:9000"
+    assert _db_values()["s3_endpoint_url"] == "http://truenas.example.test:9000"
     _assert_secret_free(completed.text)
 
 
@@ -852,15 +1054,16 @@ def test_concurrent_completes_keep_bucket_and_secrets_consistent(
         thread.join(timeout=30)
 
     assert errors == [], errors
-    document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
-    written_secret = (config_dir / "secrets" / "s3_secret_key").read_text(encoding="utf-8").strip()
-    written_access = (config_dir / "secrets" / "s3_access_key").read_text(encoding="utf-8").strip()
+    document = _db_values()
+    secrets = _db_secrets()
+    written_secret = decrypt_secret(settings.settings_key, secrets["s3_secret_key"])
+    written_access = decrypt_secret(settings.settings_key, secrets["s3_access_key"])
     pairs = {
         "bucket-a": ("access-for-bucket-a", "secret-a-value"),
         "bucket-b": ("access-for-bucket-b", "secret-b-value"),
     }
-    # The persisted endpoint/bucket and the secret files are one
-    # completer's pair, never an interleaved mismatch.
+    # The persisted endpoint/bucket and the secret rows are one completer's
+    # pair, never an interleaved mismatch.
     assert pairs[document["s3_bucket"]] == (written_access, written_secret)
     assert not (config_dir / "setup.token").exists()
     assert setup_service.setup_token_matches(token) is False
@@ -962,10 +1165,7 @@ async def test_readyz_complete_but_blank_s3_endpoint_is_503_secret_free(
 
     # Marker-present-but-blank-endpoint: setup reads complete, but the live
     # S3 config is not configured, so readiness must not report ready.
-    persisted_path = config_dir / "settings.json"
-    persisted = json.loads(persisted_path.read_text(encoding="utf-8"))
-    persisted["s3_endpoint_url"] = ""
-    persisted_path.write_text(json.dumps(persisted), encoding="utf-8")
+    _set_setting_value("s3_endpoint_url", "")
 
     response = await client.get("/readyz")
 
@@ -1041,8 +1241,9 @@ async def test_complete_blocked_when_model_download_fails_then_retry_completes(
         assert setup_service.setup_token_matches(token) is True
         assert not (config_dir / "setup.token").exists()
         assert settings.setup_complete is False
-        document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
-        assert not document.get("setup_completed_at")
+        assert _db_state()["setup_completed_at"] is None
+        assert _db_values()["s3_bucket"] == "media-bucket"
+        assert _db_secrets()
 
     status = await client.get("/setup/status")
     assert status.status_code == 200, status.text

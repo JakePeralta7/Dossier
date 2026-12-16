@@ -1258,3 +1258,127 @@ def test_auth_tables_schema_0024() -> None:
 
     command.upgrade(config, "head")
     command.check(config)
+
+
+def test_settings_store_schema_0025() -> None:
+    """0025 adds settings tables and seeds the singleton; downgrade drops only them."""
+
+    _ensure_database(MIGRATIONS_DB)
+    url = _migration_url()
+    config = alembic_config(url)
+    command.downgrade(config, "base")
+    command.upgrade(config, "0024")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        before_tables = _table_names(engine)
+        assert "settings_state" not in before_tables
+        assert "settings_values" not in before_tables
+        assert "settings_secrets" not in before_tables
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO show (name) VALUES ('settings-existing-show')"))
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+    command.check(config)
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        assert before_tables | {
+            "settings_state",
+            "settings_values",
+            "settings_secrets",
+        } <= _table_names(engine)
+        with engine.connect() as connection:
+            state_columns = {
+                row[0]: (row[1], row[2], row[3])
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'settings_state'"
+                    )
+                )
+            }
+            assert state_columns == {
+                "id": ("smallint", "NO", "1"),
+                "revision": ("bigint", "NO", "0"),
+                "setup_completed_at": ("timestamp with time zone", "YES", None),
+                "legacy_imported_at": ("timestamp with time zone", "YES", None),
+                "updated_at": ("timestamp with time zone", "NO", "now()"),
+                "updated_by": ("text", "YES", None),
+            }
+            value_columns = {
+                row[0]: (row[1], row[2], row[3])
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'settings_values'"
+                    )
+                )
+            }
+            assert value_columns == {
+                "key": ("text", "NO", None),
+                "value": ("jsonb", "NO", None),
+                "updated_at": ("timestamp with time zone", "NO", "now()"),
+                "updated_by": ("text", "YES", None),
+            }
+            secret_columns = {
+                row[0]: (row[1], row[2], row[3])
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'settings_secrets'"
+                    )
+                )
+            }
+            assert secret_columns == {
+                "key": ("text", "NO", None),
+                "ciphertext": ("text", "NO", None),
+                "updated_at": ("timestamp with time zone", "NO", "now()"),
+                "updated_by": ("text", "YES", None),
+            }
+            seed = connection.execute(
+                text(
+                    "SELECT id, revision, setup_completed_at, legacy_imported_at "
+                    "FROM settings_state"
+                )
+            ).one()
+            assert tuple(seed) == (1, 0, None, None)
+            singleton = connection.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conname = 'ck_settings_state_singleton'"
+                )
+            ).scalar_one()
+            assert "id = 1" in singleton
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM show WHERE name = 'settings-existing-show'")
+                ).scalar_one()
+                == 1
+            )
+    finally:
+        engine.dispose()
+
+    command.downgrade(config, "0024")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        after_tables = _table_names(engine)
+        assert after_tables == before_tables
+        assert "settings_state" not in after_tables
+        assert "settings_values" not in after_tables
+        assert "settings_secrets" not in after_tables
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM show WHERE name = 'settings-existing-show'")
+                ).scalar_one()
+                == 1
+            )
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+    command.check(config)
