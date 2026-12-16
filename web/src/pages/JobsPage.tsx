@@ -56,10 +56,13 @@ export function JobsPage() {
   const jobsQuery = useQuery({
     queryKey: QUERY_KEYS.jobs.list(filters),
     queryFn: ({ signal }) => api.listJobs(filters, signal),
-    // Two-tier poll-while-active preset: 4s while any listed job is
-    // queued/running, 10s slow discovery tier when idle so the "New jobs
-    // appear here automatically while this page is open." promise stays true
-    // for jobs started elsewhere (other tabs/episodes/pages).
+    // Two-tier preset computed from this query's FILTERED items only: 4s
+    // while a listed job is queued/running, else the 10s discovery tier.
+    // Accepted edge: a status/episode filter excluding active jobs stays
+    // on 10s even if active jobs exist elsewhere — no unfiltered probe
+    // query exists here, and adding an always-on one would roughly double
+    // this page's requests for a filtered view. The 10s tier still runs,
+    // so new matching jobs appear automatically within ~10s.
     refetchInterval: (query) =>
       pollWhileActive(POLL_WHILE_ACTIVE.jobsList, hasActiveJobs(query.state.data?.items)),
   });

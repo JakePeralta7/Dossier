@@ -15,6 +15,7 @@ vi.mock("../../api/client", () => ({
 }));
 
 const listJobs = vi.mocked(api.listJobs);
+const enqueueJob = vi.mocked(api.enqueueJob);
 
 function page(jobs: Job[]): Page<Job> {
   return { items: jobs, total: jobs.length, limit: 100, offset: 0 };
@@ -128,6 +129,57 @@ describe("useEpisodeJobs polling preset", () => {
     expect(result.current.jobs[0]?.status).toBe("queued");
     await advance(2500);
     expect(listJobs).toHaveBeenCalledTimes(5);
+    unmount();
+  });
+  it("resumes the 2.5s tier via the real enqueue path (mutation + invalidations), not refresh()", async () => {
+    vi.useFakeTimers();
+    listJobs.mockReset();
+    enqueueJob.mockReset();
+    const finished = makeJob({ id: "done", status: "succeeded", episode_id: "ep-1" });
+    const queued = makeJob({
+      id: "job-enqueued",
+      kind: "detect_faces",
+      status: "queued",
+      progress: 0,
+      episode_id: "ep-1",
+    });
+    listJobs.mockResolvedValueOnce(page([finished])).mockResolvedValue(page([queued]));
+    enqueueJob.mockResolvedValue(queued);
+
+    const client = makeClient();
+    const { result, unmount } = renderHook(() => useEpisodeJobs("ep-1"), {
+      wrapper: ({ children }) => <TestQueryProvider client={client}>{children}</TestQueryProvider>,
+    });
+    await flushAsync();
+    expect(listJobs).toHaveBeenCalledTimes(1);
+    expect(result.current.jobs[0]?.status).toBe("succeeded");
+
+    // Idle: the episode preset (idleIntervalMs=false) never polls, however
+    // much fake time passes, and nothing has been enqueued yet.
+    await advance(2500 * 4);
+    expect(listJobs).toHaveBeenCalledTimes(1);
+    expect(enqueueJob).not.toHaveBeenCalled();
+
+    // Production enqueue path: useEpisodeJobs.enqueue runs the enqueueJob
+    // mutation, then invalidates episodes.jobs(episodeId) and jobs.all().
+    // The first invalidation refetches this query despite staleTime/idle —
+    // no refresh() call is involved.
+    let enqueuedJob: Job | undefined;
+    await act(async () => {
+      enqueuedJob = await result.current.enqueue("detect_faces");
+    });
+    await flushAsync();
+    expect(enqueueJob).toHaveBeenCalledTimes(1);
+    expect(enqueueJob).toHaveBeenCalledWith("detect_faces", "ep-1", {});
+    expect(enqueuedJob?.id).toBe("job-enqueued");
+    expect(listJobs).toHaveBeenCalledTimes(2);
+    expect(result.current.jobs[0]?.status).toBe("queued");
+
+    // The fresh active data re-arms the 2.5s fast tier.
+    await advance(2500);
+    expect(listJobs).toHaveBeenCalledTimes(3);
+    await advance(2500);
+    expect(listJobs).toHaveBeenCalledTimes(4);
     unmount();
   });
 });
