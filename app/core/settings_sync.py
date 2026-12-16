@@ -41,6 +41,8 @@ _SNAPSHOT_SQL = text(
     SELECT s.revision,
            s.setup_completed_at,
            s.legacy_imported_at,
+           s.updated_at,
+           s.updated_by,
            COALESCE(
                (
                    SELECT jsonb_agg(
@@ -101,12 +103,12 @@ def _read_snapshot_from_connection(connection: Any, cfg: Settings) -> PersistedS
         return PersistedSnapshot()
     raw_values = {
         str(item["key"]): _as_json_value(item.get("value"))
-        for item in _json_rows(row[3])
+        for item in _json_rows(row[5])
         if "key" in item
     }
     raw_secrets = {
         str(item["key"]): str(item.get("ciphertext", ""))
-        for item in _json_rows(row[4])
+        for item in _json_rows(row[6])
         if "key" in item
     }
     normalized = validate_persisted_values(
@@ -137,6 +139,8 @@ def _read_snapshot_from_connection(connection: Any, cfg: Settings) -> PersistedS
         secret_errors=secret_errors,
         setup_completed_at=row[1],
         legacy_imported_at=row[2],
+        updated_at=row[3],
+        updated_by=row[4],
     )
 
 

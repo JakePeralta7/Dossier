@@ -18,6 +18,8 @@ _SNAPSHOT_SQL = text(
     SELECT s.revision,
            s.setup_completed_at,
            s.legacy_imported_at,
+           s.updated_at,
+           s.updated_by,
            COALESCE(
                (
                    SELECT jsonb_agg(
@@ -82,21 +84,29 @@ class SettingsStateRepository(BaseRepository[SettingsState]):
 
     async def read_snapshot(
         self,
-    ) -> tuple[int, datetime | None, datetime | None, dict[str, Any], dict[str, str]]:
+    ) -> tuple[
+        int,
+        datetime | None,
+        datetime | None,
+        datetime | None,
+        str | None,
+        dict[str, Any],
+        dict[str, str],
+    ]:
         """Read state+values+secrets in ONE SQL statement (consistent snapshot)."""
 
         row = (await self._session.execute(_SNAPSHOT_SQL)).first()
         if row is None:
-            return 0, None, None, {}, {}
+            return 0, None, None, None, None, {}, {}
         raw_values = {
-            str(item["key"]): item.get("value") for item in _json_rows(row[3]) if "key" in item
+            str(item["key"]): item.get("value") for item in _json_rows(row[5]) if "key" in item
         }
         raw_secrets = {
             str(item["key"]): str(item.get("ciphertext", ""))
-            for item in _json_rows(row[4])
+            for item in _json_rows(row[6])
             if "key" in item
         }
-        return int(row[0]), row[1], row[2], raw_values, raw_secrets
+        return int(row[0]), row[1], row[2], row[3], row[4], raw_values, raw_secrets
 
 
 @register_repository(SettingsValue)

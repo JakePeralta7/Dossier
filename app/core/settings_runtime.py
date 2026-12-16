@@ -45,6 +45,8 @@ class PersistedSnapshot:
     secret_errors: Mapping[str, str] = field(default_factory=dict)
     setup_completed_at: datetime | None = None
     legacy_imported_at: datetime | None = None
+    updated_at: datetime | None = None
+    updated_by: str | None = None
 
     @property
     def setup_complete(self) -> bool:

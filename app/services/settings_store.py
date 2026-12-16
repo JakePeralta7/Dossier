@@ -92,6 +92,8 @@ class SettingsStoreService(BaseService):
         revision: int,
         setup_completed_at: Any,
         legacy_imported_at: Any,
+        updated_at: Any,
+        updated_by: Any,
         raw_values: Mapping[str, Any],
         raw_secrets: Mapping[str, str],
     ) -> PersistedSnapshot:
@@ -124,6 +126,8 @@ class SettingsStoreService(BaseService):
             secret_errors=secret_errors,
             setup_completed_at=setup_completed_at,
             legacy_imported_at=legacy_imported_at,
+            updated_at=updated_at,
+            updated_by=updated_by,
         )
 
     async def _release_read_phase(self) -> None:
@@ -159,6 +163,8 @@ class SettingsStoreService(BaseService):
             revision,
             setup_completed_at,
             legacy_imported_at,
+            updated_at,
+            updated_by,
             raw_values,
             raw_secrets,
         ) = await state_repo.read_snapshot()
@@ -166,6 +172,8 @@ class SettingsStoreService(BaseService):
             revision=revision,
             setup_completed_at=setup_completed_at,
             legacy_imported_at=legacy_imported_at,
+            updated_at=updated_at,
+            updated_by=updated_by,
             raw_values=raw_values,
             raw_secrets=raw_secrets,
         )

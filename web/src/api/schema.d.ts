@@ -181,6 +181,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Settings
+         * @description Return grouped metadata, non-secret values, revision and ETag.
+         */
+        get: operations["get_settings_api_settings_get"];
+        /**
+         * Update Settings
+         * @description Atomically update persisted settings with optimistic concurrency.
+         */
+        put: operations["update_settings_api_settings_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/test-s3": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test S3 Settings
+         * @description Probe draft S3 values merged with stored secrets; never persists.
+         */
+        post: operations["test_s3_settings_api_settings_test_s3_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/session": {
         parameters: {
             query?: never;
@@ -3597,6 +3641,186 @@ export interface components {
             /** Proposals */
             proposals: components["schemas"]["SeedProposalOut"][];
         };
+        /**
+         * SettingFieldOut
+         * @description Metadata for one persisted UI-owned setting.
+         */
+        SettingFieldOut: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Description */
+            description: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "string" | "path" | "bool" | "number" | "list" | "enum" | "secret";
+            /** Options */
+            options?: string[] | null;
+            /** Min */
+            min?: number | null;
+            /** Max */
+            max?: number | null;
+            /**
+             * Secret
+             * @default false
+             */
+            secret: boolean;
+            /**
+             * Restart Required
+             * @default false
+             */
+            restart_required: boolean;
+            /** Restart Processes */
+            restart_processes?: string[];
+            /** Configured */
+            configured?: boolean | null;
+        };
+        /** SettingGroupOut */
+        SettingGroupOut: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Description */
+            description: string;
+            /** Fields */
+            fields: components["schemas"]["SettingFieldOut"][];
+        };
+        /** SettingSectionOut */
+        SettingSectionOut: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Description */
+            description: string;
+            /** Groups */
+            groups: components["schemas"]["SettingGroupOut"][];
+        };
+        /**
+         * SettingsOut
+         * @description Effective non-secret settings plus metadata, revision and ETag.
+         *
+         *     ``values`` contains every persisted non-secret field (paths serialized as
+         *     strings) plus the ``<secret>_configured`` booleans. Secret fields never
+         *     carry values; ``secret_errors`` carries coded, value-free decryption
+         *     failures.
+         */
+        SettingsOut: {
+            /** Revision */
+            revision: number;
+            /** Etag */
+            etag: string;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Updated By */
+            updated_by?: string | null;
+            /** Sections */
+            sections: components["schemas"]["SettingSectionOut"][];
+            /** Values */
+            values: {
+                [key: string]: unknown;
+            };
+            /**
+             * S3 Access Key Configured
+             * @default false
+             */
+            s3_access_key_configured: boolean;
+            /**
+             * S3 Secret Key Configured
+             * @default false
+             */
+            s3_secret_key_configured: boolean;
+            /**
+             * Oidc Client Secret Configured
+             * @default false
+             */
+            oidc_client_secret_configured: boolean;
+            /** Secret Errors */
+            secret_errors?: {
+                [key: string]: string;
+            };
+        };
+        /**
+         * SettingsS3TestRequest
+         * @description Draft S3 connection test values; never persisted, never echoed.
+         */
+        SettingsS3TestRequest: {
+            /** S3 Endpoint Url */
+            s3_endpoint_url?: string | null;
+            /** S3 Bucket */
+            s3_bucket?: string | null;
+            /** S3 Region */
+            s3_region?: string | null;
+            /** S3 Addressing Style */
+            s3_addressing_style?: ("path" | "virtual" | "auto") | null;
+            /** S3 Access Key */
+            s3_access_key?: string | null;
+            /** S3 Secret Key */
+            s3_secret_key?: string | null;
+        };
+        /**
+         * SettingsUpdateOut
+         * @description The updated settings view plus keys that need a process restart.
+         */
+        SettingsUpdateOut: {
+            /** Revision */
+            revision: number;
+            /** Etag */
+            etag: string;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Updated By */
+            updated_by?: string | null;
+            /** Sections */
+            sections: components["schemas"]["SettingSectionOut"][];
+            /** Values */
+            values: {
+                [key: string]: unknown;
+            };
+            /**
+             * S3 Access Key Configured
+             * @default false
+             */
+            s3_access_key_configured: boolean;
+            /**
+             * S3 Secret Key Configured
+             * @default false
+             */
+            s3_secret_key_configured: boolean;
+            /**
+             * Oidc Client Secret Configured
+             * @default false
+             */
+            oidc_client_secret_configured: boolean;
+            /** Secret Errors */
+            secret_errors?: {
+                [key: string]: string;
+            };
+            /** Restart Required */
+            restart_required?: string[];
+        };
+        /**
+         * SettingsUpdateRequest
+         * @description Partial all-or-nothing update envelope.
+         *
+         *     ``revision`` (or the ``If-Match`` header) must match the current store
+         *     revision. ``values`` maps persisted setting keys to new values; secret
+         *     keys with a non-empty string replace, ``null`` clears, and omitted/blank
+         *     strings keep the stored secret. Unknown, read-only and bootstrap-only keys
+         *     are rejected with 422 field-keyed errors.
+         */
+        SettingsUpdateRequest: {
+            /** Revision */
+            revision?: number | null;
+            /** Values */
+            values?: {
+                [key: string]: unknown;
+            };
+        };
         /** SetupCompleteOut */
         SetupCompleteOut: {
             /**
@@ -4440,6 +4664,139 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description A required service is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    get_settings_api_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsOut"];
+                };
+            };
+            /** @description A required service is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    update_settings_api_settings_put: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsUpdateOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description A required precondition header is missing */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description A required service is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    test_s3_settings_api_settings_test_s3_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsS3TestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["S3ConnectionTestOut"];
                 };
             };
             /** @description Request validation or domain rule failed */

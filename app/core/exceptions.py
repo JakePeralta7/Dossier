@@ -37,6 +37,12 @@ class UnauthorizedError(DomainError):
     status_code = 401
 
 
+class PreconditionRequiredError(DomainError):
+    """A required optimistic-concurrency precondition was not supplied."""
+
+    status_code = 428
+
+
 class InvalidOperationError(DomainError):
     status_code = 422
 

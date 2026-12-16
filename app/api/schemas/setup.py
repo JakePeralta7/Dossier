@@ -97,6 +97,50 @@ class OperatorSettingsOut(APIModel):
     models_dir: str
 
 
+def normalize_s3_endpoint_url(value: str) -> str:
+    """Normalize/validate an S3 endpoint input (shared by setup and settings)."""
+
+    text = value.strip()
+    # Scheme-less endpoints ("truenas.example:9000", as NAS UIs show
+    # them) are plain-http S3: normalize to an explicit http URL so the
+    # stored value is canonical. https stays explicit-only.
+    if "://" not in text:
+        text = "http://" + text.lstrip("/")
+    parsed = urlparse(text)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("endpoint must be an http(s) URL")
+    if any(char.isspace() for char in text):
+        raise ValueError("endpoint must be an http(s) URL")
+    # Credentials-in-URL must never be accepted (and then echoed by
+    # status): the wizard takes keys in their own fields. Query and
+    # fragment have no meaning for an S3 endpoint either. (The spike
+    # tool's env loader is a separate, operator-side surface and
+    # keeps accepting userinfo endpoints; only this input is refused.)
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("endpoint URL must not contain credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("endpoint URL must not contain a query or fragment")
+    return text
+
+
+def normalize_s3_bucket(value: str) -> str:
+    text = value.strip()
+    if not text or any(char.isspace() or char in "/\\" for char in text):
+        raise ValueError("bucket must be a non-empty bucket name")
+    return text
+
+
+def normalize_s3_region(value: str) -> str:
+    text = value.strip() or "us-east-1"
+    if any(char.isspace() for char in text):
+        raise ValueError("region must be a non-empty region name")
+    return text
+
+
+def strip_s3_secret(value: str) -> str:
+    return value.strip()
+
+
 class S3ConnectionRequest(APIModel):
     """Submitted S3 values for a probe (test-s3) or completion (complete).
 
@@ -132,50 +176,24 @@ class S3ConnectionRequest(APIModel):
     @field_validator("s3_endpoint_url", mode="after")
     @classmethod
     def _endpoint_must_be_http_url(cls, value: str) -> str:
-        text = value.strip()
-        # Scheme-less endpoints ("truenas.example:9000", as NAS UIs show
-        # them) are plain-http S3: normalize to an explicit http URL so the
-        # stored value is canonical. https stays explicit-only.
-        if "://" not in text:
-            text = "http://" + text.lstrip("/")
-        parsed = urlparse(text)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError("endpoint must be an http(s) URL")
-        if any(char.isspace() for char in text):
-            raise ValueError("endpoint must be an http(s) URL")
-        # Credentials-in-URL must never be accepted (and then echoed by
-        # status): the wizard takes keys in their own fields. Query and
-        # fragment have no meaning for an S3 endpoint either. (The spike
-        # tool's env loader is a separate, operator-side surface and
-        # keeps accepting userinfo endpoints; only this input is refused.)
-        if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
-            raise ValueError("endpoint URL must not contain credentials")
-        if parsed.query or parsed.fragment:
-            raise ValueError("endpoint URL must not contain a query or fragment")
-        return text
+        return normalize_s3_endpoint_url(value)
 
     @field_validator("s3_bucket", mode="after")
     @classmethod
     def _bucket_must_be_non_empty(cls, value: str) -> str:
-        text = value.strip()
-        if not text or any(char.isspace() or char in "/\\" for char in text):
-            raise ValueError("bucket must be a non-empty bucket name")
-        return text
+        return normalize_s3_bucket(value)
 
     @field_validator("s3_region", mode="after")
     @classmethod
     def _region_must_be_token(cls, value: str) -> str:
-        text = value.strip() or "us-east-1"
-        if any(char.isspace() for char in text):
-            raise ValueError("region must be a non-empty region name")
-        return text
+        return normalize_s3_region(value)
 
     @field_validator("s3_access_key", "s3_secret_key", mode="after")
     @classmethod
     def _secret_must_be_token(cls, value: str) -> str:
         # Secrets are accepted verbatim (only surrounding whitespace from a
         # form paste is trimmed); never include the value in any message.
-        return value.strip()
+        return strip_s3_secret(value)
 
 
 class SetupTestS3Request(S3ConnectionRequest):
@@ -198,6 +216,10 @@ class S3ConnectionTestOut(APIModel):
 
 __all__ = [
     "ModelsState",
+    "normalize_s3_bucket",
+    "normalize_s3_endpoint_url",
+    "normalize_s3_region",
+    "strip_s3_secret",
     "OperatorSettingsOut",
     "S3ConnectionRequest",
     "S3ConnectionTestOut",
