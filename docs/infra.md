@@ -271,11 +271,15 @@ syntax, not that a digest still exists.
 
 Tests need a disposable `dossier_test` database; never point them at `dossier`.
 
-Host (publishes Postgres on `127.0.0.1:${POSTGRES_TEST_PORT:-55432}`):
+Host (disposable project; publishes Postgres on
+`127.0.0.1:${POSTGRES_TEST_PORT:-55432}` — set `POSTGRES_TEST_PORT=55433` to
+avoid clashing with a live-project database already on the default 55432;
+always pass `-p dossier-test`, since `compose.yaml` pins `name: dossier`):
 
 ```bash
-docker compose -f compose.yaml -f compose.dev.yaml -f compose.test.yaml up -d postgres
-$env:DOSSIER_TEST_DATABASE_URL='postgresql+psycopg://dossier:devpassword@127.0.0.1:55432/dossier_test'
+$env:POSTGRES_TEST_PORT='55433'
+docker compose -p dossier-test -f compose.yaml -f compose.dev.yaml -f compose.test.yaml up -d postgres
+$env:DOSSIER_TEST_DATABASE_URL='postgresql+psycopg://dossier:devpassword@127.0.0.1:55433/dossier_test'
 uv run pytest -q
 ```
 
@@ -302,7 +306,7 @@ docker compose -f compose.yaml -f compose.dev.yaml exec \
 On an existing volume create the database once yourself:
 
 ```bash
-docker compose exec postgres createdb -U dossier dossier_test
+docker compose -p dossier-test -f compose.yaml -f compose.dev.yaml -f compose.test.yaml exec postgres createdb -U dossier dossier_test
 ```
 
 `tests/conftest.py` runs `alembic upgrade head` against the test database, so revision `0001`
