@@ -10,6 +10,8 @@ export of face-cluster faces, and migration 0019's shape lives in
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from app.config import settings
@@ -227,8 +229,6 @@ def test_compute_face_clusters_empty_single_and_unscoreable() -> None:
 
 
 def test_cannot_link_rules_and_legacy_hull_fallback() -> None:
-    from dataclasses import replace
-
     emb = _emb((0, 1.0))
     shared_a = _track(embedding=emb)
     shared_b = replace(_track(embedding=emb), source_id=shared_a.source_id)

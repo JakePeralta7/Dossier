@@ -2115,7 +2115,7 @@ async def test_pump_repairs_missed_enqueue_after_stage_success(
     queue = FakeJobQueue()
     counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
 
-    assert counts["chain_pumped"] >= 1
+    assert counts["chain_pumped"] == 1
     diarize = await _stage_by_kind(patched_uow, root.id, "diarize_episode")
     assert diarize.status == "queued"
     assert [e["kind"] for e in queue.enqueued] == ["diarize_episode"]
@@ -2217,7 +2217,7 @@ async def test_pump_enqueues_unstamped_live_queued_stage(
     queue = FakeJobQueue()
     counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
 
-    assert counts["chain_pumped"] >= 1
+    assert counts["chain_pumped"] == 1
     assert [e["kind"] for e in queue.enqueued] == ["detect_faces"]
     assert queue.enqueued[0]["job_id"] == stage.id
     await patched_uow.session.refresh(stage)
@@ -2254,7 +2254,7 @@ async def test_pump_completes_root_when_final_stage_succeeded_without_advance(
     pump_queue = FakeJobQueue()
     counts = await service.reconcile_jobs(pump_queue)  # type: ignore[arg-type]
 
-    assert counts["chain_pumped"] >= 1
+    assert counts["chain_pumped"] == 1
     assert pump_queue.enqueued == []
     await patched_uow.session.refresh(root)
     assert root.status == "succeeded"

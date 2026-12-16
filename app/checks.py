@@ -303,6 +303,7 @@ def validate_backends() -> list[str]:
             build_catalogs,
             provider_factory_class,
             provider_provenance_errors,
+            validate_catalogs,
         )
         from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
         from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
@@ -346,11 +347,13 @@ def validate_backends() -> list[str]:
     # the build (tests thaw-add fakes) still resolves through the live
     # registry check above. A typo still fails that registry check exactly
     # as before; a catalog build failure is reported, never raised.
+    catalogs_built = False
     try:
         built = build_catalogs()
     except Exception as exc:  # noqa: BLE001 - startup must report, not crash
         errors.append(f"cannot build plugin catalogs: {type(exc).__name__}: {exc}")
     else:
+        catalogs_built = True
         for label, catalog_name, key, registry in configured:
             spec = built[catalog_name].try_get(key)
             if spec is None:
@@ -373,6 +376,20 @@ def validate_backends() -> list[str]:
                 expected_embedding_dimension(kind)
             except ValueError as exc:
                 errors.append(str(exc))
+
+    # Wholesale catalog cross-check: every composed entry, not only the
+    # configured-provider subset above. Appended after all historical
+    # errors so their semantics and order are never masked or reordered.
+    # The one-way snapshot semantics live inside validate_catalogs
+    # (absent-from-snapshot is a skip, present-but-invalid is an error),
+    # so a valid configuration still returns [] exactly as before. A
+    # catalog build failure above already reported itself; validating
+    # again would only repeat it, hence the built guard.
+    if catalogs_built:
+        try:
+            errors.extend(validate_catalogs())
+        except Exception as exc:  # noqa: BLE001 - startup must report, not crash
+            errors.append(f"cannot validate plugin catalogs: {type(exc).__name__}: {exc}")
     return errors
 
 

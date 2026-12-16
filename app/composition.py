@@ -47,6 +47,7 @@ worker on_startup.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -76,6 +77,8 @@ __all__ = [
     "provider_provenance_errors",
     "validate_catalogs",
 ]
+
+logger = logging.getLogger(__name__)
 
 #: Catalog name -> backend Settings field, for the provider catalogs.
 PROVIDER_BACKEND_SETTINGS: dict[str, str] = {
@@ -278,6 +281,12 @@ def _verify_constructed_provenance(catalog_name: str, key: str, plugin: Any) -> 
         # First-build-wins snapshot: a registry entry added after the build
         # (tests thaw-add fakes) has no composed spec to enforce; the live
         # registry construction path still serves it as before.
+        logger.debug(
+            "no composed %s spec for %r (absent from first-build snapshot); "
+            "skipping construction provenance verification",
+            catalog_name,
+            key,
+        )
         return
     provenance = spec.provenance
     if provenance.output_dimension is not None:
