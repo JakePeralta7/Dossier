@@ -69,7 +69,8 @@ def _flatten_validation(exc: RequestValidationError) -> dict[str, str]:
 
 async def domain_error_handler(_request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, DomainError)
-    code = type(exc).__name__
+    explicit_code = getattr(exc, "code", None)
+    code = explicit_code if isinstance(explicit_code, str) and explicit_code else type(exc).__name__
     return JSONResponse(status_code=exc.status_code, content=_payload(code, exc.message))
 
 

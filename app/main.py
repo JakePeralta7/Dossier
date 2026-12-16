@@ -21,6 +21,7 @@ from app import repositories as _repositories  # noqa: F401  (populate REPOSITOR
 from app.api import api_router
 from app.api.errors import install_error_handlers
 from app.api.middleware import (
+    AuthGateMiddleware,
     RequestIdMiddleware,
     SetupGateMiddleware,
     TrustedHostMiddleware,
@@ -65,6 +66,16 @@ FILMCRAFT_UI_DIR = (
 _HOST_HEADER = re.compile(r"^[A-Za-z0-9.\-:\[\]]{1,255}$")
 
 
+def _log_auth_configuration() -> None:
+    """Startup warning names missing OIDC setting NAMES only, never values."""
+
+    if settings.auth_misconfigured:
+        logger.warning(
+            "OIDC authentication is enabled but misconfigured; missing settings: %s",
+            ", ".join(settings.oidc_missing_settings),
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Application lifespan.
@@ -83,6 +94,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from arq.connections import RedisSettings
 
     logger.info("dossier %s starting (env=%s)", __version__, settings.env)
+    _log_auth_configuration()
     # First boot: mint the per-boot setup token in memory when setup is
     # incomplete (logged once as ``setup_token=<token>`` for host-side
     # retrieval from the API logs; it dies with this process). The setup
@@ -126,8 +138,10 @@ app = FastAPI(
 )
 
 install_error_handlers(app)
-# Gate first, trusted-host outermost of the pair (added last): an untrusted
-# Host is rejected 400 before setup routing is even considered.
+# Innermost first: AuthGate sits behind SetupGate so the first-run wizard
+# stays reachable; trusted-host is outermost of the pair (added last): an
+# untrusted Host is rejected 400 before setup or auth routing is considered.
+app.add_middleware(AuthGateMiddleware)
 app.add_middleware(SetupGateMiddleware)
 app.add_middleware(TrustedHostMiddleware)
 

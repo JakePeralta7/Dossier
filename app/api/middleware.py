@@ -1,6 +1,6 @@
-"""Pure-ASGI host/gating/correlation middleware (HTTP + WebSocket aware).
+"""Pure-ASGI host/gating/correlation/auth middleware (HTTP + WebSocket aware).
 
-Three layers, outermost first (see ``app.main``):
+Four layers, outermost first (see ``app.main``):
 
 - :class:`RequestIdMiddleware` - ``X-Request-ID`` correlation. Resolves a
   validated inbound id (or generates a UUID), binds it in
@@ -23,6 +23,16 @@ Three layers, outermost first (see ``app.main``):
   setup completes, ``/setup/*`` answers 404 (lockout; re-setup is a
   host-side operation with no endpoint).
 
+- :class:`AuthGateMiddleware` - optional OIDC auth gate. Disabled auth
+  bypasses everything (zero behavior change). Enabled+misconfigured answers
+  503 ``auth_misconfigured`` on protected API/WS paths. Enabled+configured
+  allows public health/auth/setup/static paths, resolves the session cookie
+  once for protected /api/* and /ws/* paths, enforces the session-bound
+  CSRF header on mutating protected API requests, and fails closed with
+  401 ``auth_required``, 403 ``csrf_invalid`` or 503 ``auth_unavailable``
+  (WS closes with 1008 before accept). Public session probing resolves the
+  session on its public path so one lookup serves the request.
+
 The host/gate pair read ``setup_complete`` live from disk per request (``Settings``
 property), so completing the wizard in this process opens the gate
 without a restart. A malformed persisted file fails closed as 503.
@@ -32,19 +42,37 @@ Error bodies are fixed strings - secret-free by construction.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
 import uuid
 from typing import Any
 
+from app.api.deps import get_uow
 from app.config import settings
+from app.core.auth import CSRF_HEADER, SESSION_COOKIE, constant_time_equals
 from app.core.logging import install_json_logging, request_id_var
+from app.services.auth import AuthService, ResolvedSession
 from app.services.setup import parse_host_header
+from app.services.uow import open_uow
 
 logger = logging.getLogger("dossier.api")
 
 _ALLOWLIST_EXACT = frozenset({"/health", "/readyz"})
+
+#: Public auth-surface paths (plus ``/api/setup/*``); the session probe is
+#: public but still resolves the session cookie so the response can report it.
+_AUTH_PUBLIC_PATHS = frozenset(
+    {
+        "/health",
+        "/readyz",
+        "/api/auth/session",
+        "/api/auth/oidc/login",
+        "/api/auth/oidc/callback",
+    }
+)
+_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 #: Inbound ``X-Request-ID`` acceptance bound. The gateway echoes any
 #: non-blank inbound id; DT3 deliberately tightens that: only ids of at
@@ -94,6 +122,69 @@ def _is_setup_path(path: str) -> bool:
 
 def _is_ui_path(path: str) -> bool:
     return path in {"/", "/ui", "/ui/"} or path.startswith("/ui/")
+
+
+def _is_api_path(path: str) -> bool:
+    return path == "/api" or path.startswith("/api/")
+
+
+def _is_ws_path(path: str) -> bool:
+    return path == "/ws" or path.startswith("/ws/")
+
+
+def _is_public_api_path(path: str) -> bool:
+    return path in _AUTH_PUBLIC_PATHS or path == "/api/setup" or path.startswith("/api/setup/")
+
+
+def _cookie_from_scope(scope: dict[str, Any], name: str) -> str | None:
+    for header_name, header_value in scope.get("headers") or []:
+        if bytes(header_name).lower() != b"cookie":
+            continue
+        decoded = bytes(header_value).decode("latin-1")
+        for part in decoded.split(";"):
+            key, separator, value = part.strip().partition("=")
+            if separator and key.strip() == name:
+                return value.strip()
+    return None
+
+
+def _header_from_scope(scope: dict[str, Any], name: str) -> str | None:
+    wanted = name.lower().encode("latin-1")
+    for header_name, header_value in scope.get("headers") or []:
+        if bytes(header_name).lower() == wanted:
+            return bytes(header_value).decode("latin-1")
+    return None
+
+
+def _scope_state(scope: dict[str, Any]) -> dict[str, Any]:
+    state = scope.get("state")
+    if not isinstance(state, dict):
+        state = {}
+        scope["state"] = state
+    return state
+
+
+async def _resolve_session(scope: dict[str, Any], raw_token: str | None) -> ResolvedSession | None:
+    """One session lookup, reusing a test dependency override when present."""
+
+    app = scope.get("app")
+    overrides = getattr(app, "dependency_overrides", None)
+    override = overrides.get(get_uow) if isinstance(overrides, dict) else None
+    if override is None:
+        async with open_uow() as uow:
+            return await AuthService(uow).resolve_session(raw_token)
+    produced = override()
+    if inspect.isasyncgen(produced):
+        generator: Any = produced
+        uow = await anext(generator)
+        try:
+            return await AuthService(uow).resolve_session(raw_token)
+        finally:
+            await generator.aclose()
+    if inspect.isawaitable(produced):
+        uow = await produced
+        return await AuthService(uow).resolve_session(raw_token)
+    return await AuthService(produced).resolve_session(raw_token)
 
 
 async def _send_http_json(send: Any, status: int, body: dict[str, Any]) -> None:
@@ -210,6 +301,112 @@ class SetupGateMiddleware:
         await self.app(scope, receive, send)
 
 
+class AuthGateMiddleware:
+    """Optional session/CSRF gate for protected API and WebSocket paths.
+
+    Disabled auth is a complete pass-through. Public paths are
+    ``/health``, ``/readyz``, the auth session/login/callback probes,
+    ``/api/setup/*`` and every non-API HTTP path (SPA, assets, setup wizard).
+    Protected API/WS paths require a valid session cookie; mutating protected
+    API requests additionally require the session-bound ``X-CSRF-Token``.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        scope_type = scope.get("type")
+        if scope_type not in {"http", "websocket"}:
+            await self.app(scope, receive, send)
+            return
+        # Disabled auth is a complete bypass: zero behavior/header changes.
+        if not settings.auth_enabled:
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path") or "/")
+        is_http = scope_type == "http"
+        if is_http:
+            if not _is_api_path(path):
+                await self.app(scope, receive, send)
+                return
+            public = _is_public_api_path(path)
+        else:
+            if not _is_ws_path(path):
+                await self.app(scope, receive, send)
+                return
+            public = False
+
+        if settings.auth_misconfigured:
+            if public:
+                await self.app(scope, receive, send)
+                return
+            if is_http:
+                await _send_http_json(
+                    send,
+                    503,
+                    {
+                        "code": "auth_misconfigured",
+                        "detail": "OIDC authentication is misconfigured",
+                    },
+                )
+            else:
+                await send({"type": "websocket.close", "code": 1008})
+            return
+
+        is_session_probe = is_http and path == "/api/auth/session"
+        if is_http and public and not is_session_probe:
+            await self.app(scope, receive, send)
+            return
+
+        raw_token = _cookie_from_scope(scope, SESSION_COOKIE)
+        try:
+            resolved = await _resolve_session(scope, raw_token)
+        except Exception as exc:  # noqa: BLE001 - fail closed, log type only
+            logger.warning("auth session lookup failed (%s)", type(exc).__name__)
+            if is_http:
+                await _send_http_json(
+                    send,
+                    503,
+                    {
+                        "code": "auth_unavailable",
+                        "detail": "authentication service is unavailable",
+                    },
+                )
+            else:
+                await send({"type": "websocket.close", "code": 1008})
+            return
+
+        _scope_state(scope)["auth_session"] = resolved
+        if is_session_probe:
+            await self.app(scope, receive, send)
+            return
+        if resolved is None:
+            if is_http:
+                await _send_http_json(
+                    send,
+                    401,
+                    {"code": "auth_required", "detail": "authentication required"},
+                )
+            else:
+                await send({"type": "websocket.close", "code": 1008})
+            return
+
+        if is_http and str(scope.get("method") or "").upper() in _MUTATING_METHODS:
+            header = _header_from_scope(scope, CSRF_HEADER)
+            if not constant_time_equals(header, resolved.csrf_token):
+                await _send_http_json(
+                    send,
+                    403,
+                    {
+                        "code": "csrf_invalid",
+                        "detail": "CSRF token missing or invalid",
+                    },
+                )
+                return
+        await self.app(scope, receive, send)
+
+
 class RequestIdMiddleware:
     """Echo-or-generate ``X-Request-ID`` on every HTTP response.
 
@@ -302,4 +499,9 @@ class RequestIdMiddleware:
             request_id_var.reset(token)
 
 
-__all__ = ["RequestIdMiddleware", "SetupGateMiddleware", "TrustedHostMiddleware"]
+__all__ = [
+    "AuthGateMiddleware",
+    "RequestIdMiddleware",
+    "SetupGateMiddleware",
+    "TrustedHostMiddleware",
+]

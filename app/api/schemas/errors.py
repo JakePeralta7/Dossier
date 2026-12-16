@@ -28,6 +28,7 @@ class ErrorOut(APIModel):
 
 
 COMMON_ERRORS: dict[int | str, dict[str, Any]] = {
+    400: {"model": ErrorOut, "description": "Bad request"},
     401: {"model": ErrorOut, "description": "Missing or invalid capability token"},
     403: {"model": ErrorOut, "description": "Forbidden"},
     404: {"model": ErrorOut, "description": "Resource not found"},
@@ -37,6 +38,7 @@ COMMON_ERRORS: dict[int | str, dict[str, Any]] = {
     416: {"model": ErrorOut, "description": "Requested byte range not satisfiable"},
     422: {"model": ErrorOut, "description": "Request validation or domain rule failed"},
     428: {"model": ErrorOut, "description": "A required precondition header is missing"},
+    502: {"model": ErrorOut, "description": "Upstream provider unavailable"},
     503: {"model": ErrorOut, "description": "A required service is unavailable"},
 }
 
