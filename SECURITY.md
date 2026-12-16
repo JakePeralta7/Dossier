@@ -28,8 +28,9 @@ fix before disclosing details anywhere else.
 
 - Do **not** attach masters or other show media, biometric samples or templates
   (voiceprints, faceprints, embeddings), database dumps, logs containing paths or
-  templates, or config-volume files (`settings.json`, the S3 key files) to a report
-  or issue.
+  templates, or config-volume files (`settings.json`, the S3 key files,
+  `oidc_state.key`), OIDC client secrets, or session/CSRF cookies to a report or
+  issue.
 - A reproduction must use **synthetic fixtures only**: generated media, synthetic
   identities, and invented hostnames/bucket names (for example `example.test`).
 - Remove real credentials, endpoint hostnames and bucket names from anything you
@@ -40,14 +41,23 @@ the same synthetic-fixtures-only rule for attachments.
 
 ## Known documented posture
 
-The default Compose bind is LAN-direct (`${API_BIND_HOST:-0.0.0.0}:8000`, DD1) with no
-per-user authentication yet; the documented loopback hardening is
-`API_BIND_HOST=127.0.0.1`. See
-[docs/infra.md](docs/infra.md#published-bind-dd1). That posture is a documented design
-decision, not by itself a new finding. Reports that demonstrate bypassing the
-remaining gates (the loopback-only setup-token wizard, the trusted-Host allowlist, or
-the per-session editor capability tokens), or exposure beyond a trusted LAN, are
-welcome through the private channel above.
+The default Compose bind is LAN-direct (`${API_BIND_HOST:-0.0.0.0}:8000`, DD1) and the
+optional OIDC authentication gate is **disabled by default**, so the default deployment is
+unauthenticated on a trusted LAN by design; the documented loopback hardening is
+`API_BIND_HOST=127.0.0.1`. Enable OIDC before exposing the API beyond a trusted LAN
+(see [docs/infra.md](docs/infra.md#authentication-optional-oidc) and
+[docs/architecture.md](docs/architecture.md#dd3---optional-oidc-auth-gate-default-off-2026-12-16));
+an enabled but incomplete OIDC configuration fails closed (503 `auth_misconfigured` on
+protected API routes, WebSockets close 1008 before accept, public paths limited to
+health/readiness/auth/setup/static).
+When OIDC is disabled, the remaining gates are the loopback-only setup-token wizard, the
+trusted-`Host` allowlist, and per-session editor capability tokens; see
+[docs/infra.md](docs/infra.md#published-bind-dd1). Those default postures are documented
+design decisions, not by themselves new findings. Reports that demonstrate bypassing the
+remaining gates, the enabled OIDC gate (state/nonce/PKCE validation, id_token signature or
+claim checks, allowed-groups enforcement, session/CSRF enforcement, cookie flags), or
+exposure beyond a trusted LAN are welcome through the private channel above; the reporting
+path is unchanged.
 
 ## Supported versions
 
@@ -65,3 +75,6 @@ to list which versions receive security fixes.
 - Encryption at rest and who may reach the host are the operator's responsibility;
   see the Encryption and access section of
   [docs/data-governance.md](docs/data-governance.md#encryption-and-access).
+- Optional OIDC auth (when enabled) stores users/sessions in Postgres and keeps the
+  state-cookie HMAC key (`oidc_state.key`) on the config volume; auth settings are
+  environment-only and never persisted to `settings.json`.

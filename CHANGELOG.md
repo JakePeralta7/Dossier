@@ -9,13 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Authentication (optional OIDC): env-only authorization-code + PKCE gate
+  (default off, complete pass-through when disabled, DD1 posture unchanged),
+  `auth_users`/`auth_sessions` persistence with migration `0024` (sha256
+  session-token hash only, CSRF token, 12 h idle / 7 d absolute sessions),
+  session probe/login/callback/logout endpoints with signed state cookie,
+  discovery/JWKS id_token validation (RS256/384/512) and id_token-only allowed
+  groups, fail-closed misconfiguration (`auth_misconfigured`), API/WebSocket gate
+  with CSRF enforcement, SPA login screen plus signed-in identity/Logout, and
+  operator/security/architecture documentation.
 - Identity: faceprint seeds, fitted-bar auto-assign with derived seats and
   seat-cascade corrections (show-wide desired set, pagination, honest fitted
   bar); per-modality face and voice match thresholds, AS-norm and quality
   calibration for voice scoring, and face/voice identity suggestions in review.
 - Identity / first-run setup guards: setup endpoints gated by token and
   loopback checks, setup token minted per boot in memory, and budgeted
-  setup-token attempts. No OIDC provider integration is claimed here.
+  setup-token attempts. OIDC provider integration is covered by the
+  authentication entry above.
 - Health and readiness: canonical `/readyz` with a 2s bound and
   `Cache-Control: no-store`, setup- and S3-aware readiness responses, and
   `X-Request-ID` echo/generation on every response.

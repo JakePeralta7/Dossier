@@ -85,19 +85,21 @@ Voiceprints and faceprints are biometric templates:
 - The `api` port defaults to a **LAN-direct bind**
   (`${API_BIND_HOST:-0.0.0.0}:8000`, DD1): any device that can reach the host on the LAN
   (or VPN) can reach the app. Treat the LAN as the trust boundary; do not port-forward
-  this bind. There is no per-user authentication or multi-tenant isolation yet. If the
-  API is exposed beyond a trusted LAN, add authentication before exposure (copy Plogger's
-  Argon2 + server-side sessions + CSRF; do not invent a second scheme). Set
-  `API_BIND_HOST=127.0.0.1` for the loopback hardening profile (publish on the host's
-  loopback only); see `docs/infra.md` (Published bind (DD1)).
+  this bind. Per-user authentication is the optional OIDC gate, **disabled by default**
+  (enable it before exposing the API beyond a trusted LAN; see `docs/infra.md`,
+  Authentication (optional OIDC)). There are no per-user roles and no multi-tenant
+  isolation yet, and no local password accounts. Set `API_BIND_HOST=127.0.0.1` for the
+  loopback hardening profile (publish on the host's loopback only); see `docs/infra.md`
+  (Published bind (DD1)).
 - Only the `api` container publishes a port (LAN-direct by default as above; it
   also serves the browser editor at `/editor/`). Postgres and Valkey stay
   on the internal network.
 - The pinned third-party editor JavaScript now runs same-origin with full
   Dossier origin reach, unlike the former credential-less confined container.
-  That exposure is bounded by the trusted-LAN/no-auth model above and the sha256
-  pin on the editor build, and the iframe is deliberately unsandboxed because
-  the bridge needs DOM and `postMessage` access to it.
+  That exposure is bounded by the access model above (OIDC gate when enabled,
+  otherwise the trusted-LAN/no-auth default) and the sha256 pin on the editor
+  build, and the iframe is deliberately unsandboxed because the bridge needs
+  DOM and `postMessage` access to it.
 - The `migrate` service uses a DDL-capable role. `api` and both workers use a runtime role with no
   `CREATE`/`ALTER` rights. Keep `DOSSIER_MIGRATION_DATABASE_URL` out of the API environment.
 - Take a `pg_dump` before applying a migration to a non-empty database. Store backups with the same
@@ -108,6 +110,10 @@ Voiceprints and faceprints are biometric templates:
 - Job logs live under the episode/run directories, not in the database. They must not contain
   embeddings, raw audio, or full filesystem paths beyond the data roots.
 - `/health` and `/readyz` are unauthenticated but expose only liveness/readiness state.
+  When OIDC auth is enabled, the session/login/callback auth routes and `/api/setup/*`
+  are also public by design; they expose only auth state/redirects and (pre-setup, gated
+  by loopback + token) setup status. Auth logs never include client secrets, tokens or
+  authorization codes.
 - Do not attach masters or biometric samples to bug reports. A reproduction should use synthetic
   fixtures.
 

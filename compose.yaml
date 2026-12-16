@@ -37,7 +37,8 @@ x-hardening: &hardening
 # DOSSIER_S3_* env var in a local Compose override's `environment:` to force
 # an env override. Optional settings whose empty value is not harmless
 # (DOSSIER_VAD_MODEL_PATH, DOSSIER_VAD_ENERGY_FIXED_DB, DOSSIER_UI_DIR) are
-# likewise not passed.
+# likewise not passed. Optional OIDC auth settings (DOSSIER_OIDC_* and
+# DOSSIER_COOKIE_SECURE) are forwarded to api only, in the api service block.
 x-app-env: &app-env
   DOSSIER_ENV: "${DOSSIER_ENV:-dev}"
   # Password-free DSN; app/config.py injects the password from the file secret
@@ -291,6 +292,17 @@ services:
       target: runtime
     environment:
       <<: *app-env
+      # Optional OIDC auth gate, API-only on purpose: workers never serve
+      # authenticated routes, so the client secret stays out of their
+      # environments. Env-only (never settings.json); blank/default = off,
+      # and disabled auth is a complete pass-through (DD1 posture unchanged).
+      DOSSIER_OIDC_ENABLED: "${DOSSIER_OIDC_ENABLED:-false}"
+      DOSSIER_OIDC_ISSUER_URL: "${DOSSIER_OIDC_ISSUER_URL:-}"
+      DOSSIER_OIDC_CLIENT_ID: "${DOSSIER_OIDC_CLIENT_ID:-}"
+      DOSSIER_OIDC_CLIENT_SECRET: "${DOSSIER_OIDC_CLIENT_SECRET:-}"
+      DOSSIER_OIDC_REDIRECT_URI: "${DOSSIER_OIDC_REDIRECT_URI:-}"
+      DOSSIER_OIDC_ALLOWED_GROUPS: "${DOSSIER_OIDC_ALLOWED_GROUPS:-}"
+      DOSSIER_COOKIE_SECURE: "${DOSSIER_COOKIE_SECURE:-false}"
     secrets: *app-secrets
     <<: *hardening
     logging: *logging
@@ -473,8 +485,9 @@ volumes:
   # never backed up. Mounted at /data in api/worker/worker-gpu/filmcraft/
   # train; the bucket is the storage of record for every data root.
   workcache: {}
-  # Persisted operator settings: settings.json at /config (see
-  # app/config.py). Read-write in api only; read-only in worker/
-  # worker-gpu/filmcraft/train; never in postgres/migrate.
-  # Back it up together with pgdata (see the setup-wizard plan).
+  # Persisted operator settings: settings.json and auth state-cookie key
+  # oidc_state.key at /config (see app/config.py, app/core/oidc.py).
+  # Read-write in api only; read-only in worker/worker-gpu/filmcraft/train;
+  # never in postgres/migrate. Back it up together with pgdata (see
+  # docs/infra.md Backup and restore).
   config: {}

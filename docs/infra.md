@@ -44,8 +44,9 @@ Size the volume for the sum of the Tier 2 per-container cache caps (each cache-u
 enforces `DOSSIER_STORAGE_CACHE_MAX_BYTES` independently; 192 GiB at the 64 GiB default across
 `worker` + `worker-gpu` + `filmcraft`), plus headroom for api/train scratch on the same
 volume (up to train's scratch bound while a train job runs), or lower the caps per service. The `config` volume holds
-the persisted operator settings (`settings.json`) and the wizard-written S3 key files:
-read-write in `api` only, read-only in the workers/train. Back it up together with `pgdata`.
+the persisted operator settings (`settings.json`), the wizard-written S3 key files and,
+when OIDC auth is used, the `oidc_state.key` state-cookie HMAC key: read-write in `api`
+only, read-only in the workers/train. Back it up together with `pgdata`.
 
 `compose.storage.yaml` can bind the mutable volumes (`pgdata`, `valkeydata`, `uploads`,
 `workcache`) under `DOSSIER_DATA_HOST` (default `D:/Dossier`) when C: is small.
@@ -134,7 +135,10 @@ containers as **environment variables**: `compose.yaml`'s `x-app-env` anchor for
 non-optional runtime setting (with its `app/config.py` default) into `api`, `worker`,
 `worker-gpu`, `filmcraft` and `train`, so a value exported in the host shell (or set per
 service in a local Compose override) interpolates into the container environment; host-side
-processes read the same variables directly. It never forwards `POSTGRES_PASSWORD` (there is
+processes read the same variables directly. Optional OIDC auth settings are the deliberate
+exception: `compose.yaml` forwards `DOSSIER_OIDC_*` and `DOSSIER_COOKIE_SECURE` to the
+`api` service only (workers never serve authenticated routes, so the client secret stays
+out of their environments). It never forwards `POSTGRES_PASSWORD` (there is
 no such variable; the password is a file secret), `DOSSIER_TEST_DATABASE_URL` or
 `DOSSIER_MIGRATION_DATABASE_URL` — the migration URL, when a production override sets one,
 reaches only the `migrate` service (see [Database roles](#database-roles)). The operator
@@ -210,6 +214,13 @@ Key runtime settings:
 - `DOSSIER_EXPORT_TIMEOUT_S`, `DOSSIER_EXPORT_MAX_BYTES` — the export's inner deadline
   (default 3 h, inside the 4 h task timeout) and the size cap of a published deliverable
   (default 32 GiB)
+- Optional OIDC auth (API-only, env-only, default off): `DOSSIER_OIDC_ENABLED`
+  (`false`), `DOSSIER_OIDC_ISSUER_URL`, `DOSSIER_OIDC_CLIENT_ID`,
+  `DOSSIER_OIDC_CLIENT_SECRET` (optional for public PKCE clients),
+  `DOSSIER_OIDC_REDIRECT_URI`, `DOSSIER_OIDC_ALLOWED_GROUPS` (CSV; blank =
+  any authenticated subject) and `DOSSIER_COOKIE_SECURE` (`false`; `true`
+  always sets `Secure` on auth cookies). See
+  [Authentication (optional OIDC)](#authentication-optional-oidc).
 - `DOSSIER_EDITOR_TOKEN_SECRET`, `DOSSIER_EDITOR_TOKEN_TTL_S` - the editor session
   capability: an optional HMAC secret (unset = a random process-local secret, so
   sessions end at restart) and the token lifetime (default 12 h). The token is a
@@ -252,6 +263,78 @@ The Postgres password is a Compose file secret, not an environment value:
   point those variables at local key files.
 
 The secret path is overridable with `POSTGRES_PASSWORD_FILE=/path/to/file`.
+When OIDC auth is used, the state-cookie HMAC key lives on the same config volume at
+`/config/oidc_state.key` (created on first need, mode 0600, atomic); include it in the
+config-volume backup. See [Authentication (optional OIDC)](#authentication-optional-oidc).
+
+### Authentication (optional OIDC)
+
+Dossier includes an optional OIDC authorization-code + PKCE gate, **off by default**. With
+`DOSSIER_OIDC_ENABLED=false` the middleware is a complete pass-through (no cookies, headers
+or route changes) and the DD1 LAN-direct posture is untouched. Enable it to harden an
+instance reached by untrusted clients; keep network controls and TLS as well.
+
+Configuration is environment-only (never persisted to `settings.json`; Compose forwards the
+seven auth variables to `api` only, with safe defaults). The full variable table lives in
+[README.md](../README.md#authentication-optional-oidc); required when enabled are a
+non-blank issuer URL, client id and redirect URI, and the client secret is optional.
+
+- **Provider requirements.** Register the exact
+  `DOSSIER_OIDC_REDIRECT_URI` (for example
+  `https://dossier.example.test/api/auth/oidc/callback`) as an authorization-code client
+  with PKCE S256. Discovery is fetched from
+  `<DOSSIER_OIDC_ISSUER_URL>/.well-known/openid-configuration`; its `issuer` must match the
+  configured issuer and it must advertise the authorization, token and JWKS endpoints.
+  id_tokens must be signed with RS256, RS384 or RS512 and pass iss/aud/azp/exp/nbf/iat/sub/
+  nonce validation against the issuer JWKS. No TLS verification is disabled. If the
+  provider advertises a userinfo endpoint it is fetched fail-closed (display profile only;
+  it never overrides id_token claims or supplies groups).
+- **Allowed groups.** `DOSSIER_OIDC_ALLOWED_GROUPS` is a comma-separated list checked
+  against the validated id_token's `groups` claim before userinfo is fetched. A blank list
+  admits any authenticated subject; a missing or malformed `groups` claim is denied when a
+  list is configured (callback 403 `oidc_group_denied`).
+- **Sessions, CSRF and cookies.** Successful login persists `auth_users` and
+  `auth_sessions` (migration `0024`; raw session tokens are never stored, only their
+  sha256 hash) and sets the `dossier_session` cookie: HttpOnly, SameSite=Lax, Path=/,
+  max-age 7 days, `Secure` per `DOSSIER_COOKIE_SECURE`/request scheme. Sessions expire
+  after 12 h idle or 7 d absolute, with a 60 s touch throttle. Protected API mutations
+  require `X-CSRF-Token` matching the session-bound token (403 `csrf_invalid`); GETs are
+  exempt. The login flow uses a signed 5-minute `dossier_oidc_state` cookie and validates
+  `next` as a local path only.
+- **Reverse proxy / TLS guidance.** When TLS terminates at a reverse proxy and the API
+  itself sees plain HTTP, set `DOSSIER_COOKIE_SECURE=true` so auth cookies always carry
+  `Secure` regardless of the scheme the API observes; serve the app over HTTPS only in
+  that case. With `DOSSIER_COOKIE_SECURE=false` (default) cookies are marked `Secure` only
+  when the request scheme seen by the API is https. Add the public hostname to
+  `DOSSIER_TRUSTED_HOSTS` as usual for non-loopback hosts.
+- **State key and backup.** The state-cookie HMAC key is created on first login/callback
+  need at `<config_dir>/oidc_state.key` (32 random bytes, atomic `O_EXCL` create, mode
+  0600; parent config dir must exist). In Compose that is `/config/oidc_state.key` on the
+  `config` volume, read-write in `api` only. Include it in the config-volume backup with
+  `settings.json` and the S3 key files; losing it only invalidates in-flight 5-minute
+  state cookies, not database sessions.
+- **Setup wizard.** `AuthGateMiddleware` sits after `SetupGateMiddleware` and
+  `/api/setup/*` is public, so the first-run wizard works without a login; protected API
+  and WebSocket routes are gated once setup completes.
+- **Misconfiguration fails closed.** If `DOSSIER_OIDC_ENABLED=true` but issuer URL,
+  client id or redirect URI is blank, protected API routes answer 503
+  `auth_misconfigured` and WebSockets close 1008 before accept; the session probe
+  `GET /api/auth/session` answers 200 `{auth_enabled: true, authenticated: false}`, login
+  answers 503, and the startup warning lists the missing setting names only (never
+  values). Other error codes: protected API 401 `auth_required`, 403 `csrf_invalid`;
+  session lookup failure 503 `auth_unavailable`; login discovery failure 502
+  `oidc_discovery_failed`; callback 400 `oidc_invalid_state`, 401 `oidc_invalid_token`,
+  403 `oidc_group_denied`, 502 `oidc_unavailable`, 503 `auth_unavailable`; disabled
+  auth routes 404 `oidc_not_configured`. Session lookup errors fail closed too.
+- **Users and limits.** Users are auto-provisioned by immutable `(issuer, subject)` with
+  `email`/`name`/`preferred_username` refreshed per login. Every admitted user has full
+  application access; per-user roles/authorization are not implemented in this phase.
+  There are no local passwords. `POST /api/auth/logout` deletes only the local session and
+  clears the cookie (204); the provider session is untouched.
+- **UI behavior.** When auth is enabled and the session is unauthenticated the SPA shows a
+  sign-in screen with a single "Continue with single sign-on" link to
+  `/api/auth/oidc/login?next=...`; when authenticated the shell shows the user identity
+  and Logout. With auth disabled the UI is unchanged.
 
 ### Image pinning
 
@@ -401,11 +484,14 @@ in-container uvicorn `--host 0.0.0.0` is unchanged, as is the Compose
 healthcheck, which probes `127.0.0.1` inside the container).
 
 **Trusted-LAN warning.** Any device that can reach the host on the LAN
-can reach the app. There is no per-user authentication (auth is
-deferred — see architecture.md): the gates that remain are the
+can reach the app. Per-user authentication is the optional OIDC gate
+and is **disabled by default** (see
+[Authentication (optional OIDC)](#authentication-optional-oidc) and
+DD3 in architecture.md); with it off the gates that remain are the
 setup-token wizard before first configuration, the trusted-`Host`
 allowlist, and per-session editor capability tokens. Treat the LAN
-(or VPN) as the trust boundary; do not port-forward this bind.
+(or VPN) as the trust boundary and do not port-forward this bind; enable
+OIDC before exposing the API beyond a trusted LAN.
 
 Loopback hardening profile — publish on the host's loopback only:
 
@@ -739,10 +825,11 @@ docker compose -f compose.yaml -f compose.dev.yaml up -d
 
 Back up `pgdata`, the `config` volume and the bucket **together, consistently**: the bucket
 holds every data root (masters, models, runs, exports, resources) and the config volume holds
-the S3 endpoint/bucket settings and key files the database rows assume. Restoring `pgdata`
-without the config volume silently reopens first-run setup against a populated bucket (the
-wizard probes and warns instead of overwriting — completing it re-points the app at that
-bucket). The `workcache` volume is derived/ephemeral scratch and is never backed up.
+the S3 endpoint/bucket settings and key files the database rows assume (plus
+`oidc_state.key` when OIDC auth is used — losing it only invalidates in-flight 5-minute
+login state cookies). Restoring `pgdata` without the config volume silently reopens
+first-run setup against a populated bucket (the wizard probes and warns instead of
+overwriting — completing it re-points the app at that bucket). The `workcache` volume is derived/ephemeral scratch and is never backed up.
 
 The `pg_dump`/`pg_restore` procedure above was re-proved end to end by the DT9
 scratch restore drill (throwaway containers, boot + `/readyz` + spot queries

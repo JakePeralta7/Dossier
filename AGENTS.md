@@ -147,6 +147,17 @@ the unfrozen `uv sync --extra dev` in Commands is the local dev setup.
   environment variables (defaults in `app/config.py`); operator S3
   settings persist via the setup wizard on the `config` volume. Never
   commit secrets.
+- Optional OIDC auth is environment-only and default OFF
+  (`DOSSIER_OIDC_ENABLED`, issuer URL, client id, optional client secret,
+  redirect URI, allowed-groups CSV, `DOSSIER_COOKIE_SECURE`; forwarded to
+  `api` only, never in `PERSISTED_FIELDS`/`settings.json`). Disabled is a
+  complete gate pass-through (DD1 unchanged); enabled but missing required
+  settings fails closed (503 `auth_misconfigured` on protected API routes,
+  WebSocket 1008). Persistence is
+  `auth_users` (unique issuer+subject) and `auth_sessions` (sha256 token
+  hash + CSRF token) added by migration `0024`; no local passwords and no
+  roles. The state-cookie HMAC key is `<config_dir>/oidc_state.key` on the
+  config volume. The Verification test-database route below is unchanged.
 - Ruff: `line-length = 100`, target `py314` (`pyproject.toml`). Mypy:
   Python 3.14, `check_untyped_defs`, pydantic plugin.
 

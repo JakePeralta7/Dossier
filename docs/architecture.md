@@ -521,9 +521,11 @@ Compose is the only runtime (see [infra.md](infra.md)). DT10 close-out:
 - Only `api` publishes a port. Its host bind defaults to LAN-direct
   (`${API_BIND_HOST:-0.0.0.0}:8000`, DD1); `API_BIND_HOST=127.0.0.1`
   selects the loopback hardening profile. Reachability is not
-  authentication: there is no per-user auth yet (see Deferred
-  decisions), and LAN access still passes the trusted-`Host` allowlist
-  and — during first-run setup — the loopback-only wizard gate.
+  authentication: per-user auth is the optional OIDC gate, disabled by
+  default (DD3), so out of the box the remaining gates are the
+  trusted-`Host` allowlist and — during first-run setup — the
+  loopback-only wizard gate. Enable OIDC before exposing beyond a
+  trusted LAN.
 - Every app service (`api`, `worker`, `worker-gpu`, `filmcraft`,
   `train`, one-shot `migrate`) runs a read-only rootfs with
   `cap_drop: [ALL]` + `no-new-privileges` and a size-bounded
@@ -576,6 +578,59 @@ Compose is the only runtime (see [infra.md](infra.md)). DT10 close-out:
   future breaking change needing its own consumer census and an
   estate-wide flip, not a cleanup. Landed in DT2 (`3c85208`).
 - **Date.** 2026-12-15 (ruled during DT2).
+
+### DD3 - Optional OIDC auth gate, default off (2026-12-16)
+
+- **Context.** DD1 makes the LAN/VPN reachability boundary the default
+  posture, with no per-user authentication. Exposing Dossier beyond a
+  trusted LAN needs an authentication gate without changing the default
+  LAN workflow or letting persisted settings.json alter auth.
+- **Decision.** Add an optional provider-agnostic OIDC authorization-code +
+  PKCE (S256) gate configured only through environment variables
+  (`DOSSIER_OIDC_ENABLED` default `false`, issuer URL, client id, optional
+  client secret, redirect URI, CSV allowed groups, `DOSSIER_COOKIE_SECURE`
+  default `false`). These fields are never in `PERSISTED_FIELDS`.
+  Disabled auth is a complete middleware bypass (no cookies, headers or
+  route changes), preserving DD1. Enabled, `AuthGateMiddleware` sits
+  after `SetupGateMiddleware`: `/health`, `/readyz`, the auth
+  session/login/callback routes, `/api/setup/*` and non-API static/SPA
+  paths stay public; other `/api/*` routes require a valid
+  `dossier_session` cookie (401 `auth_required`) and mutating
+  `POST`/`PUT`/`PATCH`/`DELETE` requests require a matching
+  `X-CSRF-Token` (403 `csrf_invalid`); `/ws/*` closes missing/invalid
+  sessions with 1008 before accept. Discovery must echo the configured
+  issuer and advertise required endpoints; PKCE always S256; id_tokens
+  are verified against the issuer JWKS with an RS256/RS384/RS512
+  allowlist and iss/aud/azp/exp/nbf/iat/sub/nonce checks. Allowed groups
+  are evaluated from the validated id_token only (before and independent
+  of userinfo); userinfo is merged fail-closed when advertised and never
+  overrides id_token claims or supplies groups. Cookies are HttpOnly,
+  SameSite=Lax, Path=/ (session max-age 7 d; 5-minute signed
+  `dossier_oidc_state`); `Secure` is true always when configured, else
+  only for https requests. Sessions persist in `auth_sessions` (sha256
+  token hash only, CSRF token, idle 12 h, absolute max 7 d, touch
+  throttle 60 s); users auto-provision into `auth_users` keyed by unique
+  immutable `(issuer, subject)` with profile email/name/preferred_username
+  refreshed per login; migration `0024` adds both tables. The state-cookie
+  HMAC key is a random 32-byte file `<config_dir>/oidc_state.key`
+  (atomic create, mode 0600) on the config volume. Enabled but incomplete
+  config (missing issuer/client id/redirect URI) fails closed: protected
+  API routes answer 503 `auth_misconfigured` (WebSockets close 1008 before
+  accept), the session probe reports
+  `auth_enabled: true, authenticated: false`, login answers 503, and the
+  startup warning names missing setting names only. Endpoints:
+  `GET /api/auth/session`, `GET /api/auth/oidc/login?next=`,
+  `GET /api/auth/oidc/callback`, `POST /api/auth/logout` (204), with the
+  house `{code, detail}` error envelope.
+- **Consequences.** Default LAN behavior and the DD1 bind are unchanged;
+  enabling OIDC is the documented hardening path before untrusted
+  exposure. Any admitted user has full application access (no roles in
+  phase 1), there are no local passwords, logout is local-only (the
+  provider session is untouched), and the state key belongs in the config
+  volume backup (losing it only invalidates in-flight state cookies).
+  The gate does not replace TLS or network controls; see
+  `docs/infra.md` (Authentication (optional OIDC)).
+- **Date.** 2026-12-16.
 
 ## Current state
 
@@ -633,7 +688,9 @@ and run/model uploads.
 
 Operator configuration is not an env file: there is none, and the app never reads one.
 Background knobs arrive as environment variables (host shell / Compose interpolation into
-`x-app-env`, with `app/config.py` defaults). The operator S3 settings persist in
+`x-app-env`, with `app/config.py` defaults). Optional OIDC auth settings are env-only too
+(forwarded to the `api` service only) and can never be enabled from `settings.json`. The
+operator S3 settings persist in
 `settings.json` on the `config` volume (env vars override the file when set), written by the
 first-run setup wizard: with no completion marker the API boots into setup mode — `/health`
 200, `/readyz` 503 degraded (canonical `checks.setup` = `not_configured`,
@@ -644,11 +701,12 @@ probes the bucket settings. See [storage.md](storage.md#persisted-operator-setti
 
 ## Deferred decisions
 
-Auth is deferred for v1. The published bind now defaults to LAN-direct
-(DD1, see Container and bind posture above), so LAN/VPN reachability is
-the trust boundary until auth lands — it is not a substitute for it. If
-the API is exposed beyond a trusted LAN, copy Plogger's Argon2 +
-server-side sessions + CSRF rather than inventing a second scheme. Single GPU (`gpu:0`) for v1.
+Per-user authorization (roles, per-show access) is deferred: the optional
+OIDC gate (DD3) authenticates users only and grants every provisioned user
+full application access; there are no local password accounts and no
+provider logout propagation. With OIDC disabled (the default), LAN/VPN
+reachability remains the trust boundary under DD1 — enable OIDC and TLS
+before exposing the API beyond a trusted LAN. Single GPU (`gpu:0`) for v1.
 Face identity defaults to the bundled Apache-2.0 SFace backend; ArcFace is optional and
 non-commercial. Seats plus manual mapping remain the v1 path.
 Speech recognition is local (faster-whisper default, sherpa-onnx fallback) and writes

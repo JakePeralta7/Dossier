@@ -11,9 +11,11 @@ editor at `/editor/` and runs FilmCraft CLI build jobs; see
 
 ## Run
 
-> **Warning — LAN-direct bind, no per-user authentication.** The `api` port defaults to a
-> LAN-direct bind (`${API_BIND_HOST:-0.0.0.0}:8000`, DD1): any device that can reach the host
-> on the LAN (or VPN) can reach the app, and Dossier has no per-user authentication yet.
+> **Warning — LAN-direct bind, no per-user authentication by default.** The `api` port
+> defaults to a LAN-direct bind (`${API_BIND_HOST:-0.0.0.0}:8000`, DD1): any device that can
+> reach the host on the LAN (or VPN) can reach the app, and Dossier has no per-user
+> authentication unless you enable the optional OIDC gate (off by default, so the current
+> LAN behavior is unchanged; see [Authentication (optional OIDC)](#authentication-optional-oidc)).
 > Treat the LAN as the trust boundary and do not port-forward this bind. To publish on the
 > host's loopback only instead, set `API_BIND_HOST=127.0.0.1` before bringing the stack up:
 >
@@ -73,6 +75,83 @@ docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml up -d
 Episodes are created by uploading files; masters are PUT into the bucket on
 ingest, while analysis and labels live in the bucket workspace. See
 [docs/storage.md](docs/storage.md).
+
+## Authentication (optional OIDC)
+
+Dossier ships an optional OpenID Connect authorization-code + PKCE gate. It is **disabled by
+default**: with `DOSSIER_OIDC_ENABLED=false` the gate is a complete pass-through (no
+cookies, headers or route changes) and the DD1 LAN-direct posture above is unchanged. Enable
+it to harden an instance that will be reached by untrusted clients; it is not a substitute
+for network controls.
+
+Auth settings are **environment-only** (never written to `settings.json`) and Compose
+forwards them to the `api` service only, so the client secret never reaches worker
+containers. Compose interpolates them from the host shell with the defaults below:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DOSSIER_OIDC_ENABLED` | `false` | Enables the OIDC auth gate. Off = unchanged unauthenticated LAN behavior (DD1). |
+| `DOSSIER_OIDC_ISSUER_URL` | empty | Provider issuer URL; discovery is fetched at `<issuer>/.well-known/openid-configuration` and its `issuer` must match exactly. Required when enabled. |
+| `DOSSIER_OIDC_CLIENT_ID` | empty | OIDC client id. Required when enabled. |
+| `DOSSIER_OIDC_CLIENT_SECRET` | empty | Optional confidential-client secret; blank for public PKCE clients. Never logged. |
+| `DOSSIER_OIDC_REDIRECT_URI` | empty | Exact callback URL registered with the provider, e.g. `https://dossier.example.test/api/auth/oidc/callback`. Required when enabled. |
+| `DOSSIER_OIDC_ALLOWED_GROUPS` | empty | Comma-separated allowed groups, evaluated from the validated id_token's `groups` claim only. Blank permits any authenticated subject. |
+| `DOSSIER_COOKIE_SECURE` | `false` | `true` always sets the `Secure` flag on auth cookies; `false` sets it only when the request scheme is `https`. Set `true` behind a TLS-terminating reverse proxy. |
+
+Example local override (generic provider values only):
+
+```bash
+DOSSIER_OIDC_ENABLED=true \
+DOSSIER_OIDC_ISSUER_URL=https://idp.example.test/realms/dossier \
+DOSSIER_OIDC_CLIENT_ID=dossier \
+DOSSIER_OIDC_CLIENT_SECRET='<client-secret>' \
+DOSSIER_OIDC_REDIRECT_URI=https://dossier.example.test/api/auth/oidc/callback \
+DOSSIER_OIDC_ALLOWED_GROUPS=dossier-operators \
+DOSSIER_COOKIE_SECURE=true \
+docker compose -f compose.yaml -f compose.dev.yaml up -d
+```
+
+Enabling requires `DOSSIER_OIDC_ENABLED=true` plus non-blank issuer URL, client id and
+redirect URI (the secret is optional). A misconfigured enabled auth **fails closed**:
+protected API routes answer 503 `auth_misconfigured` (WebSockets close 1008 before
+accept), the session probe answers 200 with `auth_enabled: true, authenticated: false`,
+login answers 503, and the startup warning names only the missing setting names.
+
+Endpoints and behavior:
+
+- `GET /api/auth/session` returns `{auth_enabled, authenticated, user, csrf_token}`
+  (public probe).
+- `GET /api/auth/oidc/login?next=<local path>` redirects to the issuer with PKCE S256 and a
+  signed 5-minute `dossier_oidc_state` cookie. `next` must be an absolute local path;
+  anything else becomes `/`.
+- `GET /api/auth/oidc/callback` clears the state cookie, exchanges the code, validates the
+  id_token against the issuer JWKS (RS256/RS384/RS512 allowlist; iss/aud/azp/exp/nbf/iat/sub/
+  nonce), enforces allowed groups from the validated id_token, merges userinfo fail-closed
+  only when advertised, sets the `dossier_session` cookie and redirects to the validated
+  `next`. Errors use the house `{code, detail}` envelope: 400 `oidc_invalid_state`,
+  401 `oidc_invalid_token`, 403 `oidc_group_denied`, 502 `oidc_discovery_failed` or
+  `oidc_unavailable`, 503 `auth_unavailable`; a disabled auth surface answers 404
+  `oidc_not_configured`.
+- `POST /api/auth/logout` deletes the local session and clears the cookie (204); it is
+  local-only and does not end the provider session.
+- When enabled, all `/api/*` routes except health, readiness, the auth session/login/callback
+  routes and `/api/setup/*` require a valid session (401 `auth_required`), and mutating
+  `POST`/`PUT`/`PATCH`/`DELETE` requests require `X-CSRF-Token` matching the session
+  (403 `csrf_invalid`). `/ws/*` closes invalid or missing sessions with 1008 before
+  accept. Static/SPA paths stay public; the SPA shows a sign-in screen when auth is enabled
+  and unauthenticated, and the signed-in identity with Logout in the shell.
+- Sessions live in Postgres (`auth_sessions`, sha256 token hash only, 12 h idle / 7 d
+  absolute, 60 s touch throttle); users are auto-provisioned by immutable
+  `(issuer, subject)` into `auth_users` with full application access. There are no local
+  passwords and no per-user roles in this phase. Migration `0024` adds both tables.
+- The state-cookie HMAC key is generated on first login/callback need at
+  `<config_dir>/oidc_state.key` (32 random bytes, mode 0600, atomic create) on the config
+  volume. Back it up with the config volume; losing it only invalidates in-flight 5-minute
+  state cookies.
+
+See [docs/architecture.md](docs/architecture.md#dd3---optional-oidc-auth-gate-default-off-2026-12-16) and
+[docs/infra.md](docs/infra.md#authentication-optional-oidc) for the design and operator
+notes.
 
 ## Develop
 
