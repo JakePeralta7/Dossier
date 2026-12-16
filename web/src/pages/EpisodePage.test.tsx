@@ -4,7 +4,9 @@ import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { HttpResponse, http } from "msw";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { describe, expect, it } from "vitest";
-import type { EpisodeDetail, Job, Season, SpeakerTurn } from "../api/types";
+import type { EpisodeDetail, FaceTrack, Job, Season, SpeakerTurn } from "../api/types";
+import { resolveWidgetSlots } from "../core/registry";
+import { expectNoSeriousAxeViolations } from "../test/axe";
 import {
   EPISODE_ID,
   makeEpisode,
@@ -13,6 +15,7 @@ import {
   makePersonStats,
   makeSeason,
   makeSource,
+  makeTrack,
   makeTurn,
   NEW_EPISODE_ID,
   SEASON_ID,
@@ -21,7 +24,7 @@ import {
 } from "../test/fixtures";
 import { renderWithQuery as render } from "../test/query";
 import { server } from "../test/server";
-import { EpisodePage } from "./EpisodePage";
+import { EPISODE_WORKSPACE_SLOTS, EpisodePage, type EpisodeWorkspaceContext } from "./EpisodePage";
 
 interface MoveCall {
   episodeId: string;
@@ -43,6 +46,7 @@ function serveEpisodeApi({
   exportFails = false,
   deleteFails = false,
   turns = [],
+  tracks = [],
   stats = makeEpisodeStats({ persons: [] }),
   episode = makeEpisode(),
   seasons = [],
@@ -52,6 +56,7 @@ function serveEpisodeApi({
   exportFails?: boolean;
   deleteFails?: boolean;
   turns?: SpeakerTurn[];
+  tracks?: FaceTrack[];
   stats?: ReturnType<typeof makeEpisodeStats>;
   episode?: EpisodeDetail;
   seasons?: Season[];
@@ -98,7 +103,7 @@ function serveEpisodeApi({
       return HttpResponse.json(source);
     }),
     http.get("/api/episodes/:id/tracks", () =>
-      HttpResponse.json({ items: [], total: 0, limit: 500, offset: 0 }),
+      HttpResponse.json({ items: tracks, total: tracks.length, limit: 500, offset: 0 }),
     ),
     http.get("/api/episodes/:id/stats", () => HttpResponse.json(stats)),
     http.get("/api/episodes/:id/turns", ({ request }) => {
@@ -228,6 +233,108 @@ async function flushLoads(): Promise<void> {
     for (let i = 0; i < 50; i += 1) await Promise.resolve();
   });
 }
+
+describe("EpisodePage workspace slots", () => {
+  it("renders workspace panels in declared slot order with a11y contracts", async () => {
+    serveEpisodeApi({
+      jobs: [
+        makeJob({
+          id: "job-faces",
+          kind: "detect_faces",
+          status: "running",
+          progress: 0.5,
+          episode_id: EPISODE_ID,
+        }),
+      ],
+    });
+    renderEpisodePage();
+    await waitForEpisode();
+
+    const slots = resolveWidgetSlots(EPISODE_WORKSPACE_SLOTS, {} as EpisodeWorkspaceContext);
+    expect(slots.map((slot) => slot.id)).toEqual([
+      "pipeline",
+      "analysis",
+      "timeline",
+      "stats",
+      "transcript",
+      "faces",
+    ]);
+    expect(slots.map((slot) => slot.label)).toEqual([
+      "Pipeline",
+      "Analysis",
+      "Timeline",
+      "Statistics",
+      "Transcript",
+      "Face gallery",
+    ]);
+    for (const slot of slots) {
+      expect(slot.a11y.headingLevel).toBe(2);
+      expect(slot.a11y.keyboard).toEqual([]);
+      expect(slot.a11y.motion).toBe("respects-reduced-motion");
+      expect(["polite", "assertive", "none"]).toContain(slot.a11y.liveRegion);
+    }
+    expect(slots.find((slot) => slot.id === "analysis")?.a11y.liveRegion).toBe("assertive");
+    expect(slots.find((slot) => slot.id === "transcript")?.a11y.liveRegion).toBe("assertive");
+    expect(slots.find((slot) => slot.id === "timeline")?.a11y.liveRegion).toBe("none");
+
+    const headings = slots.map((slot) =>
+      screen.getByRole("heading", { level: 2, name: slot.label }),
+    );
+    for (let index = 1; index < headings.length; index += 1) {
+      expect(
+        headings[index - 1]?.compareDocumentPosition(headings[index] as Node) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+  });
+
+  it("feeds one EpisodePage seek into Timeline and FaceGallery", async () => {
+    const user = userEvent.setup();
+    const track = makeTrack({
+      id: "track-1",
+      source_id: "source-mic",
+      cluster: "mic:c1",
+      start_s: 30,
+      end_s: 40,
+    });
+    serveEpisodeApi({
+      tracks: [track],
+      turns: [
+        makeTurn({
+          id: "turn-1",
+          cluster: "SPEAKER_00",
+          start_s: 10,
+          end_s: 20,
+        }),
+      ],
+    });
+    renderEpisodePage();
+    await waitForEpisode();
+
+    const progress = await screen.findByRole("progressbar", { name: "Playback position" });
+    expect(progress).toHaveAttribute("aria-valuenow", "0");
+
+    const faceTile = screen
+      .getAllByRole("button", { name: /Face 1/ })
+      .find((button) => !button.hasAttribute("aria-label"));
+    expect(faceTile).toBeDefined();
+    await user.click(faceTile as HTMLElement);
+    expect(progress).toHaveAttribute("aria-valuenow", "35");
+
+    await user.click(
+      screen.getByRole("button", { name: "Speaker turn (Unknown speaker) from 0:10 to 0:20" }),
+    );
+    expect(progress).toHaveAttribute("aria-valuenow", "15");
+  });
+
+  it("finds no serious or critical axe violations on the episode workspace", async () => {
+    serveEpisodeApi();
+    renderEpisodePage();
+    await waitForEpisode();
+    await screen.findByRole("heading", { level: 2, name: "Statistics" });
+    await expectNoSeriousAxeViolations(document.body);
+  });
+});
 
 describe("EpisodePage header actions", () => {
   it("links to the in-app editor route in the same tab beside Identity review", async () => {

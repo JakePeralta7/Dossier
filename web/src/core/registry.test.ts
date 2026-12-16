@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { routeFeatures } from "./features";
 import {
+  hasActiveJobs,
   matchRouteFeature,
   navFeatures,
+  POLL_WHILE_ACTIVE,
+  pollWhileActive,
   type RouteFeature,
   resolveNavSectionFeature,
+  resolveWidgetSlots,
+  type WidgetA11yContract,
+  type WidgetSlot,
 } from "./registry";
 
 const descriptorSources = import.meta.glob("../features/*/route.tsx", {
@@ -181,11 +187,75 @@ describe("route registry contract", () => {
       if (feature.queryPreset.poll) {
         expect(feature.queryPreset.poll.intervalMs, feature.id).toBeGreaterThan(0);
         expect(feature.queryPreset.poll.target.length, feature.id).toBeGreaterThan(0);
+        if (feature.queryPreset.poll.idleIntervalMs !== undefined) {
+          expect(
+            feature.queryPreset.poll.idleIntervalMs === false ||
+              (typeof feature.queryPreset.poll.idleIntervalMs === "number" &&
+                feature.queryPreset.poll.idleIntervalMs > 0),
+            feature.id,
+          ).toBe(true);
+        }
       }
     }
     expect(byId.jobs.queryPreset.poll?.intervalMs).toBe(4000);
     expect(byId.episode.queryPreset.poll?.intervalMs).toBe(2500);
     expect(byId.mapping.queryPreset.poll?.intervalMs).toBe(2500);
     expect(byId.settings.queryPreset.poll?.intervalMs).toBe(2000);
+  });
+
+  it("shares poll-while-active presets between route metadata and query hooks", () => {
+    expect(POLL_WHILE_ACTIVE.jobsList).toEqual({ intervalMs: 4000, idleIntervalMs: 10_000 });
+    expect(POLL_WHILE_ACTIVE.episodeJobs).toEqual({ intervalMs: 2500, idleIntervalMs: false });
+    expect(byId.jobs.queryPreset.poll?.intervalMs).toBe(POLL_WHILE_ACTIVE.jobsList.intervalMs);
+    expect(byId.jobs.queryPreset.poll?.idleIntervalMs).toBe(
+      POLL_WHILE_ACTIVE.jobsList.idleIntervalMs,
+    );
+    expect(byId.episode.queryPreset.poll?.intervalMs).toBe(
+      POLL_WHILE_ACTIVE.episodeJobs.intervalMs,
+    );
+    expect(byId.episode.queryPreset.poll?.idleIntervalMs).toBe(
+      POLL_WHILE_ACTIVE.episodeJobs.idleIntervalMs,
+    );
+    expect(byId.jobs.queryPreset.poll?.condition).toMatch(/auto-appear/);
+    expect(byId.episode.queryPreset.poll?.condition).toBe("queued or running jobs present");
+  });
+
+  it("resolves active/idle cadence and detects queued/running jobs", () => {
+    expect(pollWhileActive(POLL_WHILE_ACTIVE.episodeJobs, true)).toBe(2500);
+    expect(pollWhileActive(POLL_WHILE_ACTIVE.episodeJobs, false)).toBe(false);
+    expect(pollWhileActive(POLL_WHILE_ACTIVE.jobsList, true)).toBe(4000);
+    expect(pollWhileActive(POLL_WHILE_ACTIVE.jobsList, false)).toBe(10_000);
+    expect(hasActiveJobs(undefined)).toBe(false);
+    expect(hasActiveJobs([])).toBe(false);
+    expect(hasActiveJobs([{ status: "succeeded" }, { status: "failed" }])).toBe(false);
+    expect(hasActiveJobs([{ status: "queued" }])).toBe(true);
+    expect(hasActiveJobs([{ status: "succeeded" }, { status: "running" }])).toBe(true);
+  });
+});
+
+describe("widget slot composition", () => {
+  const a11y: WidgetA11yContract = {
+    headingLevel: 2,
+    keyboard: [],
+    motion: "none",
+    liveRegion: "none",
+  };
+
+  it("filters gated slots and orders survivors without mutating declarations", () => {
+    const slots: WidgetSlot<{ enabled: boolean }>[] = [
+      { id: "late", label: "Late", order: 20, a11y },
+      { id: "gated", label: "Gated", order: 15, when: (ctx) => ctx.enabled, a11y },
+      { id: "early", label: "Early", order: 10, a11y },
+    ];
+    expect(resolveWidgetSlots(slots, { enabled: false }).map((slot) => slot.id)).toEqual([
+      "early",
+      "late",
+    ]);
+    expect(resolveWidgetSlots(slots, { enabled: true }).map((slot) => slot.id)).toEqual([
+      "early",
+      "gated",
+      "late",
+    ]);
+    expect(slots.map((slot) => slot.id)).toEqual(["late", "gated", "early"]);
   });
 });

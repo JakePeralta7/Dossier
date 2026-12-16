@@ -1,4 +1,4 @@
-import type { RouteFeature } from "../../core/registry";
+import { POLL_WHILE_ACTIVE, type RouteFeature } from "../../core/registry";
 
 export const episodeRoute: RouteFeature = {
   id: "episode",
@@ -11,7 +11,12 @@ export const episodeRoute: RouteFeature = {
   queryPreset: {
     id: "episode-workspace",
     keyRoots: ["episodes", "shows"],
-    poll: { intervalMs: 2500, target: "episodes.jobs" },
+    poll: {
+      intervalMs: POLL_WHILE_ACTIVE.episodeJobs.intervalMs,
+      idleIntervalMs: POLL_WHILE_ACTIVE.episodeJobs.idleIntervalMs,
+      target: "episodes.jobs",
+      condition: "queued or running jobs present",
+    },
     overrides: [{ query: "episodes.transcript", retry: false }],
   },
   a11y: {

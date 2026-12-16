@@ -1,5 +1,5 @@
 import { ListChecks } from "lucide-react";
-import type { RouteFeature } from "../../core/registry";
+import { POLL_WHILE_ACTIVE, type RouteFeature } from "../../core/registry";
 
 export const jobsRoute: RouteFeature = {
   id: "jobs",
@@ -17,7 +17,13 @@ export const jobsRoute: RouteFeature = {
   queryPreset: {
     id: "jobs-list",
     keyRoots: ["jobs"],
-    poll: { intervalMs: 4000, target: "jobs.list" },
+    poll: {
+      intervalMs: POLL_WHILE_ACTIVE.jobsList.intervalMs,
+      idleIntervalMs: POLL_WHILE_ACTIVE.jobsList.idleIntervalMs,
+      target: "jobs.list",
+      condition:
+        "queued or running jobs present; slow idle discovery tier keeps auto-appear prompt",
+    },
   },
   a11y: {
     headingLevel: 1,

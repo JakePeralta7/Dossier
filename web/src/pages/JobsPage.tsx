@@ -20,6 +20,7 @@ import { operatorMessage } from "../api/errors";
 import { formatDateTime, isEpisodeUuid, jobStatusLabel } from "../api/format";
 import { QUERY_KEYS } from "../api/query-keys";
 import type { Job, JobStatus, Page } from "../api/types";
+import { hasActiveJobs, POLL_WHILE_ACTIVE, pollWhileActive } from "../core/registry";
 import {
   formatJobDuration,
   formatRelativeTime,
@@ -55,7 +56,12 @@ export function JobsPage() {
   const jobsQuery = useQuery({
     queryKey: QUERY_KEYS.jobs.list(filters),
     queryFn: ({ signal }) => api.listJobs(filters, signal),
-    refetchInterval: 4000,
+    // Two-tier poll-while-active preset: 4s while any listed job is
+    // queued/running, 10s slow discovery tier when idle so the "New jobs
+    // appear here automatically while this page is open." promise stays true
+    // for jobs started elsewhere (other tabs/episodes/pages).
+    refetchInterval: (query) =>
+      pollWhileActive(POLL_WHILE_ACTIVE.jobsList, hasActiveJobs(query.state.data?.items)),
   });
   const jobs = jobsQuery.data?.items ?? [];
   const total = jobsQuery.data?.total ?? 0;

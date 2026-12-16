@@ -31,12 +31,21 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { type ChangeEvent, lazy, Suspense, useEffect, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import { formatDateTime, formatDuration } from "../api/format";
 import { QUERY_KEYS } from "../api/query-keys";
 import type { Episode, Season } from "../api/types";
+import { resolveWidgetSlots, type WidgetA11yContract, type WidgetSlot } from "../core/registry";
 import { formatRelativeTime } from "../features/timeline/jobPresentation";
 
 // Tab panels load on first open, after the ShowPage route chunk itself: the
@@ -51,6 +60,66 @@ const ShowStatsPanel = lazy(() =>
     default: module.ShowStatsPanel,
   })),
 );
+/** Render context for the ShowPage tab slots (episodes panel is page-owned JSX). */
+export interface ShowTabRenderContext {
+  showId: string;
+  seasons: Season[];
+  episodesPanel: ReactNode;
+}
+
+/** Declared ShowPage tab slot: keepMounted preserves the prior panel semantics. */
+export interface ShowTabSlot extends WidgetSlot<ShowTabRenderContext> {
+  keepMounted: boolean;
+  render: (context: ShowTabRenderContext) => ReactNode;
+}
+
+const SHOW_TAB_A11Y: WidgetA11yContract = {
+  headingLevel: 2,
+  keyboard: ["tabs"],
+  motion: "none",
+  liveRegion: "none",
+};
+
+/**
+ * Ordered ShowPage tab slots. TabList items, panels and their keepMounted/lazy
+ * boundaries all derive from this list; Episodes stays mounted so search text
+ * and results survive switching tabs, while Resources/Stats stay lazy and
+ * unmounted until opened.
+ */
+export const SHOW_TAB_SLOTS: readonly ShowTabSlot[] = [
+  {
+    id: "episodes",
+    label: "Episodes",
+    order: 10,
+    keepMounted: true,
+    a11y: SHOW_TAB_A11Y,
+    render: (context) => context.episodesPanel,
+  },
+  {
+    id: "resources",
+    label: "Resources",
+    order: 20,
+    keepMounted: false,
+    a11y: SHOW_TAB_A11Y,
+    render: (context) => (
+      <Suspense fallback={<Loading label="Loading resources…" />}>
+        <ResourcesPanel showId={context.showId} />
+      </Suspense>
+    ),
+  },
+  {
+    id: "stats",
+    label: "Stats",
+    order: 30,
+    keepMounted: false,
+    a11y: SHOW_TAB_A11Y,
+    render: (context) => (
+      <Suspense fallback={<Loading label="Loading statistics…" />}>
+        <ShowStatsPanel showId={context.showId} seasons={context.seasons} />
+      </Suspense>
+    ),
+  },
+];
 
 const EPISODE_TONES: Record<string, BadgeVariant> = {
   pending: "neutral",
@@ -395,6 +464,149 @@ export function ShowPage() {
       </div>
     );
   };
+  const showTabContext: ShowTabRenderContext = {
+    showId: id,
+    seasons,
+    episodesPanel: (
+      <>
+        {duplicateNotice ? (
+          <p role="status" className="mb-4 text-sm text-fg-muted">
+            That program file is already imported as{" "}
+            <Link to={`/episodes/${duplicateNotice.id}`} className="font-medium text-fg underline">
+              {duplicateNotice.title}
+            </Link>{" "}
+            — nothing was imported and analysis was not restarted.
+          </p>
+        ) : null}
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Card variant="bordered" padding="none" className="lg:col-span-2">
+            <CardHeader
+              title="Episodes"
+              actions={
+                <div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center">
+                  <span className="text-sm text-fg-muted">{episodeTotal} total</span>
+                  <Button variant="secondary" size="sm" onClick={openNewSeason}>
+                    <Plus size={15} /> New season
+                  </Button>
+                </div>
+              }
+            />
+            <CardBody>
+              {episodes.length === 0 && seasons.length === 0 ? (
+                <EmptyState
+                  title="No episodes"
+                  description="Upload a bundle of angles and microphones."
+                  action={
+                    <Button onClick={() => setOpen(true)}>
+                      <Plus size={16} /> Add an episode
+                    </Button>
+                  }
+                />
+              ) : (
+                <div className="space-y-6">
+                  <div className="max-w-sm">
+                    <Field label="Search episodes">
+                      <Input
+                        value={episodeSearch}
+                        onChange={(event) => setEpisodeSearch(event.target.value)}
+                        placeholder="Filter by title"
+                      />
+                    </Field>
+                    <p className="mt-1 text-xs text-fg-muted">
+                      Searches the first 100 episodes loaded on this page.
+                    </p>
+                  </div>
+                  {episodeSearchTerm && visibleEpisodes.length === 0 ? (
+                    <p
+                      role="status"
+                      className="flex flex-wrap items-center gap-2 text-sm text-fg-muted"
+                    >
+                      <span>No episodes match “{episodeSearch.trim()}”.</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setEpisodeSearch("")}
+                      >
+                        Clear search
+                      </Button>
+                    </p>
+                  ) : null}
+                  {(episodeSearchTerm
+                    ? seasonGroups.filter((group) => group.items.length > 0)
+                    : seasonGroups
+                  ).map(({ season, items }) => (
+                    <section key={season.id} aria-label={season.name}>
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-semibold text-fg">
+                          {season.name}{" "}
+                          <span className="font-normal text-fg-muted">
+                            ({episodeSearchTerm ? items.length : season.episode_count} episode
+                            {(episodeSearchTerm ? items.length : season.episode_count) === 1
+                              ? ""
+                              : "s"}
+                            )
+                          </span>
+                        </h3>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => openRenameSeason(season)}
+                          >
+                            <Pencil size={14} /> Rename
+                          </Button>
+                          <Button
+                            variant="danger-outline"
+                            size="sm"
+                            onClick={() => {
+                              setDeleteSeasonError(null);
+                              setSeasonToDelete(season);
+                            }}
+                          >
+                            <Trash2 size={14} /> Delete
+                          </Button>
+                        </div>
+                      </div>
+                      {items.length > 0 ? (
+                        <div className="space-y-2">{items.map(episodeRow)}</div>
+                      ) : (
+                        <p className="text-sm text-fg-muted">No episodes in this season yet.</p>
+                      )}
+                    </section>
+                  ))}
+                  {unseasonedEpisodes.length > 0 ? (
+                    <section aria-label="Needs season">
+                      <div className="mb-2">
+                        <h3 className="text-sm font-semibold text-fg">
+                          Needs season{" "}
+                          <span className="font-normal text-fg-muted">
+                            ({unseasonedEpisodes.length} episode
+                            {unseasonedEpisodes.length === 1 ? "" : "s"})
+                          </span>
+                        </h3>
+                      </div>
+                      <div className="space-y-2">{unseasonedEpisodes.map(episodeRow)}</div>
+                    </section>
+                  ) : null}
+                </div>
+              )}
+            </CardBody>
+          </Card>
+
+          <Card variant="bordered" padding="none">
+            <CardHeader title="Roster" description="People, voiceprints, seats and consent." />
+            <CardBody>
+              <Link className="text-sm text-accent-600 hover:underline" to={`/shows/${id}/people`}>
+                Open roster
+              </Link>
+            </CardBody>
+          </Card>
+        </div>
+      </>
+    ),
+  };
+  const showTabs = resolveWidgetSlots(SHOW_TAB_SLOTS, showTabContext);
 
   return (
     <PageLayout
@@ -422,162 +634,17 @@ export function ShowPage() {
       ) : (
         <Tabs defaultActiveTab="episodes" label="Show sections">
           <TabList>
-            <TabItem id="episodes">Episodes</TabItem>
-            <TabItem id="resources">Resources</TabItem>
-            <TabItem id="stats">Stats</TabItem>
+            {showTabs.map((tab) => (
+              <TabItem key={tab.id} id={tab.id}>
+                {tab.label}
+              </TabItem>
+            ))}
           </TabList>
-          <TabPanel id="episodes">
-            {duplicateNotice ? (
-              <p role="status" className="mb-4 text-sm text-fg-muted">
-                That program file is already imported as{" "}
-                <Link
-                  to={`/episodes/${duplicateNotice.id}`}
-                  className="font-medium text-fg underline"
-                >
-                  {duplicateNotice.title}
-                </Link>{" "}
-                — nothing was imported and analysis was not restarted.
-              </p>
-            ) : null}
-            <div className="grid gap-4 lg:grid-cols-2">
-              <Card variant="bordered" padding="none" className="lg:col-span-2">
-                <CardHeader
-                  title="Episodes"
-                  actions={
-                    <div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center">
-                      <span className="text-sm text-fg-muted">{episodeTotal} total</span>
-                      <Button variant="secondary" size="sm" onClick={openNewSeason}>
-                        <Plus size={15} /> New season
-                      </Button>
-                    </div>
-                  }
-                />
-                <CardBody>
-                  {episodes.length === 0 && seasons.length === 0 ? (
-                    <EmptyState
-                      title="No episodes"
-                      description="Upload a bundle of angles and microphones."
-                      action={
-                        <Button onClick={() => setOpen(true)}>
-                          <Plus size={16} /> Add an episode
-                        </Button>
-                      }
-                    />
-                  ) : (
-                    <div className="space-y-6">
-                      <div className="max-w-sm">
-                        <Field label="Search episodes">
-                          <Input
-                            value={episodeSearch}
-                            onChange={(event) => setEpisodeSearch(event.target.value)}
-                            placeholder="Filter by title"
-                          />
-                        </Field>
-                        <p className="mt-1 text-xs text-fg-muted">
-                          Searches the first 100 episodes loaded on this page.
-                        </p>
-                      </div>
-                      {episodeSearchTerm && visibleEpisodes.length === 0 ? (
-                        <p
-                          role="status"
-                          className="flex flex-wrap items-center gap-2 text-sm text-fg-muted"
-                        >
-                          <span>No episodes match “{episodeSearch.trim()}”.</span>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setEpisodeSearch("")}
-                          >
-                            Clear search
-                          </Button>
-                        </p>
-                      ) : null}
-                      {(episodeSearchTerm
-                        ? seasonGroups.filter((group) => group.items.length > 0)
-                        : seasonGroups
-                      ).map(({ season, items }) => (
-                        <section key={season.id} aria-label={season.name}>
-                          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                            <h3 className="text-sm font-semibold text-fg">
-                              {season.name}{" "}
-                              <span className="font-normal text-fg-muted">
-                                ({episodeSearchTerm ? items.length : season.episode_count} episode
-                                {(episodeSearchTerm ? items.length : season.episode_count) === 1
-                                  ? ""
-                                  : "s"}
-                                )
-                              </span>
-                            </h3>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => openRenameSeason(season)}
-                              >
-                                <Pencil size={14} /> Rename
-                              </Button>
-                              <Button
-                                variant="danger-outline"
-                                size="sm"
-                                onClick={() => {
-                                  setDeleteSeasonError(null);
-                                  setSeasonToDelete(season);
-                                }}
-                              >
-                                <Trash2 size={14} /> Delete
-                              </Button>
-                            </div>
-                          </div>
-                          {items.length > 0 ? (
-                            <div className="space-y-2">{items.map(episodeRow)}</div>
-                          ) : (
-                            <p className="text-sm text-fg-muted">No episodes in this season yet.</p>
-                          )}
-                        </section>
-                      ))}
-                      {unseasonedEpisodes.length > 0 ? (
-                        <section aria-label="Needs season">
-                          <div className="mb-2">
-                            <h3 className="text-sm font-semibold text-fg">
-                              Needs season{" "}
-                              <span className="font-normal text-fg-muted">
-                                ({unseasonedEpisodes.length} episode
-                                {unseasonedEpisodes.length === 1 ? "" : "s"})
-                              </span>
-                            </h3>
-                          </div>
-                          <div className="space-y-2">{unseasonedEpisodes.map(episodeRow)}</div>
-                        </section>
-                      ) : null}
-                    </div>
-                  )}
-                </CardBody>
-              </Card>
-
-              <Card variant="bordered" padding="none">
-                <CardHeader title="Roster" description="People, voiceprints, seats and consent." />
-                <CardBody>
-                  <Link
-                    className="text-sm text-accent-600 hover:underline"
-                    to={`/shows/${id}/people`}
-                  >
-                    Open roster
-                  </Link>
-                </CardBody>
-              </Card>
-            </div>
-          </TabPanel>
-          <TabPanel id="resources" keepMounted={false}>
-            <Suspense fallback={<Loading label="Loading resources…" />}>
-              <ResourcesPanel showId={id} />
-            </Suspense>
-          </TabPanel>
-          <TabPanel id="stats" keepMounted={false}>
-            <Suspense fallback={<Loading label="Loading statistics…" />}>
-              <ShowStatsPanel showId={id} seasons={seasons} />
-            </Suspense>
-          </TabPanel>
+          {showTabs.map((tab) => (
+            <TabPanel key={tab.id} id={tab.id} keepMounted={tab.keepMounted}>
+              {tab.render(showTabContext)}
+            </TabPanel>
+          ))}
         </Tabs>
       )}
 

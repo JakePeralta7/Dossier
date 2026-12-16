@@ -3,8 +3,7 @@ import { useCallback } from "react";
 import { type AnalysisJobKind, api } from "../../api/client";
 import { QUERY_KEYS } from "../../api/query-keys";
 import type { Job } from "../../api/types";
-
-const POLL_MS = 2500;
+import { hasActiveJobs, POLL_WHILE_ACTIVE, pollWhileActive } from "../../core/registry";
 
 /**
  * Analysis-chain helpers (pure, over the polled job list).
@@ -65,7 +64,11 @@ export function useEpisodeJobs(episodeId: string): EpisodeJobsState {
     queryKey: QUERY_KEYS.episodes.jobs(episodeId),
     queryFn: ({ signal }) => api.listJobs({ episodeId, limit: 100 }, signal),
     enabled: Boolean(episodeId),
-    refetchInterval: POLL_MS,
+    // Poll only while this episode has a queued/running job; stop once idle
+    // (enqueue and manual refresh invalidate the query and resume polling if
+    // the fresh response shows active work again).
+    refetchInterval: (query) =>
+      pollWhileActive(POLL_WHILE_ACTIVE.episodeJobs, hasActiveJobs(query.state.data?.items)),
   });
   const jobs = jobsQuery.data?.items ?? [];
   const refresh = useCallback(async () => {

@@ -2,6 +2,8 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../../api/client";
 import type { Episode } from "../../../api/types";
+import { resolveWidgetSlots } from "../../../core/registry";
+import { expectNoSeriousAxeViolations } from "../../../test/axe";
 import {
   makeEpisode,
   makeEpisodeStats,
@@ -9,7 +11,7 @@ import {
   makeRollupStats,
 } from "../../../test/fixtures";
 import { renderWithQuery as render } from "../../../test/query";
-import { WrappedStats } from "./WrappedStats";
+import { WRAPPED_SECTION_SLOTS, WrappedStats } from "./WrappedStats";
 import {
   buildSummaryText,
   computeSuperlatives,
@@ -191,6 +193,60 @@ describe("WrappedStats (episode scope)", () => {
     expect(screen.queryByText("Episode face-off")).toBeNull();
   });
 
+  it("derives stepper steps from the declared section registry", () => {
+    render(<WrappedStats stats={twoPersonEpisode()} scopeLabel="This episode" />);
+    const episodeSections = resolveWidgetSlots(WRAPPED_SECTION_SLOTS, { hasPersons: true });
+    expect(episodeSections.map((section) => section.id)).toEqual([
+      "hero",
+      "cast",
+      "superlatives",
+      "overlap",
+      "coverage",
+    ]);
+    const sections = screen.getByRole("navigation", { name: "Wrapped sections" });
+    const labels = screen
+      .getAllByRole("button", { name: /^Go to / })
+      .map((button) => button.getAttribute("aria-label"));
+    expect(labels).toEqual(episodeSections.map((section) => `Go to ${section.label}`));
+    expect(sections.querySelectorAll("button")).toHaveLength(episodeSections.length);
+    expect(screen.getByText("Section 1 of 5: The headline")).toBeTruthy();
+
+    // Declared show-only and person-dependent gates drive the same registry.
+    expect(
+      resolveWidgetSlots(WRAPPED_SECTION_SLOTS, { hasPersons: true, showId: "show-1" }).map(
+        (section) => section.id,
+      ),
+    ).toEqual(["hero", "cast", "superlatives", "overlap", "faceoff", "coverage"]);
+    expect(
+      resolveWidgetSlots(WRAPPED_SECTION_SLOTS, { hasPersons: false, showId: "show-1" }).map(
+        (section) => section.id,
+      ),
+    ).toEqual(["hero", "overlap", "faceoff", "coverage"]);
+  });
+
+  it("declares a11y contracts and keeps labelled progressbar semantics", () => {
+    render(<WrappedStats stats={twoPersonEpisode()} scopeLabel="This episode" />);
+    for (const slot of WRAPPED_SECTION_SLOTS) {
+      expect(slot.a11y.headingLevel).toBe(3);
+      expect(slot.a11y.keyboard).toContain("wrapped-stepper");
+      expect(slot.a11y.motion).toBe("respects-reduced-motion");
+      expect(["polite", "assertive", "none"]).toContain(slot.a11y.liveRegion);
+    }
+    expect(WRAPPED_SECTION_SLOTS.find((slot) => slot.id === "faceoff")?.a11y.liveRegion).toBe(
+      "assertive",
+    );
+    expect(WRAPPED_SECTION_SLOTS.find((slot) => slot.id === "hero")?.a11y.liveRegion).toBe("none");
+
+    const overlap = screen.getByRole("progressbar", { name: "Overlapped share of runtime" });
+    expect(overlap).toHaveAttribute("aria-valuemin", "0");
+    expect(overlap).toHaveAttribute("aria-valuemax", "100");
+    expect(overlap).toHaveAttribute("aria-valuenow", "13");
+    expect(overlap).toHaveAttribute("aria-valuetext", "12.5% of runtime overlapped");
+    const adaBar = screen.getByRole("progressbar", { name: "Ada speaking share" });
+    expect(adaBar).toHaveAttribute("aria-valuenow", "60");
+    expect(adaBar).toHaveAttribute("aria-valuetext", "60.0% of attributed speaking");
+  });
+
   it("steps with Next, progress segments and arrow keys", () => {
     render(<WrappedStats stats={twoPersonEpisode()} scopeLabel="This episode" />);
     const controls = screen.getByRole("navigation", { name: "Wrapped sections" });
@@ -242,6 +298,36 @@ describe("WrappedStats (episode scope)", () => {
     expect(copied).toContain("Most talkative: Ada");
   });
 
+  it("uses instant scrolling instead of smooth under prefers-reduced-motion", () => {
+    const original = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }) as typeof window.matchMedia;
+    try {
+      render(<WrappedStats stats={twoPersonEpisode()} scopeLabel="This episode" />);
+      fireEvent.click(screen.getByRole("button", { name: "Next" }));
+      expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalledWith({
+        behavior: "auto",
+        block: "start",
+      });
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it("does not fetch episode face-off data at episode scope", () => {
+    render(<WrappedStats stats={twoPersonEpisode()} scopeLabel="This episode" />);
+    expect(listEpisodes).not.toHaveBeenCalled();
+    expect(getEpisodeStats).not.toHaveBeenCalled();
+  });
+
+  it("finds no serious or critical axe violations", async () => {
+    render(<WrappedStats stats={twoPersonEpisode()} scopeLabel="This episode" />);
+    await expectNoSeriousAxeViolations(document.body);
+  });
+
   it("shows final numerals immediately under prefers-reduced-motion", () => {
     const original = window.matchMedia;
     window.matchMedia = vi.fn().mockReturnValue({
@@ -290,6 +376,9 @@ describe("WrappedStats (show scope)", () => {
     render(<WrappedStats stats={makeRollupStats()} scopeLabel="The whole show" showId="show-1" />);
     expect(await screen.findByText(/Episode stats could not be loaded for 1 episode/)).toBeTruthy();
     expect(screen.queryByText(/No episode-level stats yet/)).toBeNull();
+    // The face-off failure stays inside its own section; the rest still renders.
+    expect(screen.getAllByText("The headline").length).toBeGreaterThan(0);
+    expect(screen.getByRole("progressbar", { name: "Overlapped share of runtime" })).toBeTruthy();
   });
 
   it("reports failure instead of 'no stats yet' when the episode list itself fails", async () => {
@@ -309,5 +398,13 @@ describe("WrappedStats (show scope)", () => {
     getEpisodeStats.mockResolvedValue(makeEpisodeStats({ runtime_s: 3600 }));
     render(<WrappedStats stats={makeRollupStats()} scopeLabel="The whole show" showId="show-1" />);
     expect(await screen.findByText(/Showing the first 1 of 140 episodes/)).toBeTruthy();
+  });
+
+  it("keeps the rest of Wrapped rendered while the face-off query is pending", () => {
+    listEpisodes.mockReturnValue(new Promise<never>(() => {}));
+    render(<WrappedStats stats={makeRollupStats()} scopeLabel="The whole show" showId="show-1" />);
+    expect(screen.getByText("Section 1 of 6: The headline")).toBeTruthy();
+    expect(screen.getAllByText("Overlap meter").length).toBeGreaterThan(0);
+    expect(screen.getByText("Loading episode stats…")).toBeTruthy();
   });
 });

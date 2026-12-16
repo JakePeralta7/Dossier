@@ -18,9 +18,9 @@ import {
   StatusBadge,
 } from "@ui";
 import { Clapperboard, Download, Film, Hammer, Scissors, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api } from "../api/client";
+import { type AnalysisJobKind, api } from "../api/client";
 import {
   formatDuration,
   isSynthesizedMix,
@@ -29,7 +29,8 @@ import {
   sourceKindLabel,
 } from "../api/format";
 import { QUERY_KEYS } from "../api/query-keys";
-import type { EpisodeDetail, Season, Source } from "../api/types";
+import type { EpisodeDetail, FaceTrack, Job, Season, Source, SpeakerTurn } from "../api/types";
+import { resolveWidgetSlots, type WidgetA11yContract, type WidgetSlot } from "../core/registry";
 import { EpisodeStatsPanel } from "../features/stats/StatsPanel";
 import { AnalysisPanel } from "../features/timeline/AnalysisPanel";
 import { FaceGallery } from "../features/timeline/FaceGallery";
@@ -44,6 +45,122 @@ const EPISODE_TONES: Record<string, BadgeVariant> = {
   ready: "success",
   failed: "danger",
 };
+/** Context passed to the declared EpisodePage workspace panel slots. */
+export interface EpisodeWorkspaceContext {
+  episode: EpisodeDetail;
+  jobs: Job[];
+  updating: boolean;
+  analysisLoading: boolean;
+  analyzeSucceeded: boolean;
+  tracks: FaceTrack[];
+  turns: SpeakerTurn[];
+  selectedId: string;
+  duration: number;
+  currentTime: number;
+  seek: (seconds: number) => void;
+  enqueue: (kind: AnalysisJobKind) => Promise<unknown>;
+}
+
+/** Declared workspace panel slot: ordered renderer over EpisodePage-owned state. */
+export interface EpisodeWorkspaceSlot extends WidgetSlot<EpisodeWorkspaceContext> {
+  render: (context: EpisodeWorkspaceContext) => ReactNode;
+}
+
+const EPISODE_PANEL_A11Y: WidgetA11yContract = {
+  headingLevel: 2,
+  keyboard: [],
+  motion: "respects-reduced-motion",
+  liveRegion: "none",
+};
+
+/**
+ * Ordered EpisodePage workspace slots. Media state (selected source, current
+ * time, duration, media element and seek) stays single-owned by EpisodePage
+ * and is passed into Timeline, Transcript and FaceGallery through this
+ * context and the page's one seek callback.
+ */
+export const EPISODE_WORKSPACE_SLOTS: readonly EpisodeWorkspaceSlot[] = [
+  {
+    id: "pipeline",
+    label: "Pipeline",
+    order: 10,
+    a11y: EPISODE_PANEL_A11Y,
+    render: (ctx) => <PipelineStages jobs={ctx.jobs} updating={ctx.updating} />,
+  },
+  {
+    id: "analysis",
+    label: "Analysis",
+    order: 20,
+    a11y: { ...EPISODE_PANEL_A11Y, liveRegion: "assertive" },
+    render: (ctx) => (
+      <AnalysisPanel
+        loading={ctx.analysisLoading}
+        updating={ctx.updating}
+        jobs={ctx.jobs}
+        outputs={{
+          detect_faces: ctx.tracks.length > 0,
+          diarize_episode: ctx.turns.length > 0,
+          embed_voices: ctx.analyzeSucceeded && ctx.turns.length > 0,
+          detect_asd: ctx.turns.some((turn) => turn.asd_score != null),
+        }}
+        onEnqueue={(kind) => ctx.enqueue(kind)}
+      />
+    ),
+  },
+  {
+    id: "timeline",
+    label: "Timeline",
+    order: 30,
+    a11y: EPISODE_PANEL_A11Y,
+    render: (ctx) => (
+      <Timeline
+        loading={ctx.analysisLoading}
+        duration={ctx.duration}
+        currentTime={ctx.currentTime}
+        tracks={ctx.tracks}
+        turns={ctx.turns}
+        sources={ctx.episode.sources}
+        selectedSourceId={ctx.selectedId}
+        onSeek={ctx.seek}
+      />
+    ),
+  },
+  {
+    id: "stats",
+    label: "Statistics",
+    order: 40,
+    a11y: EPISODE_PANEL_A11Y,
+    render: (ctx) => <EpisodeStatsPanel episodeId={ctx.episode.id} />,
+  },
+  {
+    id: "transcript",
+    label: "Transcript",
+    order: 50,
+    a11y: { ...EPISODE_PANEL_A11Y, liveRegion: "assertive" },
+    render: (ctx) => (
+      <TranscriptPanel
+        key={ctx.episode.id}
+        episodeId={ctx.episode.id}
+        onSeek={ctx.seek}
+        onRunTranscription={() => void ctx.enqueue("transcribe")}
+      />
+    ),
+  },
+  {
+    id: "faces",
+    label: "Face gallery",
+    order: 60,
+    a11y: EPISODE_PANEL_A11Y,
+    render: (ctx) => (
+      <FaceGallery
+        loading={ctx.analysisLoading}
+        tracks={ctx.tracks}
+        selectedSourceId={ctx.selectedId}
+        onSelect={(track) => ctx.seek((track.start_s + track.end_s) / 2)}
+      />
+    ),
+  },
+];
 
 export function EpisodePage() {
   const { id = "" } = useParams<{ id: string }>();
@@ -287,6 +404,26 @@ export function EpisodePage() {
     }
   };
 
+  const workspaceContext: EpisodeWorkspaceContext | null = episode
+    ? {
+        episode,
+        jobs,
+        updating,
+        analysisLoading,
+        analyzeSucceeded,
+        tracks,
+        turns,
+        selectedId,
+        duration,
+        currentTime,
+        seek,
+        enqueue: (kind) => enqueue(kind),
+      }
+    : null;
+  const workspaceSlots = workspaceContext
+    ? resolveWidgetSlots(EPISODE_WORKSPACE_SLOTS, workspaceContext)
+    : [];
+
   return (
     <PageLayout
       title={episode?.title || "Episode"}
@@ -500,42 +637,11 @@ export function EpisodePage() {
           </div>
 
           <div className="mt-4 space-y-4">
-            <PipelineStages jobs={jobs} updating={updating} />
-            <AnalysisPanel
-              loading={analysisLoading}
-              updating={updating}
-              jobs={jobs}
-              outputs={{
-                detect_faces: tracks.length > 0,
-                diarize_episode: turns.length > 0,
-                embed_voices: analyzeSucceeded && turns.length > 0,
-                detect_asd: turns.some((turn) => turn.asd_score != null),
-              }}
-              onEnqueue={(kind) => enqueue(kind)}
-            />
-            <Timeline
-              loading={analysisLoading}
-              duration={duration}
-              currentTime={currentTime}
-              tracks={tracks}
-              turns={turns}
-              sources={episode.sources}
-              selectedSourceId={selectedId}
-              onSeek={seek}
-            />
-            <EpisodeStatsPanel episodeId={episode.id} />
-            <TranscriptPanel
-              key={episode.id}
-              episodeId={episode.id}
-              onSeek={seek}
-              onRunTranscription={() => void enqueue("transcribe")}
-            />
-            <FaceGallery
-              loading={analysisLoading}
-              tracks={tracks}
-              selectedSourceId={selectedId}
-              onSelect={(track) => seek((track.start_s + track.end_s) / 2)}
-            />
+            {workspaceSlots.map((slot) => (
+              <Fragment key={slot.id}>
+                {slot.render(workspaceContext as EpisodeWorkspaceContext)}
+              </Fragment>
+            ))}
             {analysisError ? (
               <p role="alert" className="text-sm text-danger-700">
                 Could not load tracks and turns. The analysis routes are available; retry after the

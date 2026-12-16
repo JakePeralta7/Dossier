@@ -5,9 +5,13 @@ import { HttpResponse, http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import type { OperatorSettings, SetupStatus } from "../api/types";
+import { resolveWidgetSlots } from "../core/registry";
+import { expectNoSeriousAxeViolations } from "../test/axe";
 import { renderWithQuery as render } from "../test/query";
 import { server } from "../test/server";
-import { SettingsPage } from "./SettingsPage";
+import { ModelArtifacts } from "./ModelArtifacts";
+import { OPERATOR_SECTIONS, SettingsPage } from "./SettingsPage";
+import { SetupWizard } from "./SetupWizard";
 
 function makeStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {
   return {
@@ -158,6 +162,43 @@ describe("SettingsPage operator facts", () => {
     expect(operatorCalls).toBe(0);
     expect(screen.queryByText("Language & speech")).not.toBeInTheDocument();
     expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+
+  it("renders operator sections in declared slot order from the pure row builders", async () => {
+    serveSettings();
+    renderSettings();
+
+    expect(await screen.findByText("Language & speech")).toBeVisible();
+    const slots = resolveWidgetSlots(OPERATOR_SECTIONS, makeOperator());
+    expect(slots.map((slot) => slot.id)).toEqual(["language", "thresholds", "backends", "limits"]);
+    expect(slots.map((slot) => slot.label)).toEqual([
+      "Language & speech",
+      "Matching thresholds",
+      "Backends",
+      "Limits & queues",
+    ]);
+    for (const slot of slots) {
+      expect(slot.a11y.headingLevel).toBe(2);
+      expect(slot.a11y.keyboard).toEqual([]);
+      expect(slot.a11y.motion).toBe("none");
+      expect(slot.a11y.liveRegion).toBe("none");
+    }
+    // Every section's rows come from its existing pure row builder.
+    expect(screen.getByText("faster-whisper")).toBeVisible();
+    expect(screen.getByText("0.65")).toBeVisible();
+    expect(screen.getByText("yunet-detector")).toBeVisible();
+    expect(screen.getByText("cpu,gpu:0")).toBeVisible();
+    expect(screen.queryByText("Voice AS-norm")).not.toBeInTheDocument();
+
+    const headings = slots.map((slot) =>
+      screen.getByRole("heading", { level: 2, name: slot.label }),
+    );
+    for (let index = 1; index < headings.length; index += 1) {
+      expect(
+        headings[index - 1]?.compareDocumentPosition(headings[index] as Node) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
   });
 
   it("keeps the S3 card when the operator facts fail to load", async () => {
@@ -333,5 +374,28 @@ describe("SettingsPage first-run setup", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("heading", { level: 2, name: "Object storage is configured" }),
     );
+  });
+});
+
+describe("Settings extracted wizard and model artifacts", () => {
+  it("exposes SetupWizard and ModelArtifacts from their own modules", () => {
+    expect(typeof SetupWizard).toBe("function");
+    expect(typeof ModelArtifacts).toBe("function");
+  });
+});
+
+describe("SettingsPage axe", () => {
+  it("finds no serious or critical violations on operator settings", async () => {
+    serveSettings();
+    renderSettings();
+    await screen.findByText("Language & speech");
+    await expectNoSeriousAxeViolations(document.body);
+  });
+
+  it("finds no serious or critical violations in the first-run wizard", async () => {
+    serveSetup();
+    renderSettings();
+    await screen.findByRole("heading", { level: 2, name: "S3 object storage" });
+    await expectNoSeriousAxeViolations(document.body);
   });
 });

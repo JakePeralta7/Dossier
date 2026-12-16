@@ -2,10 +2,15 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { Button, Card, CardBody, CardHeader, CopyButton } from "@ui";
 import { ChevronLeft, ChevronRight, Trophy, Users } from "lucide-react";
 import type { KeyboardEvent, ReactNode } from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../../api/client";
 import { QUERY_KEYS } from "../../../api/query-keys";
 import type { EpisodeStats, PersonStats, RollupStats } from "../../../api/types";
+import {
+  resolveWidgetSlots,
+  type WidgetA11yContract,
+  type WidgetSlot,
+} from "../../../core/registry";
 import {
   buildSummaryText,
   computeSuperlatives,
@@ -265,6 +270,422 @@ function FaceOffRowView({ row }: { row: EpisodeFaceOffRow }) {
   );
 }
 
+/** Presence-only context used to derive which Wrapped steps and sections exist. */
+export interface WrappedSectionPresence {
+  hasPersons: boolean;
+  showId?: string;
+}
+
+/** Render context shared by the Wrapped section registry (read-only views of the page stats). */
+export interface WrappedSectionRenderContext {
+  stats: EpisodeStats | RollupStats;
+  scopeLabel: string;
+  showId?: string;
+  persons: PersonStats[];
+  sortedPersons: PersonStats[];
+  superlatives: Superlative[];
+  pairs: ReturnType<typeof unorderedPairs>;
+  totalWords: number;
+  spokeCount: number;
+  everyoneSpoke: boolean;
+  summaryText: string;
+  heroStats: Array<{ label: string; node: ReactNode }>;
+  talkative: Superlative | undefined;
+  episodeCount: number | undefined;
+  sectionRing: (id: string) => string;
+  setSectionRef: (id: string) => (node: HTMLElement | null) => void;
+}
+
+/** Declared Wrapped section slot: stepper steps derive from these labels. */
+export interface WrappedSectionSlot extends WidgetSlot<WrappedSectionPresence> {
+  render: (context: WrappedSectionRenderContext) => ReactNode;
+}
+
+const WRAPPED_SECTION_A11Y: WidgetA11yContract = {
+  headingLevel: 3,
+  keyboard: ["wrapped-stepper"],
+  motion: "respects-reduced-motion",
+  liveRegion: "none",
+};
+
+/**
+ * The Wrapped section registry. Steps, segment buttons and the full scrollable
+ * stack all derive from this one ordered list; each section owns its heading,
+ * progressbar aria and reduced-motion treatment. Face-off is show-scope only
+ * and its async queries live inside its own body component.
+ */
+export const WRAPPED_SECTION_SLOTS: readonly WrappedSectionSlot[] = [
+  {
+    id: "hero",
+    label: "The headline",
+    order: 10,
+    a11y: WRAPPED_SECTION_A11Y,
+    render: (ctx) => {
+      const {
+        stats,
+        scopeLabel,
+        persons,
+        spokeCount,
+        everyoneSpoke,
+        totalWords,
+        talkative,
+        heroStats,
+        sectionRing,
+        setSectionRef,
+      } = ctx;
+      return (
+        <section
+          id="wrapped-hero"
+          aria-labelledby="wrapped-hero-title"
+          ref={setSectionRef("hero")}
+          className={sectionRing("hero")}
+        >
+          <Card variant="bordered" padding="none" className="wrapped-enter bg-accent-50">
+            <CardBody>
+              <p className="text-xs font-semibold uppercase tracking-widest text-accent-700">
+                Wrapped · {scopeLabel}
+              </p>
+              <h3 id="wrapped-hero-title" className="sr-only">
+                The headline
+              </h3>
+              <p className="mt-2 text-5xl font-bold leading-none text-fg sm:text-6xl">
+                <CountUp
+                  value={stats.runtime_s}
+                  format={formatHumanDuration}
+                  className="wrapped-hero-num"
+                />
+              </p>
+              <p className="mt-2 text-lg text-fg">of recorded time, start to finish</p>
+              <p className="mt-3 max-w-prose text-sm text-fg">
+                {everyoneSpoke
+                  ? "Every single person got a moment on the mic — a full-house performance."
+                  : spokeCount > 0
+                    ? `${spokeCount} of ${persons.length} attributed voices actually spoke.`
+                    : "No attributed speech yet — diarize and resolve speakers to unwrap the voices."}{" "}
+                …with {formatHumanDuration(stats.silence_s)} of comfortable silence in the mix (
+                {formatPct(stats.silence_ratio * 100)}). Even the pauses were on beat.
+              </p>
+              <p className="mt-4 flex flex-wrap items-center gap-x-2 text-sm text-fg-muted">
+                <Users size={16} aria-hidden="true" className="text-accent-600" />
+                <span>
+                  {totalWords > 0 ? (
+                    <>
+                      <CountUp value={totalWords} format={(n) => Math.round(n).toLocaleString()} />{" "}
+                      words said out loud
+                      {talkative && !talkative.isZero && talkative.winners.length > 0
+                        ? `, led by ${winnerNames(talkative.winners)}`
+                        : ""}
+                      .
+                    </>
+                  ) : (
+                    "Words will appear here once a transcript is attributed."
+                  )}
+                </span>
+              </p>
+              <dl className="mt-4 grid grid-cols-3 gap-3">
+                {heroStats.map((item) => (
+                  <div key={item.label} className="min-w-0">
+                    <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
+                      {item.label}
+                    </dt>
+                    <dd className="truncate text-base font-semibold text-fg">{item.node}</dd>
+                  </div>
+                ))}
+              </dl>
+            </CardBody>
+          </Card>
+        </section>
+      );
+    },
+  },
+  {
+    id: "cast",
+    label: "The cast",
+    order: 20,
+    when: (presence) => presence.hasPersons,
+    a11y: WRAPPED_SECTION_A11Y,
+    render: (ctx) => {
+      const { sortedPersons, sectionRing, setSectionRef } = ctx;
+      return (
+        <section
+          id="wrapped-cast"
+          aria-labelledby="wrapped-cast-title"
+          ref={setSectionRef("cast")}
+          className={sectionRing("cast")}
+        >
+          <Card variant="bordered" padding="none" className="wrapped-enter">
+            <CardHeader title="The cast" description="Who held the floor, and for how long." />
+            <CardBody>
+              <h3 id="wrapped-cast-title" className="sr-only">
+                The cast
+              </h3>
+              <ul className="space-y-4">
+                {sortedPersons.map((person, rank) => (
+                  <CastRow key={person.person_id} person={person} rank={rank} />
+                ))}
+              </ul>
+              <p className="mt-3 text-xs text-fg-muted">
+                Share is of attributed speaking seconds (people&apos;s unions can overlap under mic
+                bleed) — compare words/min for pace.
+              </p>
+            </CardBody>
+          </Card>
+        </section>
+      );
+    },
+  },
+  {
+    id: "superlatives",
+    label: "Superlatives",
+    order: 30,
+    when: (presence) => presence.hasPersons,
+    a11y: WRAPPED_SECTION_A11Y,
+    render: (ctx) => {
+      const { superlatives, sectionRing, setSectionRef } = ctx;
+      return (
+        <section
+          id="wrapped-superlatives"
+          aria-labelledby="wrapped-superlatives-title"
+          ref={setSectionRef("superlatives")}
+          className={sectionRing("superlatives")}
+        >
+          <Card variant="bordered" padding="none" className="wrapped-enter">
+            <CardHeader title="Superlatives" description="The unofficial awards ceremony." />
+            <CardBody>
+              <h3 id="wrapped-superlatives-title" className="sr-only">
+                Superlatives
+              </h3>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {superlatives.map((entry) => (
+                  <SuperlativeTile key={entry.key} entry={entry} />
+                ))}
+              </div>
+              <p className="mt-3 text-xs text-fg-muted">
+                Interruptions are counted per victim pair and inflated by mic bleed — a ceiling, not
+                a court transcript.
+              </p>
+            </CardBody>
+          </Card>
+        </section>
+      );
+    },
+  },
+  {
+    id: "overlap",
+    label: "Overlap meter",
+    order: 40,
+    a11y: WRAPPED_SECTION_A11Y,
+    render: (ctx) => {
+      const { stats, pairs, sectionRing, setSectionRef } = ctx;
+      return (
+        <section
+          id="wrapped-overlap"
+          aria-labelledby="wrapped-overlap-title"
+          ref={setSectionRef("overlap")}
+          className={sectionRing("overlap")}
+        >
+          <Card variant="bordered" padding="none" className="wrapped-enter">
+            <CardHeader
+              title="Overlap meter"
+              description="How much of the time, more than one voice at once."
+            />
+            <CardBody>
+              <h3 id="wrapped-overlap-title" className="sr-only">
+                Overlap meter
+              </h3>
+              <p className="text-4xl font-bold text-fg">
+                <CountUp value={stats.overlapped_pct_runtime} format={formatPct} />
+              </p>
+              <div
+                role="progressbar"
+                aria-label="Overlapped share of runtime"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(Math.min(100, stats.overlapped_pct_runtime))}
+                aria-valuetext={`${formatPct(stats.overlapped_pct_runtime)} of runtime overlapped`}
+                className="mt-3 h-3 w-full rounded-full bg-bg-muted"
+              >
+                <div
+                  className="wrapped-bar-fill h-full rounded-full bg-accent-500"
+                  style={{ width: `${Math.min(100, Math.max(0, stats.overlapped_pct_runtime))}%` }}
+                />
+              </div>
+              <p className="mt-2 text-sm text-fg">
+                {formatHumanDuration(stats.overlapped_s)} overlapped out of{" "}
+                {formatHumanDuration(stats.runtime_s)} of runtime.
+              </p>
+              {pairs.length > 0 ? (
+                <ul className="mt-3 space-y-1 text-sm text-fg">
+                  {pairs.map((pair) => (
+                    <li key={`${pair.first}|${pair.second}`}>
+                      <span className="font-medium">
+                        {pair.first} × {pair.second}
+                      </span>
+                      {" — "}
+                      {formatHumanDuration(pair.seconds)} talking over each other · {pair.events}{" "}
+                      talk-over events
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-3 text-sm text-fg-muted">
+                  No counted overlap — everyone politely waited their turn.
+                </p>
+              )}
+              <p className="mt-3 text-xs text-fg-muted">{OVERLAP_CAVEAT}</p>
+            </CardBody>
+          </Card>
+        </section>
+      );
+    },
+  },
+  {
+    id: "faceoff",
+    label: "Episode face-off",
+    order: 50,
+    when: (presence) => presence.showId != null,
+    a11y: { ...WRAPPED_SECTION_A11Y, liveRegion: "assertive" },
+    render: (ctx) => {
+      const { showId, sectionRing, setSectionRef } = ctx;
+      if (!showId) return null;
+      return (
+        <section
+          id="wrapped-faceoff"
+          aria-labelledby="wrapped-faceoff-title"
+          ref={setSectionRef("faceoff")}
+          className={sectionRing("faceoff")}
+        >
+          <Card variant="bordered" padding="none" className="wrapped-enter">
+            <CardHeader
+              title="Episode face-off"
+              description="Runtime, speaking and silence, episode by episode."
+            />
+            <CardBody>
+              <h3 id="wrapped-faceoff-title" className="sr-only">
+                Episode face-off
+              </h3>
+              <FaceOffSectionBody showId={showId} />
+            </CardBody>
+          </Card>
+        </section>
+      );
+    },
+  },
+  {
+    id: "coverage",
+    label: "Coverage & TL;DR",
+    order: 60,
+    a11y: WRAPPED_SECTION_A11Y,
+    render: (ctx) => {
+      const { stats, summaryText, sectionRing, setSectionRef } = ctx;
+      return (
+        <section
+          id="wrapped-coverage"
+          aria-labelledby="wrapped-coverage-title"
+          ref={setSectionRef("coverage")}
+          className={sectionRing("coverage")}
+        >
+          <Card variant="bordered" padding="none" className="wrapped-enter">
+            <CardHeader
+              title="Coverage & TL;DR"
+              description="How much of this we can actually attribute."
+            />
+            <CardBody>
+              <h3 id="wrapped-coverage-title" className="sr-only">
+                Coverage and summary
+              </h3>
+              <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div>
+                  <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
+                    Segments attributed
+                  </dt>
+                  <dd className="text-base font-semibold text-fg">
+                    {formatPct(stats.coverage.segments_attributed_pct)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
+                    Duration attributed
+                  </dt>
+                  <dd className="text-base font-semibold text-fg">
+                    {formatPct(stats.coverage.segment_duration_attributed_pct)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
+                    Unattributed
+                  </dt>
+                  <dd className="text-base font-semibold text-fg">
+                    {formatHumanDuration(stats.coverage.unattributed_s)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
+                    ASD scored
+                  </dt>
+                  <dd className="text-base font-semibold text-fg">
+                    {formatPct(stats.coverage.asd_scored_share_pct)}
+                  </dd>
+                </div>
+              </dl>
+              <p className="mt-4 whitespace-pre-line rounded-lg bg-accent-50 p-4 text-sm leading-relaxed text-fg">
+                {summaryText}
+              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <CopyButton value={summaryText} label="Copy summary" showLabel />
+                <p className="text-xs text-fg-muted">{OVERLAP_CAVEAT}</p>
+              </div>
+            </CardBody>
+          </Card>
+        </section>
+      );
+    },
+  },
+];
+
+/** Async-isolated face-off body: only this show-scope section fetches episode stats. */
+function FaceOffSectionBody({ showId }: { showId: string }) {
+  const faceOff = useEpisodeFaceOff(showId);
+  return (
+    <>
+      {faceOff.loading && faceOff.rows.length === 0 ? (
+        <p className="text-sm text-fg-muted">Loading episode stats…</p>
+      ) : faceOff.rows.length === 0 && faceOff.listFailed ? (
+        <p role="alert" className="text-sm text-danger-700">
+          Episode list unavailable — the face-off could not be loaded. Reload the page to try again.
+        </p>
+      ) : faceOff.rows.length === 0 && faceOff.failedCount > 0 ? (
+        <p role="alert" className="text-sm text-danger-700">
+          Episode stats could not be loaded for {faceOff.failedCount} episode(s). Reload the page to
+          try again.
+        </p>
+      ) : faceOff.rows.length === 0 ? (
+        <p className="text-sm text-fg-muted">
+          No episode-level stats yet — analyze an episode and the face-off appears here.
+        </p>
+      ) : (
+        <>
+          <ul className="space-y-4">
+            {faceOff.rows.map((row) => (
+              <FaceOffRowView key={row.id} row={row} />
+            ))}
+          </ul>
+          <p className="mt-3 text-xs text-fg-muted">
+            Dark bar: speaking. Pale bar: silence. Both read against each episode&apos;s own
+            runtime.
+            {faceOff.failedCount > 0
+              ? ` ${faceOff.failedCount} episode(s) could not be loaded and are left out.`
+              : ""}
+            {faceOff.totalEpisodes != null && faceOff.totalEpisodes > faceOff.loadedCount
+              ? ` Showing the first ${faceOff.loadedCount} of ${faceOff.totalEpisodes} episodes.`
+              : ""}
+          </p>
+        </>
+      )}
+    </>
+  );
+}
+
 export interface WrappedStatsProps {
   stats: EpisodeStats | RollupStats;
   scopeLabel: string;
@@ -283,7 +704,6 @@ export function WrappedStats({ stats, scopeLabel, showId }: WrappedStatsProps) {
   const reduced = useReducedMotion();
   const persons = stats.persons;
   const episodeCount = "episode_count" in stats ? stats.episode_count : undefined;
-  const faceOff = useEpisodeFaceOff(showId);
 
   const sortedPersons = [...persons].sort((a, b) => b.speaking_s - a.speaking_s);
   const superlatives = computeSuperlatives(persons);
@@ -303,17 +723,18 @@ export function WrappedStats({ stats, scopeLabel, showId }: WrappedStatsProps) {
   });
 
   const hasPersons = persons.length > 0;
-  const steps = useMemo<WrappedStep[]>(() => {
-    const list: WrappedStep[] = [{ id: "hero", label: "The headline" }];
-    if (hasPersons) {
-      list.push({ id: "cast", label: "The cast" });
-      list.push({ id: "superlatives", label: "Superlatives" });
-    }
-    list.push({ id: "overlap", label: "Overlap meter" });
-    if (showId) list.push({ id: "faceoff", label: "Episode face-off" });
-    list.push({ id: "coverage", label: "Coverage & TL;DR" });
-    return list;
-  }, [hasPersons, showId]);
+  const presence = useMemo<WrappedSectionPresence>(
+    () => ({ hasPersons, showId }),
+    [hasPersons, showId],
+  );
+  const visibleSections = useMemo(
+    () => resolveWidgetSlots(WRAPPED_SECTION_SLOTS, presence),
+    [presence],
+  );
+  const steps = useMemo<WrappedStep[]>(
+    () => visibleSections.map((section) => ({ id: section.id, label: section.label })),
+    [visibleSections],
+  );
 
   const [step, setStep] = useState(0);
   const activeStep = Math.min(step, steps.length - 1);
@@ -377,6 +798,24 @@ export function WrappedStats({ stats, scopeLabel, showId }: WrappedStatsProps) {
   ];
 
   const talkative = superlatives[0];
+  const sectionRenderContext: WrappedSectionRenderContext = {
+    stats,
+    scopeLabel,
+    showId,
+    persons,
+    sortedPersons,
+    superlatives,
+    pairs,
+    totalWords,
+    spokeCount,
+    everyoneSpoke,
+    summaryText,
+    heroStats,
+    talkative,
+    episodeCount,
+    sectionRing,
+    setSectionRef,
+  };
 
   return (
     <section
@@ -445,296 +884,9 @@ export function WrappedStats({ stats, scopeLabel, showId }: WrappedStatsProps) {
       </div>
 
       <div className="space-y-4">
-        <section
-          id="wrapped-hero"
-          aria-labelledby="wrapped-hero-title"
-          ref={setSectionRef("hero")}
-          className={sectionRing("hero")}
-        >
-          <Card variant="bordered" padding="none" className="wrapped-enter bg-accent-50">
-            <CardBody>
-              <p className="text-xs font-semibold uppercase tracking-widest text-accent-700">
-                Wrapped · {scopeLabel}
-              </p>
-              <h3 id="wrapped-hero-title" className="sr-only">
-                The headline
-              </h3>
-              <p className="mt-2 text-5xl font-bold leading-none text-fg sm:text-6xl">
-                <CountUp
-                  value={stats.runtime_s}
-                  format={formatHumanDuration}
-                  className="wrapped-hero-num"
-                />
-              </p>
-              <p className="mt-2 text-lg text-fg">of recorded time, start to finish</p>
-              <p className="mt-3 max-w-prose text-sm text-fg">
-                {everyoneSpoke
-                  ? "Every single person got a moment on the mic — a full-house performance."
-                  : spokeCount > 0
-                    ? `${spokeCount} of ${persons.length} attributed voices actually spoke.`
-                    : "No attributed speech yet — diarize and resolve speakers to unwrap the voices."}{" "}
-                …with {formatHumanDuration(stats.silence_s)} of comfortable silence in the mix (
-                {formatPct(stats.silence_ratio * 100)}). Even the pauses were on beat.
-              </p>
-              <p className="mt-4 flex flex-wrap items-center gap-x-2 text-sm text-fg-muted">
-                <Users size={16} aria-hidden="true" className="text-accent-600" />
-                <span>
-                  {totalWords > 0 ? (
-                    <>
-                      <CountUp value={totalWords} format={(n) => Math.round(n).toLocaleString()} />{" "}
-                      words said out loud
-                      {talkative && !talkative.isZero && talkative.winners.length > 0
-                        ? `, led by ${winnerNames(talkative.winners)}`
-                        : ""}
-                      .
-                    </>
-                  ) : (
-                    "Words will appear here once a transcript is attributed."
-                  )}
-                </span>
-              </p>
-              <dl className="mt-4 grid grid-cols-3 gap-3">
-                {heroStats.map((item) => (
-                  <div key={item.label} className="min-w-0">
-                    <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
-                      {item.label}
-                    </dt>
-                    <dd className="truncate text-base font-semibold text-fg">{item.node}</dd>
-                  </div>
-                ))}
-              </dl>
-            </CardBody>
-          </Card>
-        </section>
-
-        {persons.length > 0 ? (
-          <section
-            id="wrapped-cast"
-            aria-labelledby="wrapped-cast-title"
-            ref={setSectionRef("cast")}
-            className={sectionRing("cast")}
-          >
-            <Card variant="bordered" padding="none" className="wrapped-enter">
-              <CardHeader title="The cast" description="Who held the floor, and for how long." />
-              <CardBody>
-                <h3 id="wrapped-cast-title" className="sr-only">
-                  The cast
-                </h3>
-                <ul className="space-y-4">
-                  {sortedPersons.map((person, rank) => (
-                    <CastRow key={person.person_id} person={person} rank={rank} />
-                  ))}
-                </ul>
-                <p className="mt-3 text-xs text-fg-muted">
-                  Share is of attributed speaking seconds (people&apos;s unions can overlap under
-                  mic bleed) — compare words/min for pace.
-                </p>
-              </CardBody>
-            </Card>
-          </section>
-        ) : null}
-
-        {persons.length > 0 ? (
-          <section
-            id="wrapped-superlatives"
-            aria-labelledby="wrapped-superlatives-title"
-            ref={setSectionRef("superlatives")}
-            className={sectionRing("superlatives")}
-          >
-            <Card variant="bordered" padding="none" className="wrapped-enter">
-              <CardHeader title="Superlatives" description="The unofficial awards ceremony." />
-              <CardBody>
-                <h3 id="wrapped-superlatives-title" className="sr-only">
-                  Superlatives
-                </h3>
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {superlatives.map((entry) => (
-                    <SuperlativeTile key={entry.key} entry={entry} />
-                  ))}
-                </div>
-                <p className="mt-3 text-xs text-fg-muted">
-                  Interruptions are counted per victim pair and inflated by mic bleed — a ceiling,
-                  not a court transcript.
-                </p>
-              </CardBody>
-            </Card>
-          </section>
-        ) : null}
-
-        <section
-          id="wrapped-overlap"
-          aria-labelledby="wrapped-overlap-title"
-          ref={setSectionRef("overlap")}
-          className={sectionRing("overlap")}
-        >
-          <Card variant="bordered" padding="none" className="wrapped-enter">
-            <CardHeader
-              title="Overlap meter"
-              description="How much of the time, more than one voice at once."
-            />
-            <CardBody>
-              <h3 id="wrapped-overlap-title" className="sr-only">
-                Overlap meter
-              </h3>
-              <p className="text-4xl font-bold text-fg">
-                <CountUp value={stats.overlapped_pct_runtime} format={formatPct} />
-              </p>
-              <div
-                role="progressbar"
-                aria-label="Overlapped share of runtime"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(Math.min(100, stats.overlapped_pct_runtime))}
-                aria-valuetext={`${formatPct(stats.overlapped_pct_runtime)} of runtime overlapped`}
-                className="mt-3 h-3 w-full rounded-full bg-bg-muted"
-              >
-                <div
-                  className="wrapped-bar-fill h-full rounded-full bg-accent-500"
-                  style={{ width: `${Math.min(100, Math.max(0, stats.overlapped_pct_runtime))}%` }}
-                />
-              </div>
-              <p className="mt-2 text-sm text-fg">
-                {formatHumanDuration(stats.overlapped_s)} overlapped out of{" "}
-                {formatHumanDuration(stats.runtime_s)} of runtime.
-              </p>
-              {pairs.length > 0 ? (
-                <ul className="mt-3 space-y-1 text-sm text-fg">
-                  {pairs.map((pair) => (
-                    <li key={`${pair.first}|${pair.second}`}>
-                      <span className="font-medium">
-                        {pair.first} × {pair.second}
-                      </span>
-                      {" — "}
-                      {formatHumanDuration(pair.seconds)} talking over each other · {pair.events}{" "}
-                      talk-over events
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="mt-3 text-sm text-fg-muted">
-                  No counted overlap — everyone politely waited their turn.
-                </p>
-              )}
-              <p className="mt-3 text-xs text-fg-muted">{OVERLAP_CAVEAT}</p>
-            </CardBody>
-          </Card>
-        </section>
-
-        {showId ? (
-          <section
-            id="wrapped-faceoff"
-            aria-labelledby="wrapped-faceoff-title"
-            ref={setSectionRef("faceoff")}
-            className={sectionRing("faceoff")}
-          >
-            <Card variant="bordered" padding="none" className="wrapped-enter">
-              <CardHeader
-                title="Episode face-off"
-                description="Runtime, speaking and silence, episode by episode."
-              />
-              <CardBody>
-                <h3 id="wrapped-faceoff-title" className="sr-only">
-                  Episode face-off
-                </h3>
-                {faceOff.loading && faceOff.rows.length === 0 ? (
-                  <p className="text-sm text-fg-muted">Loading episode stats…</p>
-                ) : faceOff.rows.length === 0 && faceOff.listFailed ? (
-                  <p role="alert" className="text-sm text-danger-700">
-                    Episode list unavailable — the face-off could not be loaded. Reload the page to
-                    try again.
-                  </p>
-                ) : faceOff.rows.length === 0 && faceOff.failedCount > 0 ? (
-                  <p role="alert" className="text-sm text-danger-700">
-                    Episode stats could not be loaded for {faceOff.failedCount} episode(s). Reload
-                    the page to try again.
-                  </p>
-                ) : faceOff.rows.length === 0 ? (
-                  <p className="text-sm text-fg-muted">
-                    No episode-level stats yet — analyze an episode and the face-off appears here.
-                  </p>
-                ) : (
-                  <>
-                    <ul className="space-y-4">
-                      {faceOff.rows.map((row) => (
-                        <FaceOffRowView key={row.id} row={row} />
-                      ))}
-                    </ul>
-                    <p className="mt-3 text-xs text-fg-muted">
-                      Dark bar: speaking. Pale bar: silence. Both read against each episode&apos;s
-                      own runtime.
-                      {faceOff.failedCount > 0
-                        ? ` ${faceOff.failedCount} episode(s) could not be loaded and are left out.`
-                        : ""}
-                      {faceOff.totalEpisodes != null && faceOff.totalEpisodes > faceOff.loadedCount
-                        ? ` Showing the first ${faceOff.loadedCount} of ${faceOff.totalEpisodes} episodes.`
-                        : ""}
-                    </p>
-                  </>
-                )}
-              </CardBody>
-            </Card>
-          </section>
-        ) : null}
-
-        <section
-          id="wrapped-coverage"
-          aria-labelledby="wrapped-coverage-title"
-          ref={setSectionRef("coverage")}
-          className={sectionRing("coverage")}
-        >
-          <Card variant="bordered" padding="none" className="wrapped-enter">
-            <CardHeader
-              title="Coverage & TL;DR"
-              description="How much of this we can actually attribute."
-            />
-            <CardBody>
-              <h3 id="wrapped-coverage-title" className="sr-only">
-                Coverage and summary
-              </h3>
-              <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div>
-                  <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
-                    Segments attributed
-                  </dt>
-                  <dd className="text-base font-semibold text-fg">
-                    {formatPct(stats.coverage.segments_attributed_pct)}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
-                    Duration attributed
-                  </dt>
-                  <dd className="text-base font-semibold text-fg">
-                    {formatPct(stats.coverage.segment_duration_attributed_pct)}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
-                    Unattributed
-                  </dt>
-                  <dd className="text-base font-semibold text-fg">
-                    {formatHumanDuration(stats.coverage.unattributed_s)}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
-                    ASD scored
-                  </dt>
-                  <dd className="text-base font-semibold text-fg">
-                    {formatPct(stats.coverage.asd_scored_share_pct)}
-                  </dd>
-                </div>
-              </dl>
-              <p className="mt-4 whitespace-pre-line rounded-lg bg-accent-50 p-4 text-sm leading-relaxed text-fg">
-                {summaryText}
-              </p>
-              <div className="mt-3 flex flex-wrap items-center gap-3">
-                <CopyButton value={summaryText} label="Copy summary" showLabel />
-                <p className="text-xs text-fg-muted">{OVERLAP_CAVEAT}</p>
-              </div>
-            </CardBody>
-          </Card>
-        </section>
+        {visibleSections.map((section) => (
+          <Fragment key={section.id}>{section.render(sectionRenderContext)}</Fragment>
+        ))}
       </div>
     </section>
   );

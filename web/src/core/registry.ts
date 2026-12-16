@@ -20,22 +20,100 @@ export interface RouteNavMeta {
 }
 
 /**
+ * Declared accessibility contract for a composed widget or slot (Wrapped
+ * section, Settings operator card, Show tab, Episode workspace panel). Task 10
+ * declares these per slot and pins them in widget contract tests; feature
+ * suites continue to enforce the underlying behavior (heading levels, stepper
+ * keyboard, reduced motion, live regions, labelled progressbars and status
+ * text that never relies on color alone).
+ */
+export interface WidgetA11yContract {
+  /** Heading level owned by the widget's own title. */
+  headingLevel: 1 | 2 | 3;
+  /** Keyboard affordances beyond native controls (e.g. "wrapped-stepper"). */
+  keyboard: readonly string[];
+  /** Motion policy for widget-owned animated content. */
+  motion: "respects-reduced-motion" | "none";
+  /** Widget-owned live-region politeness ("none" = no widget live region). */
+  liveRegion: "polite" | "assertive" | "none";
+}
+
+/**
  * Declared per-route accessibility contract. Task 9 declares the contract and
  * pins it in registry contract tests; feature suites continue to enforce the
  * underlying behavior (h1 heading, shell focus, Wrapped stepper keyboard,
  * review shortcuts, reduced motion and live regions).
  */
-export interface RouteA11yContract {
-  /** Page-level heading level (Dossier routes render exactly one h1). */
-  headingLevel: 1 | 2 | 3;
+export interface RouteA11yContract extends WidgetA11yContract {
   /** Focus destination after a client-side route change. */
   focusOnMount: "heading" | "self" | "none";
-  /** Feature-local keyboard affordances beyond native controls. */
-  keyboard: readonly string[];
-  /** Motion policy for route-owned animated content. */
-  motion: "respects-reduced-motion" | "none";
-  /** Route-owned live-region politeness ("none" = only the shell region). */
-  liveRegion: "polite" | "assertive" | "none";
+}
+
+/**
+ * Metadata for one page-composed widget slot. Slots are declared once per
+ * feature with unique ids/orders; pages derive their rendered step list,
+ * section cards, tabs or workspace panels from them. Feature-specific slot
+ * types extend this with a render/rows function.
+ */
+export interface WidgetSlot<Context = unknown> {
+  /** Stable feature-local slot id (also the rendered DOM id where applicable). */
+  id: string;
+  /** Visible label used for step navigation, tabs or card titles. */
+  label: string;
+  /** Ascending render order within the slot list. */
+  order: number;
+  /** Optional presence gate evaluated against the page-composition context. */
+  when?: (context: Context) => boolean;
+  /** Declared accessibility contract for this widget. */
+  a11y: WidgetA11yContract;
+}
+
+/**
+ * Resolve a declared slot list for a context: drop slots whose `when` gate is
+ * false and order the survivors by ascending `order` without mutating the
+ * declaration. Steps, tab lists and panel stacks all derive from this.
+ */
+export function resolveWidgetSlots<Context, Slot extends WidgetSlot<Context>>(
+  slots: readonly Slot[],
+  context: Context,
+): Slot[] {
+  return slots.filter((slot) => slot.when?.(context) ?? true).sort((a, b) => a.order - b.order);
+}
+
+/** Job statuses that keep a list active (poll-while-active predicate). */
+const ACTIVE_JOB_STATUSES = new Set(["queued", "running"]);
+
+/** True when at least one listed job is queued or running. */
+export function hasActiveJobs(jobs: readonly { status: string }[] | null | undefined): boolean {
+  return (jobs ?? []).some((job) => ACTIVE_JOB_STATUSES.has(job.status));
+}
+
+/** A two-tier poll-while-active cadence: fast while active, idle otherwise. */
+export interface PollWhileActivePreset {
+  /** Fast interval while a queued/running job exists. */
+  intervalMs: number;
+  /**
+   * Idle interval once no active job remains. `false` stops polling entirely;
+   * a number keeps a slow discovery tier (JobsPage auto-appear promise).
+   */
+  idleIntervalMs: number | false;
+}
+
+/**
+ * Feature polling presets shared by route metadata and the query hooks.
+ * These are per-feature overrides only: api/query-client.ts defaults and
+ * api/query-keys.ts prefixes stay untouched.
+ */
+export const POLL_WHILE_ACTIVE = {
+  /** JobsPage queue list: 4s fast tier, 10s slow discovery tier while idle. */
+  jobsList: { intervalMs: 4000, idleIntervalMs: 10_000 },
+  /** EpisodePage jobs hook: 2.5s while a job is active, stopped when idle. */
+  episodeJobs: { intervalMs: 2500, idleIntervalMs: false },
+} as const satisfies Record<string, PollWhileActivePreset>;
+
+/** Resolve the active/idle cadence for a poll-while-active preset. */
+export function pollWhileActive(preset: PollWhileActivePreset, active: boolean): number | false {
+  return active ? preset.intervalMs : preset.idleIntervalMs;
 }
 
 /** Feature-local query option override declared on a route (defaults stay in query-client.ts). */
@@ -46,9 +124,11 @@ export interface QueryOverride {
   staleTime?: number;
 }
 
-/** Declared polling behavior for a route's queries (metadata only in Task 9). */
+/** Declared polling behavior for a route's queries (metadata for the hooks). */
 export interface QueryPollPreset {
   intervalMs: number;
+  /** Idle cadence once the active condition clears (`false` = stop polling). */
+  idleIntervalMs?: number | false;
   /** Query-key prefix or query name being polled. */
   target: string;
   /** Optional human description of the active condition. */

@@ -4,6 +4,8 @@ import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { HttpResponse, http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveWidgetSlots } from "../core/registry";
+import { expectNoSeriousAxeViolations } from "../test/axe";
 import {
   EPISODE_ID,
   makeEpisode,
@@ -18,7 +20,7 @@ import {
 import { renderWithQuery as render } from "../test/query";
 import { serveShowResourcesApi } from "../test/resources-api";
 import { server, useFetchFormDataSerializer } from "../test/server";
-import { ShowPage } from "./ShowPage";
+import { SHOW_TAB_SLOTS, ShowPage } from "./ShowPage";
 
 /** jsdom FormData is not serializable by Node fetch; see test/server. */
 function useFetchCompatibleFormData() {
@@ -63,6 +65,40 @@ function renderShowPage() {
 }
 
 describe("ShowPage tabs", () => {
+  it("renders tabs in declared slot order with a11y contracts", async () => {
+    serveShowResourcesApi();
+    renderShowPage();
+    await screen.findByText("Pilot");
+
+    const slots = resolveWidgetSlots(SHOW_TAB_SLOTS, {
+      showId: SHOW_ID,
+      seasons: [],
+      episodesPanel: null,
+    });
+    expect(slots.map((slot) => slot.id)).toEqual(["episodes", "resources", "stats"]);
+    expect(slots.map((slot) => slot.label)).toEqual(["Episodes", "Resources", "Stats"]);
+    expect(slots.map((slot) => slot.keepMounted)).toEqual([true, false, false]);
+    for (const slot of slots) {
+      expect(slot.a11y.headingLevel).toBe(2);
+      expect(slot.a11y.keyboard).toContain("tabs");
+      expect(slot.a11y.motion).toBe("none");
+      expect(slot.a11y.liveRegion).toBe("none");
+    }
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Episodes",
+      "Resources",
+      "Stats",
+    ]);
+  });
+
+  it("finds no serious or critical axe violations in the tab slots", async () => {
+    serveShowResourcesApi();
+    renderShowPage();
+    await screen.findByText("Pilot");
+    await expectNoSeriousAxeViolations(screen.getByRole("tablist", { name: "Sections" }));
+    await expectNoSeriousAxeViolations(screen.getByRole("tabpanel", { name: "Episodes" }));
+  });
+
   it("switches to Resources and back without losing the episodes content", async () => {
     const user = userEvent.setup();
     serveShowResourcesApi();
