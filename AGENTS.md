@@ -167,18 +167,13 @@ the unfrozen `uv sync --extra dev` in Commands is the local dev setup.
 
 ## Shared consumption
 
-- `@jakeperalta7/ui-components` is a pinned npm dependency (exact `1.0.1`
+- `@jakeperalta7/ui-components` is a pinned npm dependency (exact `1.0.2`
   in `web/package.json`, public registry, no install auth) consumed as
   source: `@ui` aliases to the installed package's `src` in
   `web/vite.config.ts`/`web/vitest.config.ts`, the Vite plugins come from
   its `tooling/`, and the token/contrast checks run its `scripts/`.
   `web/icons` remains a git submodule; a Vite plugin serves/emits the SVGs
   from it (a same-named file in `web/public` wins locally).
-- `web/vite.config.ts` imports `tooling/theme-init.mjs` by installed path
-  (`./node_modules/@jakeperalta7/ui-components/...`) rather than the bare
-  specifier: Node refuses to type-strip the tooling's `src/theme-init.ts`
-  import under `node_modules`, while Vite bundles relative specifiers.
-  Switch back to the bare specifier once published tooling is JS-only.
 - `web/icons` is committed as a gitlink. Update it deliberately, e.g.
   `git submodule update --remote web/icons`, then commit the new pin.
   Updating ui-components is a `web/package.json` version pin plus
