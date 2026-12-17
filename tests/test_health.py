@@ -51,6 +51,71 @@ async def test_health_is_liveness_only(client: AsyncClient, monkeypatch) -> None
     assert "cache-control" not in response.headers
 
 
+async def test_health_is_200_when_settings_store_and_uow_fail(
+    client: AsyncClient,
+) -> None:
+    """Liveness must not depend on the PostgreSQL settings store.
+
+    The outermost host middleware refreshes the persisted snapshot for every
+    other path; a failing UoW override reproduces a store outage and /health
+    must still answer 200 without ever opening the UoW.
+    """
+
+    from app.api.deps import get_uow
+    from app.main import app
+
+    calls: list[str] = []
+
+    async def failing_uow():  # type: ignore[no-untyped-def]
+        calls.append("called")
+        raise RuntimeError("settings store is down")
+        yield  # pragma: no cover - unreachable, keeps this an async generator
+
+    original = app.dependency_overrides.get(get_uow)
+    app.dependency_overrides[get_uow] = failing_uow
+    try:
+        response = await client.get("/health")
+    finally:
+        if original is not None:
+            app.dependency_overrides[get_uow] = original
+        else:
+            app.dependency_overrides.pop(get_uow, None)
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+    assert calls == []
+
+
+async def test_readyz_store_outage_is_a_failed_dependency_leg(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A settings-store read failure is a dependency outage, not "setup incomplete"."""
+
+    class FailingStore:
+        def __init__(self, _uow: object) -> None:
+            pass
+
+        async def refresh_live(self, *_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("settings store is down")
+
+    # The host middleware's own refresh still succeeds through the test UoW;
+    # only the readiness route's store read fails.
+    monkeypatch.setattr(health_module, "SettingsStoreService", FailingStore)
+
+    response = await client.get("/readyz")
+
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert body == {
+        "status": "degraded",
+        "checks": {"database": "unavailable", "valkey": "not_configured"},
+    }
+    # The pre-setup body claimed setup was merely incomplete; it must not
+    # appear for a store outage.
+    assert "setup_complete" not in body
+
+
 async def test_readyz_ok(client: AsyncClient, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     monkeypatch.setattr(health_module, "_check_database", _ok)
     monkeypatch.setattr(health_module, "_check_valkey", _ok)

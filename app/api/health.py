@@ -163,6 +163,26 @@ def _task_result(task: asyncio.Task[DependencyState]) -> DependencyState:
     return "unavailable"
 
 
+def _settings_store_unavailable() -> JSONResponse:
+    """503 with a failed dependency leg when persisted settings cannot be read.
+
+    Reuses the canonical ``{status, checks}`` shape: the settings store's
+    PostgreSQL dependency is ``unavailable`` and the Valkey leg is honestly
+    ``not_configured`` (never probed on this path). The pre-setup body would
+    wrongly claim setup is merely incomplete.
+    """
+
+    payload = ReadyOut(
+        status="degraded",
+        checks=ReadyChecks(database="unavailable"),
+    )
+    return JSONResponse(
+        status_code=503,
+        content=payload.model_dump(),
+        headers=_NO_STORE_HEADERS,
+    )
+
+
 async def _dependency_checks() -> JSONResponse:
     """The Postgres+Valkey probe shared by ``/readyz`` once setup completes.
 
@@ -243,8 +263,11 @@ async def readyz(uow: UoWDep) -> JSONResponse:
     try:
         await SettingsStoreService(uow).refresh_live(ensure_legacy=True, force=True)
         complete = bool(settings.setup_complete)
-    except Exception:  # noqa: BLE001 - store unavailable reads as not-ready
-        complete = False
+    except Exception as exc:  # noqa: BLE001 - store outage is a dependency failure
+        # Not the pre-setup body: a store outage is a failed dependency, not
+        # evidence that setup is incomplete. Log the type only (never values).
+        logger.warning("readiness: settings store unavailable (%s)", type(exc).__name__)
+        return _settings_store_unavailable()
     if not complete:
         return JSONResponse(
             status_code=503,

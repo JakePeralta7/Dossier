@@ -616,7 +616,9 @@ async def test_trusted_hosts_refresh_first_request_change_and_clear(
     reset_runtime_settings_state()
 
     # First request refreshes the stored host list before the host gate.
-    first = await client.get("/health", headers={"Host": "dossier.example.test"})
+    # (/health is exempt from the store refresh by design, so a gated path
+    # exercises the persisted-host behavior.)
+    first = await client.get("/api/auth/session", headers={"Host": "dossier.example.test"})
     assert first.status_code == 200, first.text
 
     await uow.session.execute(
@@ -630,9 +632,9 @@ async def test_trusted_hosts_refresh_first_request_change_and_clear(
         text("UPDATE settings_state SET revision = revision + 1 WHERE id = 1")
     )
     await uow.session.flush()
-    stale = await client.get("/health", headers={"Host": "dossier.example.test"})
+    stale = await client.get("/api/auth/session", headers={"Host": "dossier.example.test"})
     assert stale.status_code == 400, stale.text
-    fresh = await client.get("/health", headers={"Host": "new.example.test"})
+    fresh = await client.get("/api/auth/session", headers={"Host": "new.example.test"})
     assert fresh.status_code == 200, fresh.text
 
     await uow.session.execute(text("DELETE FROM settings_values WHERE key = 'trusted_hosts'"))
@@ -640,9 +642,9 @@ async def test_trusted_hosts_refresh_first_request_change_and_clear(
         text("UPDATE settings_state SET revision = revision + 1 WHERE id = 1")
     )
     await uow.session.flush()
-    cleared = await client.get("/health", headers={"Host": "new.example.test"})
+    cleared = await client.get("/api/auth/session", headers={"Host": "new.example.test"})
     assert cleared.status_code == 400, cleared.text
-    loopback = await client.get("/health", headers={"Host": "localhost"})
+    loopback = await client.get("/api/auth/session", headers={"Host": "localhost"})
     assert loopback.status_code == 200, loopback.text
 
 

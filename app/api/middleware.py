@@ -38,8 +38,11 @@ PostgreSQL settings snapshot (setup marker, S3, OIDC config and encrypted
 secrets) through the request unit of work, so completing setup or changing
 OIDC settings opens/locks the gates without a restart. An unreadable store
 or undecryptable OIDC secret fails closed as 503 instead of falling open or
-silently disabling auth. Error bodies are fixed strings - secret-free by
-construction.
+silently disabling auth. ``/health`` is the one exemption: it is a pure
+liveness probe and never waits on the settings store (only its Host is
+validated from the in-memory snapshot), so container healthchecks cannot
+flap or restart-loop during a database outage. Error bodies are fixed
+strings - secret-free by construction.
 """
 
 from __future__ import annotations
@@ -271,11 +274,19 @@ class TrustedHostMiddleware:
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") in {"http", "websocket"}:
-            # The host allowlist is persisted PostgreSQL configuration: refresh
-            # before checking so a stored host is trusted on the first request
-            # and removed hosts stop being trusted across replicas. Store
-            # failure fails closed rather than falling back to defaults.
-            if not await _refresh_live_settings(scope):
+            path = str(scope.get("path") or "/")
+            # ``/health`` is pure liveness: it must always answer, even when
+            # the PostgreSQL settings store is unavailable, so the persisted
+            # snapshot refresh and its fail-closed response are skipped for
+            # exactly that path. Host validation below stays: it reads only
+            # the in-memory snapshot and never the store.
+            #
+            # Every other path refreshes first: the host allowlist is
+            # persisted configuration, so a stored host is trusted on the
+            # first request and removed hosts stop being trusted across
+            # replicas. Store failure fails closed rather than falling back
+            # to defaults.
+            if path != "/health" and not await _refresh_live_settings(scope):
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1013})
                 else:
@@ -317,8 +328,11 @@ class SetupGateMiddleware:
 
         path = str(scope.get("path") or "/")
 
-        # Liveness and the setup-status surfaces pass before any disk read,
-        # so they stay truthful even when the persisted file is unreadable.
+        # Liveness and the setup-status surfaces pass before any settings
+        # read, so they stay truthful even when the PostgreSQL settings store
+        # is unreadable. (/health's store exemption lives in the outermost
+        # TrustedHostMiddleware, which for that path only validates Host from
+        # the in-memory snapshot; /readyz still reports store outages itself.)
         if path in _ALLOWLIST_EXACT or _is_ui_path(path):
             await self.app(scope, receive, send)
             return
