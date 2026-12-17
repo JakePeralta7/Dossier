@@ -7,7 +7,7 @@ Compose is the only runtime. Dev and prod are both built images; the API serves 
 | Service | Image / Dockerfile | Role |
 |---|---|---|
 | `migrate` | `docker/api.Dockerfile`, `runtime` | one-shot `alembic upgrade head` + `app.checks --schema-only`, exits 0 |
-| `api` | `docker/api.Dockerfile`, `runtime` | FastAPI + SPA + FilmCraft editor on `:8000` |
+| `api` | `docker/api.Dockerfile`, `runtime` | FastAPI + SPA + FilmCraft editor on `:80` (published as `${API_PORT:-8000}`) |
 | `worker` | `docker/worker.Dockerfile`, `runtime` | CPU jobs: probe, faces, ingest, export, transcribe |
 | `worker-gpu` | `docker/worker.Dockerfile`, `gpu` | diarization, ASD, embeddings |
 | `filmcraft` | `docker/filmcraft.Dockerfile`, `runtime` | FilmCraft CLI jobs on the `edit` queue |
@@ -457,8 +457,9 @@ caches only, never executed code (binaries run from the image layer).
 The one published port is the API's, and its default bind is
 LAN-direct: `${API_BIND_HOST:-0.0.0.0}:8000` in both `compose.yaml` and
 `compose.dev.yaml` (DT10 flipped the previous loopback default; the
-in-container uvicorn `--host 0.0.0.0` is unchanged, as is the Compose
-healthcheck, which probes `127.0.0.1` inside the container).
+in-container uvicorn listens on `--host 0.0.0.0 --port 80`, the host
+port is `${API_PORT:-8000}`, and the Compose healthcheck probes
+`127.0.0.1:80` inside the container).
 
 **Trusted-LAN warning.** Any device that can reach the host on the LAN
 can reach the app. Per-user authentication is the optional OIDC gate

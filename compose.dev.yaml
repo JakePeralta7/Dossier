@@ -8,7 +8,7 @@ services:
     # runtime image is read-only (compose.yaml).
     read_only: false
     # DD1 (DT10): same LAN-direct default as compose.yaml.
-    ports: ["${API_BIND_HOST:-0.0.0.0}:8000:8000"]
+    ports: ["${API_BIND_HOST:-0.0.0.0}:${API_PORT:-8000}:80"]
 
   worker:
     build:

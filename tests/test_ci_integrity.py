@@ -209,7 +209,7 @@ def _compose_overlay(name: str) -> dict:
     return yaml.safe_load((REPO_ROOT / name).read_text(encoding="utf-8"))
 
 
-API_PORTS = ["${API_BIND_HOST:-0.0.0.0}:8000:8000"]
+API_PORTS = ["${API_BIND_HOST:-0.0.0.0}:${API_PORT:-8000}:80"]
 
 
 def test_compose_api_bind_defaults_to_lan_direct():

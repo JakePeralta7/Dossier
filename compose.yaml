@@ -190,7 +190,7 @@ services:
       valkey: { condition: service_healthy }
     # DD1 (DT10): LAN-direct default bind; API_BIND_HOST=127.0.0.1 selects
     # the loopback hardening profile (see docs/infra.md).
-    ports: ["${API_BIND_HOST:-0.0.0.0}:8000:8000"]
+    ports: ["${API_BIND_HOST:-0.0.0.0}:${API_PORT:-8000}:80"]
     volumes:
       - uploads:/data/uploads
       # Ephemeral scratch only (upload staging mirrors, thumbnail renders):
@@ -201,7 +201,7 @@ services:
       # Workers/train mount it read-only.
       - config:/config
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:80/health', timeout=2).read()"]
       interval: 30s
       timeout: 5s
       retries: 3

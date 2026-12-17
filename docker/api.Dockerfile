@@ -68,7 +68,7 @@ ENV HOME=/tmp UV_CACHE_DIR=/tmp/uv-cache \
     XDG_CONFIG_HOME=/tmp/.config \
     XDG_DATA_HOME=/tmp/.local/share \
     XDG_STATE_HOME=/tmp/.local/state
-CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "80"]
 
 FROM base AS runtime
 RUN uv sync --frozen --no-dev
@@ -88,4 +88,4 @@ USER dossier
 # The runtime container is read-only apart from /tmp: uv must not sync (the
 # image is built from the lock) and its cache belongs on the tmpfs.
 ENV UV_NO_SYNC=1 UV_CACHE_DIR=/tmp/uv-cache
-CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "80"]

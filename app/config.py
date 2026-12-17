@@ -291,7 +291,7 @@ class Settings(BaseSettings):
 
     # HTTP.
     api_host: str = "127.0.0.1"
-    api_port: int = 8000
+    api_port: int = 80
     ui_dir: Path | None = None
     filmcraft_ui_dir: Path | None = None
     # Host-header allowlist (post-setup DNS-rebinding defense, Nextcloud
