@@ -489,7 +489,7 @@ explicit `::notice::`.
 ## Frontend
 
 React 19 + Vite 8 + Tailwind 4. The shared UI library `@jakeperalta7/ui-components` is a
-pinned npm dependency (exact `1.0.2`, public npm registry, no install auth) consumed as
+pinned npm dependency (exact `1.0.3`, public npm registry, no install auth) consumed as
 source through the `@ui` alias; its `tooling/` supplies the Vite plugins and its `scripts/`
 run the token and contrast checks. The `icons` submodule is also consumed as source: it is
 committed as a gitlink, so update it deliberately with `git submodule update --remote

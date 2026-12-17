@@ -71,7 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Web build: `@jakeperalta7/ui-components` bumped to `1.0.2`; the Vite
+- Web build: `@jakeperalta7/ui-components` bumped to `1.0.3`; the Vite
   tooling relative-import workaround is dropped now that the published
   tooling is JS-only.
 - Web: `@jakeperalta7/ui-components@1.0.1` (exact pin) is consumed from the
