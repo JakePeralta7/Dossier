@@ -171,6 +171,8 @@ jobs:
         with:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - name: Vulnerability scan (uv audit)
+        run: uv audit
       - name: Audit locked dependencies
         # pip-audit is exact-pinned: the audit tool itself must not drift.
         run: |
