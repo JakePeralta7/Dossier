@@ -1,6 +1,6 @@
 # FilmCraft `edit` worker: the pinned FilmCraft headless CLI on the same Python
 # base as the other workers, plus ffmpeg/fontconfig/fonts for media and text.
-FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS base
+FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg fontconfig fonts-noto-core \
