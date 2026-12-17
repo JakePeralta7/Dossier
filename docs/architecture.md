@@ -14,7 +14,6 @@ Postgres 19 + pgvector database, and Valkey 8. Compose is the only supported run
 app/                  FastAPI application, domain layers, workers
 migrations/           Alembic environment and revisions (sync, DDL role)
 web/                  React 19 SPA, built into the API image
-web/ui-components/    shared UI source (git submodule, pinned)
 web/icons/            shared SVG icons (git submodule, pinned)
 docker/               API, worker and training images
 training/             separate PyTorch environment; never imported by app/
@@ -489,12 +488,14 @@ explicit `::notice::`.
 
 ## Frontend
 
-React 19 + Vite 8 + Tailwind 4. The shared `ui-components` and `icons` submodules are consumed as
-source through the `@ui` alias. Both are committed as gitlinks; update them deliberately with
-`git submodule update --remote` and commit the new pointer. `web/ui-components` currently tracks
-`main`, not a Plogger tag, so pin it to a release commit before building a release artifact. The SPA
-is built to `web/dist` and copied to `app/ui` in the API image. The API serves it under `/ui/`; there
-is no separate frontend server.
+React 19 + Vite 8 + Tailwind 4. The shared UI library `@jakeperalta7/ui-components` is a
+pinned npm dependency (exact `1.0.1`, public npm registry, no install auth) consumed as
+source through the `@ui` alias; its `tooling/` supplies the Vite plugins and its `scripts/`
+run the token and contrast checks. The `icons` submodule is also consumed as source: it is
+committed as a gitlink, so update it deliberately with `git submodule update --remote
+web/icons` and commit the new pointer. The SPA is built to `web/dist` and copied to
+`app/ui` in the API image. The API serves it under `/ui/`; there is no separate frontend
+server.
 
 `tools/export_openapi.py` writes `web/src/api/openapi.json`; `pnpm run gen:api` turns it into
 `web/src/api/schema.d.ts`. The generator lives in its own `web/codegen` workspace, pinned to

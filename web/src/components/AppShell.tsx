@@ -61,7 +61,7 @@ export function navSectionForPath(pathname: string): NavItem | undefined {
 const NAV_SECTION_ATTRIBUTE = "data-nav-section";
 
 /**
- * Pinned ui-components (697ed87) Nav marks `aria-current="page"` only on an
+ * Pinned ui-components (1.0.1) Nav marks `aria-current="page"` only on an
  * exact path match, so detail pages show no current section at all. Until
  * the library gains section state, sync `aria-current="true"` (current
  * section, distinct from the exact-page value React renders) plus a data

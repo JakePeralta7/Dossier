@@ -12,8 +12,8 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "paths": {
-      "@ui": ["./ui-components/src/index.ts"],
-      "@ui/*": ["./ui-components/src/*"]
+      "@ui": ["./node_modules/@jakeperalta7/ui-components/src/index.ts"],
+      "@ui/*": ["./node_modules/@jakeperalta7/ui-components/src/*"]
     },
     "types": ["vite/client"]
   },

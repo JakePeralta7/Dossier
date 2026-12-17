@@ -1,5 +1,5 @@
 /*
- * Shell-scoped enhancements for the pinned ui-components shell (697ed87).
+ * Shell-scoped enhancements for the pinned ui-components shell (1.0.1).
  * AppLayout/Nav are consumed as-is; these rules only strengthen the host
  * shell's own chrome: a non-color-only current-section treatment for nav
  * links (weight + inset start indicator alongside the accent tint, so the

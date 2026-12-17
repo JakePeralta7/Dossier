@@ -3,8 +3,9 @@
  *
  * Every rule is scoped under `.case-file` so no other page is restyled, and
  * every color resolves through the shared semantic tokens in
- * ui-components/src/styles/tokens.css. Tints are mixed with color-mix() rather
- * than new custom properties, because apps may only override --accent-*.
+ * `@jakeperalta7/ui-components/src/styles/tokens.css`. Tints are mixed with
+ * color-mix() rather than new custom properties, because apps may only
+ * override --accent-*.
  */
 
 /* The desk the jacket rests on. */

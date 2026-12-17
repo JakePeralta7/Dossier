@@ -71,6 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Web: `@jakeperalta7/ui-components@1.0.1` (exact pin) is consumed from the
+  public npm registry instead of the `web/ui-components` git submodule: Vite
+  plugins, the `@ui` alias/tsconfig paths, stylesheet imports and the
+  token/contrast checks all resolve from the installed package. No install
+  auth is required; the `web/icons` submodule is unchanged.
 - OIDC and cookie security are now runtime settings edited in the Settings UI
   (client secret write-only, encrypted in PostgreSQL) instead of environment
   variables; the settings API refuses to enable OIDC without issuer, client id

@@ -1,7 +1,3 @@
-[submodule "web/ui-components"]
-	path = web/ui-components
-	url = https://github.com/JakePeralta7/ui-components.git
-	branch = main
 [submodule "web/icons"]
 	path = web/icons
 	url = https://github.com/JakePeralta7/Icons.git

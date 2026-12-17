@@ -7,7 +7,6 @@ RUN pnpm install --frozen-lockfile
 COPY web/tsconfig.json web/vite.config.ts web/index.html ./
 COPY web/public ./public
 COPY web/src ./src
-COPY web/ui-components ./ui-components
 COPY web/icons ./icons
 RUN pnpm run build
 

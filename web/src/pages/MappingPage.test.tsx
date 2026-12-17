@@ -69,7 +69,7 @@ function personPickerTrigger(): HTMLElement {
 }
 
 function personPicker(): HTMLElement {
-  // ui-components 0.2.1 keeps the trigger overlay empty and renders the
+  // ui-components 1.0.1 keeps the trigger overlay empty and renders the
   // visible value/chips as its sibling, so assert on the surface around them.
   return personPickerTrigger().parentElement as HTMLElement;
 }

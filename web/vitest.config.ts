@@ -8,7 +8,9 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      "@ui": fileURLToPath(new URL("./ui-components/src", import.meta.url)),
+      "@ui": fileURLToPath(
+        new URL("./node_modules/@jakeperalta7/ui-components/src", import.meta.url),
+      ),
     },
   },
   test: {

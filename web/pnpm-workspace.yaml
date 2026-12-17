@@ -1,2 +1,4 @@
 allowBuilds:
   msw: true
+minimumReleaseAgeExclude:
+  - "@jakeperalta7/ui-components@1.0.1"
