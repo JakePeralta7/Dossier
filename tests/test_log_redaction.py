@@ -145,6 +145,24 @@ def test_capability_token_contract_wins() -> None:
     assert log_redaction.SECRET == "[REDACTED]"
 
 
+def test_capability_token_keeps_trailing_query_params() -> None:
+    # Parity with the base filter, which only applied the token rule: the
+    # credential rules must not swallow the rest of the query string.
+    text = "/edit/media?token=" + TOKEN + "&range=1"
+    assert redact_text(text) == "/edit/media?token=" + REDACTED + "&range=1"
+
+
+def test_formatter_keeps_trailing_query_params_after_token() -> None:
+    payload = _payload(_record("/edit/media?token=" + TOKEN + "&range=1"))
+    assert payload["message"] == "/edit/media?token=" + REDACTED + "&range=1"
+
+
+def test_filter_keeps_trailing_query_params_after_token() -> None:
+    record = _record("%s", ("/edit/media?token=" + TOKEN + "&range=1",))
+    assert RedactionFilter().filter(record) is True
+    assert record.args == ("/edit/media?token=" + REDACTED + "&range=1",)
+
+
 def test_redact_secrets_leaves_plain_text_alone() -> None:
     text = "GET /api/episodes/6f1c/thumb.jpg 200 in 12.5ms"
     assert redact_secrets(text) == text

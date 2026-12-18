@@ -37,11 +37,13 @@ _SENSITIVE_KEY = re.compile(
     re.IGNORECASE,
 )
 
-# ``key=value``/``key: value`` inline pairs whose key names a credential.
+# ``key=value``/``key: value`` inline pairs whose key names a credential. The
+# value stops at whitespace or ``&`` so a redacted query parameter never
+# swallows the parameters that follow it (the token rule rewrites those).
 _SENSITIVE_VALUE = re.compile(
     r"(?i)([A-Za-z0-9_-]*?(?:token|secret|password|passwd|pwd|credential|api_key"
     r"|access_token|authorization|cookie|session|csrf|master_key|database_url))"
-    r"\s*[:=]\s*\S+"
+    r"\s*[:=]\s*[^\s&]+"
 )
 
 # ``scheme://user:password@host`` - keep the user, drop the password.
