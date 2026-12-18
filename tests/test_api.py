@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -395,6 +396,31 @@ def test_internal_error_handler_hides_details() -> None:
     assert response.status_code == 500
     assert response.json()["code"] == "InternalError"
     assert "secret detail" not in response.text
+
+
+def test_canonical_error_envelope_contract_table() -> None:
+    """The shared frontend/backend table validates against ErrorOut per status."""
+
+    table_path = (
+        Path(__file__).resolve().parents[1]
+        / "web"
+        / "src"
+        / "api"
+        / "error-envelopes.contract.json"
+    )
+    table = json.loads(table_path.read_text(encoding="utf-8"))
+    assert set(table) == {"400", "401", "403", "404", "409", "422"}
+
+    for status, body in table.items():
+        error = ErrorOut.model_validate(body)
+        assert error.status == int(status)
+        assert error.type == "about:blank"
+        assert error.title
+        assert error.instance
+        assert error.request_id
+        if error.fields:
+            assert error.errors
+            assert {item.field for item in error.errors} == set(error.fields)
 
 
 def test_error_responses_are_documented() -> None:

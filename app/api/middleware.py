@@ -366,6 +366,7 @@ class SetupGateMiddleware:
                         "code": "setup_required",
                         "detail": "setup configuration is unavailable",
                     },
+                    path=path,
                 )
             return
 
