@@ -102,7 +102,7 @@ export function winnerNames(winners: PersonStats[]): string {
 }
 
 // Shared with the eager stats panel; re-exported so existing Wrapped imports keep working.
-export { unorderedPairs, type UnorderedPair } from "../pairs";
+export { type UnorderedPair, unorderedPairs } from "../pairs";
 
 /**
  * The mic-bleed caveat for every overlap/interruption number, paraphrased

@@ -25,6 +25,7 @@ import type {
   Person,
   Source,
 } from "../../api/types";
+import { FaceThumb } from "./FaceThumb";
 import {
   faceAssignmentMethodLabel,
   faceClusterLabel,
@@ -38,46 +39,6 @@ function metric(value: number | null | undefined): string | null {
 
 function quality(value: number): string {
   return Number.isFinite(value) ? value.toFixed(3) : "—";
-}
-
-function MiniFace({ trackId }: { trackId: string }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
-    return (
-      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-sm bg-bg-muted text-fg-subtle">
-        <ImageOff size={20} aria-hidden="true" />
-      </span>
-    );
-  }
-  return (
-    <img
-      src={api.faceThumbUrl(trackId)}
-      alt=""
-      loading="lazy"
-      className="h-12 w-12 shrink-0 rounded-sm object-cover"
-      onError={() => setFailed(true)}
-    />
-  );
-}
-
-function MemberThumb({ trackId }: { trackId: string }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
-    return (
-      <span className="flex h-full w-full items-center justify-center bg-bg-muted text-fg-subtle">
-        <ImageOff size={20} aria-hidden="true" />
-      </span>
-    );
-  }
-  return (
-    <img
-      src={api.faceThumbUrl(trackId)}
-      alt=""
-      loading="lazy"
-      className="h-full w-full object-cover"
-      onError={() => setFailed(true)}
-    />
-  );
 }
 
 export interface FaceClusterMergeDialogProps {
@@ -190,7 +151,14 @@ export function FaceClusterMergeDialog({
                       tabIndex={cluster.key === (target || others[0]?.key) ? 0 : -1}
                       className="h-4 w-4 shrink-0 accent-accent-500"
                     />
-                    <MiniFace trackId={cluster.representative_track_id} />
+                    <FaceThumb
+                      src={api.faceThumbUrl(cluster.representative_track_id)}
+                      alt=""
+                      loading="lazy"
+                      className="h-12 w-12 shrink-0 rounded-sm object-cover"
+                      fallbackClassName="flex h-12 w-12 shrink-0 items-center justify-center rounded-sm bg-bg-muted text-fg-subtle"
+                      fallback={<ImageOff size={20} aria-hidden="true" />}
+                    />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium text-fg">
                         {label}
@@ -609,7 +577,12 @@ export function FaceClusterSheet({
                         className="overflow-hidden rounded-sm border border-border"
                       >
                         <span className="block aspect-square overflow-hidden bg-bg-muted">
-                          <MemberThumb trackId={track.id} />
+                          <FaceThumb
+                            src={api.faceThumbUrl(track.id)}
+                            alt=""
+                            loading="lazy"
+                            fallback={<ImageOff size={20} aria-hidden="true" />}
+                          />
                         </span>
                         <span className="block space-y-1 p-2">
                           <span className="case-meta block">

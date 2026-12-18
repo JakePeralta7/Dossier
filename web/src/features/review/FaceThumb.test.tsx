@@ -1,7 +1,11 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import faceClusterQueueSource from "./FaceClusterQueue.tsx?raw";
+import faceClusterSheetSource from "./FaceClusterSheet.tsx?raw";
+import faceEvidenceSource from "./FaceEvidence.tsx?raw";
 import { FaceThumb } from "./FaceThumb";
+import mergeDialogSource from "./MergeDialog.tsx?raw";
+import subjectQueueSource from "./SubjectQueue.tsx?raw";
 
 const FALLBACK = <span data-testid="fallback-icon">icon</span>;
 
@@ -48,7 +52,9 @@ describe("FaceThumb", () => {
   });
 
   it("treats undefined src like null", () => {
-    const { container } = render(<FaceThumb src={undefined} alt="Face exhibit" fallback={FALLBACK} />);
+    const { container } = render(
+      <FaceThumb src={undefined} alt="Face exhibit" fallback={FALLBACK} />,
+    );
     expect(container.querySelector("img")).toBeNull();
   });
 
@@ -80,17 +86,16 @@ describe("FaceThumb", () => {
 });
 
 describe("review thumbnail call sites", () => {
-  const CALL_SITES = [
-    "FaceEvidence.tsx",
-    "SubjectQueue.tsx",
-    "FaceClusterSheet.tsx",
-    "MergeDialog.tsx",
-    "FaceClusterQueue.tsx",
+  const CALL_SITES: Array<[file: string, source: string]> = [
+    ["FaceEvidence.tsx", faceEvidenceSource],
+    ["SubjectQueue.tsx", subjectQueueSource],
+    ["FaceClusterSheet.tsx", faceClusterSheetSource],
+    ["MergeDialog.tsx", mergeDialogSource],
+    ["FaceClusterQueue.tsx", faceClusterQueueSource],
   ];
 
   it("all render through FaceThumb and none keep a local failed-state copy", () => {
-    for (const file of CALL_SITES) {
-      const source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+    for (const [file, source] of CALL_SITES) {
       expect(source, file).toContain('from "./FaceThumb"');
       expect(source, file).not.toContain("onError={() => setFailed(true)}");
     }
