@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import TYPE_CHECKING, Any
+from collections.abc import Awaitable, Callable
+from typing import Any
 from uuid import UUID
 
 from app.checks import expected_embedding_dimension
@@ -20,13 +21,12 @@ from app.models.voiceprint import Voiceprint
 from app.repositories.person import (
     VoiceprintRepository,
 )
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.labels import Progress
+from app.services.match_reads import MatchReads
 from app.services.match_reads import (
     missing_evidence as missing_evidence,
 )
-
-if TYPE_CHECKING:
-    from app.services.matches import MatchService
 
 logger = logging.getLogger("dossier.matches")
 
@@ -34,10 +34,18 @@ logger = logging.getLogger("dossier.matches")
 class MatchEnroll:
     """Stage collaborator of MatchService."""
 
-    def __init__(self, host: MatchService) -> None:
-        self._host = host
-        self._uow = host._uow
-        self._store = host._store
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        reads: MatchReads,
+        require_known_cluster: Callable[[UUID, str], Awaitable[None]],
+        voiceprint_entries: Callable[[UUID], Awaitable[list[dict[str, Any]]]],
+    ) -> None:
+        self._uow = uow
+        self._reads = reads
+        self._require_known_cluster = require_known_cluster
+        self._voiceprint_entries = voiceprint_entries
 
     async def enroll(
         self,
@@ -56,7 +64,7 @@ class MatchEnroll:
         """
 
         report = progress or _noop_progress
-        episode = await self._host.require_episode(episode_id)
+        episode = await self._reads.require_episode(episode_id)
         person = await self._uow.repository(Person).require(person_id)
         if person.show_id != episode.show_id:
             raise InvalidOperationError("the person belongs to a different show")
@@ -64,9 +72,9 @@ class MatchEnroll:
         name = cluster.strip()
         if not name:
             raise InvalidOperationError("cluster must not be empty")
-        await self._host._require_known_cluster(episode_id, name)
+        await self._require_known_cluster(episode_id, name)
 
-        entries = await self._host._voiceprint_entries(episode_id)
+        entries = await self._voiceprint_entries(episode_id)
         entry = next((item for item in entries if item.get("cluster") == name), None)
         if entry is None:
             raise InvalidOperationError(
