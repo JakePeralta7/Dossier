@@ -25,10 +25,10 @@ from app.services.track_refs import (
     TRACKLET_IOU_WEIGHT,
     TRACKLET_MAX_COST,
     TRACKLET_MAX_GAP_FACTOR,
-    _norm,
     _TrackRef,
     _unit_array,
 )
+from app.services.vector_math import trimmed_weighted_centroid
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,39 +287,16 @@ def _face_sample_quality(
 def _pool_face_vectors(vectors: Sequence[np.ndarray], qualities: Sequence[float]) -> np.ndarray:
     """Robust trimmed quality-weighted mean of per-sample unit vectors.
 
-    Mirrors :func:`_pool_voice_windows`: each vector is unit-normalised
-    first (weights are the per-sample composite qualities), and with at
-    least four samples the ``floor(n / 4)`` samples whose cosine to the
-    (re-normalised) component-wise median vector is lowest are trimmed
-    (ties drop the earlier sample first; a degenerate median skips
-    trimming). The surviving weighted mean is re-normalised to unit
-    length; when every surviving quality is 0 the plain mean is used so
-    the centroid stays defined.
+    Each vector is unit-normalised first (weights are the per-sample
+    composite qualities) and the trimmed pooling math is shared with the
+    voice path in :func:`app.services.vector_math.trimmed_weighted_centroid`.
     """
 
     if len(vectors) != len(qualities) or not vectors:
         raise ValueError("vectors and qualities must be non-empty and aligned")
     units = tuple(_unit_array(vector) for vector in vectors)
     weights = [min(1.0, max(0.0, float(q))) if math.isfinite(float(q)) else 0.0 for q in qualities]
-    kept = list(range(len(units)))
-    if len(units) >= 4:
-        median = np.asarray(np.median(np.stack(units), axis=0), dtype=np.float64)
-        median_norm = float(np.linalg.norm(median))
-        if median_norm > 0.0 and math.isfinite(median_norm):
-            median_unit = median / median_norm
-            cosines = [float(unit @ median_unit) for unit in units]
-            drop_count = len(units) // 4
-            lowest = sorted(range(len(units)), key=lambda i: (cosines[i], i))[:drop_count]
-            kept = [index for index in kept if index not in set(lowest)]
-    total_weight = sum(weights[index] for index in kept)
-    if total_weight <= 0.0:
-        mean = np.asarray(np.mean([units[index] for index in kept], axis=0), dtype=np.float32)
-    else:
-        mean = np.asarray(
-            sum(weights[index] * units[index] for index in kept) / total_weight,
-            dtype=np.float32,
-        )
-    return (mean / _norm(mean)).astype(np.float32)
+    return trimmed_weighted_centroid(units, weights).vector
 
 
 def _sample_timestamps(start_s: float, end_s: float, count: int) -> list[float]:
