@@ -29,10 +29,8 @@ import logging
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Any
 from uuid import UUID
 
-from app.config import settings
 from app.models.episode import Episode
 from app.models.show import Show
 from app.repositories.episode import EpisodeRepository
@@ -40,7 +38,6 @@ from app.repositories.season import SeasonRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.stats_intervals import (
-    Interval,
     _mean,
     _median,
     _pct,
@@ -76,30 +73,14 @@ from app.services.stats_intervals import (
     union_seconds as union_seconds,
 )
 from app.services.stats_readmodel import (
-    AsdCoverageCache,
-    AsdCoverageEntry,
     AuditStats,
     CoverageStats,
     StatsReadModel,
     _EpisodeIntermediate,
     _PersonIntermediate,
 )
-from app.storage import datasets_store
-from app.storage.base import ObjectStore
 
 logger = logging.getLogger("dossier.stats")
-
-# HEAD-keyed ASD coverage cache: (object key, etag-or-size:mtime token)
-# -> parsed (available, chunked, legacy, intervals). Cleared wholesale
-# at the bound; failures are never cached so a retry re-HEADs. The cache
-# object is owned here and injected into the read model; when a caller
-# does not inject one, every StatsService shares this default instance,
-# exactly as the former module-global cache behaved across the
-# per-request service instances. ``_ASD_COVERAGE_CACHE`` stays as an
-# alias of that default cache's backing dict for existing callers.
-_ASD_COVERAGE_CACHE_MAX = 128
-_DEFAULT_ASD_COVERAGE_CACHE = AsdCoverageCache(max_entries=_ASD_COVERAGE_CACHE_MAX)
-_ASD_COVERAGE_CACHE: dict[tuple[str, str], AsdCoverageEntry] = _DEFAULT_ASD_COVERAGE_CACHE.entries
 
 
 # ---------------------------------------------------------------------------
@@ -200,21 +181,9 @@ class RollupStats:
 class StatsService(BaseService):
     """Materialised-data statistics for episodes, seasons and shows."""
 
-    def __init__(
-        self,
-        uow: UnitOfWork,
-        *,
-        store: ObjectStore | None = None,
-        asd_coverage_cache: AsdCoverageCache | None = None,
-    ) -> None:
+    def __init__(self, uow: UnitOfWork, *, read_model: StatsReadModel) -> None:
         super().__init__(uow)
-        self._store = datasets_store(settings, injected=store)
-        self._asd_coverage_cache = (
-            _DEFAULT_ASD_COVERAGE_CACHE if asd_coverage_cache is None else asd_coverage_cache
-        )
-        self._readmodel = StatsReadModel(
-            uow, store=self._store, asd_coverage_cache=self._asd_coverage_cache
-        )
+        self._read_model = read_model
 
     async def episode_stats(self, episode_id: UUID) -> EpisodeStats:
         episode = await self._uow.repository(Episode).require(episode_id)
@@ -318,14 +287,12 @@ class StatsService(BaseService):
             coverage=coverage,
         )
 
+    # Single seam to the read model, kept for the rollup rendering paths
+    # below. Retiring it needs the public rename of the read model's
+    # intermediate build, deferred while app/services/stats_readmodel.py is
+    # claimed by another task branch.
     async def _episode_intermediate(self, episode: Episode) -> _EpisodeIntermediate:
-        return await self._readmodel._episode_intermediate(episode)
-
-    async def _transcript_segments(self, episode_id: UUID) -> tuple[list[Any], bool]:
-        return await self._readmodel._transcript_segments(episode_id)
-
-    async def _asd_coverage(self, episode: Episode) -> tuple[bool, int, int, list[Interval]]:
-        return await self._readmodel._asd_coverage(episode)
+        return await self._read_model._episode_intermediate(episode)
 
 
 @dataclass(frozen=True, slots=True)

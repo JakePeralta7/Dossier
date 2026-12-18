@@ -39,6 +39,7 @@ from app.services.stats import (
     response_latencies,
     union_seconds,
 )
+from app.services.stats_readmodel import AsdCoverageCache, StatsReadModel
 from tests.fakes import FakeObjectStore
 
 
@@ -398,8 +399,15 @@ async def _second_episode(uow: UnitOfWork, world: dict[str, Any]) -> Any:
     return episode2
 
 
-def _override_stats(uow: UnitOfWork, store: FakeObjectStore) -> None:
-    app.dependency_overrides[get_stats_service] = lambda: StatsService(uow, store=store)
+def _override_stats(
+    uow: UnitOfWork,
+    store: FakeObjectStore,
+    cache: AsdCoverageCache | None = None,
+) -> AsdCoverageCache:
+    cache = AsdCoverageCache() if cache is None else cache
+    read_model = StatsReadModel(uow, store=store, asd_coverage_cache=cache)
+    app.dependency_overrides[get_stats_service] = lambda: StatsService(uow, read_model=read_model)
+    return cache
 
 
 # --------------------------------------------------------------- endpoints
@@ -626,10 +634,8 @@ class _CountingAsdStore(FakeObjectStore):
 
 
 async def test_asd_coverage_cached_by_head_etag(client: AsyncClient, uow: UnitOfWork) -> None:
-    import app.services.stats as stats_module
     from app.storage.base import ObjectHead
 
-    stats_module._ASD_COVERAGE_CACHE.clear()
     store = _CountingAsdStore()
     world = await _world(uow, store)
     episode = world["episode"]
@@ -673,4 +679,3 @@ async def test_asd_coverage_cached_by_head_etag(client: AsyncClient, uow: UnitOf
         assert store.asd_heads == heads_before + 2
     finally:
         app.dependency_overrides.pop(get_stats_service, None)
-        stats_module._ASD_COVERAGE_CACHE.clear()
