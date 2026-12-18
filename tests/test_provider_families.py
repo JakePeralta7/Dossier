@@ -62,10 +62,10 @@ def test_families_are_unique_and_in_legacy_order() -> None:
 def test_module_tables_are_derived_from_the_tuple() -> None:
     voice = _families_by_name(PROVIDER_FAMILIES)["voice-embedders"]
 
-    assert PROVIDER_BACKEND_SETTINGS == _backend_settings(PROVIDER_FAMILIES)
-    assert _CATALOG_NAMES == _catalog_names(PROVIDER_FAMILIES)
-    assert VOICE_EMBEDDER_FRONTENDS == dict(voice.frontends)
-    assert _VOICE_FRONTENDS == frozenset(VOICE_EMBEDDER_FRONTENDS.values())
+    assert _backend_settings(PROVIDER_FAMILIES) == PROVIDER_BACKEND_SETTINGS
+    assert _catalog_names(PROVIDER_FAMILIES) == _CATALOG_NAMES
+    assert dict(voice.frontends) == VOICE_EMBEDDER_FRONTENDS
+    assert frozenset(VOICE_EMBEDDER_FRONTENDS.values()) == _VOICE_FRONTENDS
 
 
 def test_registry_getters_are_live() -> None:

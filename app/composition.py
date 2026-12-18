@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.core.plugin_registry import (
@@ -64,6 +65,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "PROVIDER_BACKEND_SETTINGS",
+    "PROVIDER_FAMILIES",
+    "ProviderFamily",
     "VOICE_EMBEDDER_FRONTENDS",
     "build_catalogs",
     "build_transcriber",
@@ -84,23 +87,94 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-#: Catalog name -> backend Settings field, for the provider catalogs.
-PROVIDER_BACKEND_SETTINGS: dict[str, str] = {
-    "face-detectors": "face_backend",
-    "diarizers": "diarizer_backend",
-    "asd-backends": "asd_backend",
-    "voice-embedders": "voice_backend",
-    "face-embedders": "face_embed_backend",
-    "transcribers": "asr_backend",
-}
+_EMBEDDER_KINDS: frozenset[str] = frozenset({"voice", "face"})
 
-#: Documented feature front end per voice-embedding backend.
-VOICE_EMBEDDER_FRONTENDS: dict[str, str] = {
-    "eres2net": "sherpa-onnx",
-    "eres2net-onnx": "kaldi-fbank",
-    "ecapa-onnx": "speechbrain-fbank",
-}
-_VOICE_FRONTENDS: frozenset[str] = frozenset({"sherpa-onnx", "kaldi-fbank", "speechbrain-fbank"})
+RegistryGetter = Callable[[], Any]
+FactoryBuilder = Callable[[Any, str], Callable[..., Any]]
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderFamily:
+    """The single description of one provider catalog.
+
+    Every provider table, dispatch chain and catalog metadata field in this
+    module derives from PROVIDER_FAMILIES; adding a family means adding one
+    entry here (plus its registry getter and factory builder).
+    """
+
+    catalog_name: str
+    settings_field: str
+    category: str
+    capability: str
+    registry: RegistryGetter
+    factory_builder: FactoryBuilder
+    embedder_kind: str | None = None
+    frontends: tuple[tuple[str, str], ...] = ()
+
+
+def _families_by_name(families: tuple[ProviderFamily, ...]) -> dict[str, ProviderFamily]:
+    return {family.catalog_name: family for family in families}
+
+
+def _catalog_names(families: tuple[ProviderFamily, ...]) -> tuple[str, ...]:
+    return ("tasks", *(family.catalog_name for family in families))
+
+
+def _backend_settings(families: tuple[ProviderFamily, ...]) -> dict[str, str]:
+    return {family.catalog_name: family.settings_field for family in families}
+
+
+def _frontends(family: ProviderFamily) -> dict[str, str]:
+    return dict(family.frontends)
+
+
+def _provider_dimension(
+    family: ProviderFamily, voice_dim: int | None, face_dim: int | None
+) -> int | None:
+    if family.embedder_kind == "voice":
+        return voice_dim
+    if family.embedder_kind == "face":
+        return face_dim
+    return None
+
+
+def _embedder_family(
+    families: tuple[ProviderFamily, ...], embedder_kind: str
+) -> ProviderFamily | None:
+    for family in families:
+        if family.embedder_kind == embedder_kind:
+            return family
+    return None
+
+
+def _provider_family_errors(families: tuple[ProviderFamily, ...]) -> list[str]:
+    """Consistency errors for a family tuple (empty means well formed)."""
+
+    errors: list[str] = []
+    names = [family.catalog_name for family in families]
+    settings = [family.settings_field for family in families]
+    for name in sorted({name for name in names if names.count(name) > 1}):
+        errors.append(f"duplicate provider family catalog name {name!r}")
+    for field in sorted({field for field in settings if settings.count(field) > 1}):
+        errors.append(f"duplicate provider family settings field {field!r}")
+    for family in families:
+        label = family.catalog_name or "<unnamed>"
+        if not family.catalog_name:
+            errors.append("provider family has an empty catalog name")
+        if not family.settings_field:
+            errors.append(f"{label} provider family has an empty settings field")
+        if not family.category:
+            errors.append(f"{label} provider family has an empty category")
+        if not family.capability:
+            errors.append(f"{label} provider family has an empty capability")
+        if family.embedder_kind is not None and family.embedder_kind not in _EMBEDDER_KINDS:
+            errors.append(
+                f"{label} provider family has unknown embedder kind {family.embedder_kind!r}"
+            )
+        if family.embedder_kind == "voice" and not family.frontends:
+            errors.append(f"{label} voice provider family declares no frontends")
+    return errors
+
 
 #: Exporter task kind -> consent purpose declared in its spec metadata.
 _EXPORTER_PURPOSES: dict[str, str] = {
@@ -110,8 +184,6 @@ _EXPORTER_PURPOSES: dict[str, str] = {
 
 #: Function attribute linking a provider closure to the registry class it wraps.
 _PROVIDER_CLASS_ATTR = "__provider_registry_factory__"
-
-_CATALOG_NAMES: tuple[str, ...] = ("tasks", *PROVIDER_BACKEND_SETTINGS)
 
 _catalogs: dict[str, PluginCatalog] = {}
 _built = False
@@ -208,7 +280,7 @@ def _voice_embedder_factory(kind: Any, key: str) -> Callable[[], Any]:
         from app.config import settings
 
         embedder = kind(settings.voice_model_path)
-        _verify_constructed_provenance("voice-embedders", key, embedder)
+        _verify_embedder_provenance("voice", key, embedder)
         return embedder
 
     return _tag_provider_factory(factory, kind)
@@ -219,7 +291,7 @@ def _face_embedder_factory(kind: Any, key: str) -> Callable[[], Any]:
         from app.config import settings
 
         embedder = kind(settings.face_embed_model_path)
-        _verify_constructed_provenance("face-embedders", key, embedder)
+        _verify_embedder_provenance("face", key, embedder)
         return embedder
 
     return _tag_provider_factory(factory, kind)
@@ -232,48 +304,150 @@ def _transcriber_factory(kind: Any) -> Callable[..., Any]:
     return _tag_provider_factory(factory, kind)
 
 
+# ---------------------------------------------------------------------------
+# Provider families: one descriptor per catalog. The tuple below is the only
+# family list; every provider table, dispatch chain and catalog metadata field
+# derives from it.
+# ---------------------------------------------------------------------------
+
+
+def _face_detector_registry() -> Any:
+    from app.detect.registry import FACE_DETECTORS
+
+    return FACE_DETECTORS
+
+
+def _diarizer_registry() -> Any:
+    from app.detect.registry import DIARIZERS
+
+    return DIARIZERS
+
+
+def _asd_registry() -> Any:
+    from app.detect.registry import ASD_BACKENDS
+
+    return ASD_BACKENDS
+
+
+def _voice_embedder_registry() -> Any:
+    from app.embed.registry import VOICE_EMBEDDERS
+
+    return VOICE_EMBEDDERS
+
+
+def _face_embedder_registry() -> Any:
+    from app.embed.registry import FACE_EMBEDDERS
+
+    return FACE_EMBEDDERS
+
+
+def _transcriber_registry() -> Any:
+    from app.asr.base import TRANSCRIBERS
+
+    return TRANSCRIBERS
+
+
+def _kind_only_builder(
+    builder: Callable[[Any], Callable[..., Any]],
+) -> FactoryBuilder:
+    """Adapt a key-independent factory closure to the uniform builder signature."""
+
+    def build(kind: Any, _key: str) -> Callable[..., Any]:
+        return builder(kind)
+
+    return build
+
+
+PROVIDER_FAMILIES: tuple[ProviderFamily, ...] = (
+    ProviderFamily(
+        catalog_name="face-detectors",
+        settings_field="face_backend",
+        category="analyser",
+        capability="face_detection",
+        registry=_face_detector_registry,
+        factory_builder=_kind_only_builder(_face_detector_factory),
+    ),
+    ProviderFamily(
+        catalog_name="diarizers",
+        settings_field="diarizer_backend",
+        category="analyser",
+        capability="diarization",
+        registry=_diarizer_registry,
+        factory_builder=_kind_only_builder(_diarizer_factory),
+    ),
+    ProviderFamily(
+        catalog_name="asd-backends",
+        settings_field="asd_backend",
+        category="analyser",
+        capability="active_speaker_detection",
+        registry=_asd_registry,
+        factory_builder=_kind_only_builder(_asd_factory),
+    ),
+    ProviderFamily(
+        catalog_name="voice-embedders",
+        settings_field="voice_backend",
+        category="provider",
+        capability="voice_embedding",
+        registry=_voice_embedder_registry,
+        factory_builder=_voice_embedder_factory,
+        embedder_kind="voice",
+        frontends=(
+            ("eres2net", "sherpa-onnx"),
+            ("eres2net-onnx", "kaldi-fbank"),
+            ("ecapa-onnx", "speechbrain-fbank"),
+        ),
+    ),
+    ProviderFamily(
+        catalog_name="face-embedders",
+        settings_field="face_embed_backend",
+        category="provider",
+        capability="face_embedding",
+        registry=_face_embedder_registry,
+        factory_builder=_face_embedder_factory,
+        embedder_kind="face",
+    ),
+    ProviderFamily(
+        catalog_name="transcribers",
+        settings_field="asr_backend",
+        category="analyser",
+        capability="transcription",
+        registry=_transcriber_registry,
+        factory_builder=_kind_only_builder(_transcriber_factory),
+    ),
+)
+
+_FAMILIES_BY_NAME: dict[str, ProviderFamily] = _families_by_name(PROVIDER_FAMILIES)
+
+_FAMILIES_BY_CAPABILITY: dict[str, ProviderFamily] = {
+    family.capability: family for family in PROVIDER_FAMILIES
+}
+
+#: Catalog name -> backend Settings field, for the provider catalogs.
+PROVIDER_BACKEND_SETTINGS: dict[str, str] = _backend_settings(PROVIDER_FAMILIES)
+
+_CATALOG_NAMES: tuple[str, ...] = _catalog_names(PROVIDER_FAMILIES)
+
+_VOICE_FAMILY: ProviderFamily | None = _embedder_family(PROVIDER_FAMILIES, "voice")
+
+#: Documented feature front end per voice-embedding backend.
+VOICE_EMBEDDER_FRONTENDS: dict[str, str] = (
+    _frontends(_VOICE_FAMILY) if _VOICE_FAMILY is not None else {}
+)
+_VOICE_FRONTENDS: frozenset[str] = frozenset(VOICE_EMBEDDER_FRONTENDS.values())
+
+
 def _provider_factory_for(catalog_name: str, key: str, kind: Any) -> Callable[..., Any]:
-    if catalog_name == "face-detectors":
-        return _face_detector_factory(kind)
-    if catalog_name == "diarizers":
-        return _diarizer_factory(kind)
-    if catalog_name == "asd-backends":
-        return _asd_factory(kind)
-    if catalog_name == "voice-embedders":
-        return _voice_embedder_factory(kind, key)
-    if catalog_name == "face-embedders":
-        return _face_embedder_factory(kind, key)
-    if catalog_name == "transcribers":
-        return _transcriber_factory(kind)
-    raise KeyError(f"unknown provider catalog {catalog_name!r}")
+    family = _FAMILIES_BY_NAME.get(catalog_name)
+    if family is None:
+        raise KeyError(f"unknown provider catalog {catalog_name!r}")
+    return family.factory_builder(kind, key)
 
 
 def _provider_registry(catalog_name: str) -> Any:
-    if catalog_name == "face-detectors":
-        from app.detect.registry import FACE_DETECTORS
-
-        return FACE_DETECTORS
-    if catalog_name == "diarizers":
-        from app.detect.registry import DIARIZERS
-
-        return DIARIZERS
-    if catalog_name == "asd-backends":
-        from app.detect.registry import ASD_BACKENDS
-
-        return ASD_BACKENDS
-    if catalog_name == "voice-embedders":
-        from app.embed.registry import VOICE_EMBEDDERS
-
-        return VOICE_EMBEDDERS
-    if catalog_name == "face-embedders":
-        from app.embed.registry import FACE_EMBEDDERS
-
-        return FACE_EMBEDDERS
-    if catalog_name == "transcribers":
-        from app.asr.base import TRANSCRIBERS
-
-        return TRANSCRIBERS
-    raise KeyError(f"unknown provider catalog {catalog_name!r}")
+    family = _FAMILIES_BY_NAME.get(catalog_name)
+    if family is None:
+        raise KeyError(f"unknown provider catalog {catalog_name!r}")
+    return family.registry()
 
 
 def _verify_constructed_provenance(catalog_name: str, key: str, plugin: Any) -> None:
@@ -305,7 +479,8 @@ def _verify_constructed_provenance(catalog_name: str, key: str, plugin: Any) -> 
                 f"{catalog_name} plugin {key!r} reports dimension {int(actual)}, "
                 f"but catalog provenance expects {int(provenance.output_dimension)}"
             )
-    if catalog_name == "voice-embedders" and provenance.frontend is not None:
+    family = _FAMILIES_BY_NAME.get(catalog_name)
+    if family is not None and family.embedder_kind == "voice" and provenance.frontend is not None:
         actual_frontend = getattr(plugin, "frontend", None)
         expected_frontend = provenance.frontend
         if expected_frontend in ("kaldi-fbank", "speechbrain-fbank"):
@@ -321,13 +496,22 @@ def _verify_constructed_provenance(catalog_name: str, key: str, plugin: Any) -> 
             )
 
 
+def _verify_embedder_provenance(embedder_kind: str, key: str, plugin: Any) -> None:
+    """Verify a constructed embedder against its family's catalog spec."""
+
+    family = _embedder_family(PROVIDER_FAMILIES, embedder_kind)
+    if family is not None:
+        _verify_constructed_provenance(family.catalog_name, key, plugin)
+
+
 def provider_provenance_errors(catalog_name: str, spec: PluginSpec) -> list[str]:
     """Provenance expectations in a provider spec, checked fail-closed."""
 
     errors: list[str] = []
-    expected_setting = PROVIDER_BACKEND_SETTINGS.get(catalog_name)
-    if expected_setting is None:
+    family = _FAMILIES_BY_NAME.get(catalog_name)
+    if family is None:
         return errors
+    expected_setting = family.settings_field
     if spec.provenance.backend_setting != expected_setting:
         errors.append(
             f"{catalog_name} entry {spec.key!r} backend_setting "
@@ -337,10 +521,7 @@ def provider_provenance_errors(catalog_name: str, spec: PluginSpec) -> list[str]
         errors.append(
             f"{catalog_name} entry {spec.key!r} settings_fields omit {expected_setting!r}"
         )
-    embedder_kind = {
-        "voice-embedders": "voice",
-        "face-embedders": "face",
-    }.get(catalog_name)
+    embedder_kind = family.embedder_kind
     if embedder_kind is not None:
         try:
             from app.checks import expected_embedding_dimension
@@ -364,36 +545,37 @@ def provider_provenance_errors(catalog_name: str, spec: PluginSpec) -> list[str]
             f"{catalog_name} entry {spec.key!r} unexpectedly declares "
             f"output_dimension {spec.provenance.output_dimension!r}"
         )
-    if catalog_name == "voice-embedders":
+    if family.embedder_kind == "voice":
         frontend = spec.provenance.frontend
         if frontend is not None and frontend not in _VOICE_FRONTENDS:
-            errors.append(f"voice-embedders entry {spec.key!r} has unknown frontend {frontend!r}")
+            errors.append(
+                f"{family.catalog_name} entry {spec.key!r} has unknown frontend {frontend!r}"
+            )
         expected_frontend = VOICE_EMBEDDER_FRONTENDS.get(spec.key)
         if expected_frontend is not None and frontend != expected_frontend:
             errors.append(
-                f"voice-embedders entry {spec.key!r} frontend {frontend!r} "
+                f"{family.catalog_name} entry {spec.key!r} frontend {frontend!r} "
                 f"is not {expected_frontend!r}"
             )
         # Lock the implementation's own fail-closed expectations to the spec
         # so a spec edit cannot silently disagree with model construction.
         try:
-            from app.embed.registry import VOICE_EMBEDDERS
-
-            kind = VOICE_EMBEDDERS.try_get(spec.key)
+            kind = family.registry().try_get(spec.key)
         except Exception:  # noqa: BLE001 - validation reports, never raises
             kind = None
         if kind is not None:
             class_dimension = getattr(kind, "expected_dimension", None)
             if class_dimension is not None and class_dimension != spec.provenance.output_dimension:
                 errors.append(
-                    f"voice-embedders entry {spec.key!r} implementation expects dimension "
-                    f"{class_dimension}, catalog declares {spec.provenance.output_dimension!r}"
+                    f"{family.catalog_name} entry {spec.key!r} implementation expects "
+                    f"dimension {class_dimension}, catalog declares "
+                    f"{spec.provenance.output_dimension!r}"
                 )
             class_frontend = getattr(kind, "expected_frontend", None)
             if class_frontend is not None and class_frontend != frontend:
                 errors.append(
-                    f"voice-embedders entry {spec.key!r} implementation expects frontend "
-                    f"{class_frontend!r}, catalog declares {frontend!r}"
+                    f"{family.catalog_name} entry {spec.key!r} implementation expects "
+                    f"frontend {class_frontend!r}, catalog declares {frontend!r}"
                 )
     elif spec.provenance.frontend is not None:
         errors.append(
@@ -403,18 +585,17 @@ def provider_provenance_errors(catalog_name: str, spec: PluginSpec) -> list[str]
     return errors
 
 
-def _create_provider(catalog_name: str, key: str, *args: Any, **kwargs: Any) -> Any:
+def _create_provider(family: ProviderFamily, key: str, *args: Any, **kwargs: Any) -> Any:
     """Construct one provider through its catalog spec (or live-registry fallback)."""
 
-    catalog = get_catalog(catalog_name)
+    catalog = get_catalog(family.catalog_name)
     if catalog.try_get(key) is not None:
         return catalog.create(key, *args, **kwargs)
     # One-way snapshot semantics: a provider added to the live registry after
     # the catalog build is not in the snapshot; construct it through the same
     # family closure wrapping the live registry class.
-    registry = _provider_registry(catalog_name)
-    kind = registry.get(key)
-    return _provider_factory_for(catalog_name, key, kind)(*args, **kwargs)
+    kind = family.registry().get(key)
+    return family.factory_builder(kind, key)(*args, **kwargs)
 
 
 def create_face_detector() -> Any:
@@ -422,7 +603,8 @@ def create_face_detector() -> Any:
 
     from app.config import settings
 
-    return _create_provider("face-detectors", settings.face_backend)
+    family = _FAMILIES_BY_CAPABILITY["face_detection"]
+    return _create_provider(family, settings.face_backend)
 
 
 def create_diarizer() -> Any:
@@ -430,7 +612,8 @@ def create_diarizer() -> Any:
 
     from app.config import settings
 
-    return _create_provider("diarizers", settings.diarizer_backend)
+    family = _FAMILIES_BY_CAPABILITY["diarization"]
+    return _create_provider(family, settings.diarizer_backend)
 
 
 def create_asd_scorer() -> Any:
@@ -438,7 +621,8 @@ def create_asd_scorer() -> Any:
 
     from app.config import settings
 
-    return _create_provider("asd-backends", settings.asd_backend)
+    family = _FAMILIES_BY_CAPABILITY["active_speaker_detection"]
+    return _create_provider(family, settings.asd_backend)
 
 
 def create_voice_embedder() -> Any:
@@ -446,7 +630,8 @@ def create_voice_embedder() -> Any:
 
     from app.config import settings
 
-    return _create_provider("voice-embedders", settings.voice_backend)
+    family = _FAMILIES_BY_CAPABILITY["voice_embedding"]
+    return _create_provider(family, settings.voice_backend)
 
 
 def create_face_embedder() -> Any:
@@ -457,7 +642,8 @@ def create_face_embedder() -> Any:
     key = settings.face_embed_backend
     if not key:
         raise RuntimeError("face identity is not enabled")
-    return _create_provider("face-embedders", key)
+    family = _FAMILIES_BY_CAPABILITY["face_embedding"]
+    return _create_provider(family, key)
 
 
 def build_transcriber(
@@ -469,7 +655,8 @@ def build_transcriber(
 ) -> Any:
     """Construct one transcriber through the catalog (AsrArtifacts absorbed)."""
 
-    catalog = get_catalog("transcribers")
+    family = _FAMILIES_BY_CAPABILITY["transcription"]
+    catalog = get_catalog(family.catalog_name)
     if catalog.try_get(backend) is not None:
         return catalog.create(backend, artifacts, device=device)
     return _transcriber_factory(transcriber_type)(artifacts, device=device)
@@ -483,9 +670,6 @@ def build_catalogs() -> dict[str, PluginCatalog]:
         return dict(_catalogs)
 
     import app.queue.tasks  # noqa: F401  (populate TASK_REGISTRY)
-    from app.asr.base import TRANSCRIBERS
-    from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
-    from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
     from app.queue.registry import TASK_REGISTRY
     from app.services.jobs_validation import (
         _DEVICE_KINDS,
@@ -564,35 +748,21 @@ def build_catalogs() -> dict[str, PluginCatalog]:
         )
 
     voice_dim, face_dim = _embedding_dimensions()
-    provider_specs: list[tuple[str, Any, str, str, int | None, dict[str, str | None]]] = [
-        ("face-detectors", FACE_DETECTORS, "analyser", "face_detection", None, {}),
-        ("diarizers", DIARIZERS, "analyser", "diarization", None, {}),
-        ("asd-backends", ASD_BACKENDS, "analyser", "active_speaker_detection", None, {}),
-        (
-            "voice-embedders",
-            VOICE_EMBEDDERS,
-            "provider",
-            "voice_embedding",
-            voice_dim,
-            dict(VOICE_EMBEDDER_FRONTENDS),
-        ),
-        ("face-embedders", FACE_EMBEDDERS, "provider", "face_embedding", face_dim, {}),
-        ("transcribers", TRANSCRIBERS, "analyser", "transcription", None, {}),
-    ]
-    for catalog_name, registry, category, capability, dimension, frontends in provider_specs:
-        catalog = built[catalog_name]
-        backend_setting = PROVIDER_BACKEND_SETTINGS[catalog_name]
-        for key, kind in registry.items():
+    for family in PROVIDER_FAMILIES:
+        catalog = built[family.catalog_name]
+        frontends = _frontends(family)
+        dimension = _provider_dimension(family, voice_dim, face_dim)
+        for key, kind in family.registry().items():
             catalog.add(
                 PluginSpec(
                     key=key,
-                    category=category,
-                    factory=_provider_factory_for(catalog_name, key, kind),
-                    capabilities=(capability,),
-                    settings_fields=(backend_setting,),
+                    category=family.category,
+                    factory=_provider_factory_for(family.catalog_name, key, kind),
+                    capabilities=(family.capability,),
+                    settings_fields=(family.settings_field,),
                     idempotency="stateless",
                     provenance=Provenance(
-                        backend_setting=backend_setting,
+                        backend_setting=family.settings_field,
                         output_dimension=dimension,
                         frontend=frontends.get(key),
                     ),
@@ -651,9 +821,6 @@ def validate_catalogs() -> list[str]:
     """
 
     import app.queue.tasks  # noqa: F401  (populate TASK_REGISTRY)
-    from app.asr.base import TRANSCRIBERS
-    from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
-    from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
     from app.queue.registry import TASK_REGISTRY
     from app.services.jobs_validation import (
         _DEVICE_KINDS,
@@ -663,7 +830,7 @@ def validate_catalogs() -> list[str]:
     )
 
     built = build_catalogs()
-    errors: list[str] = []
+    errors: list[str] = _provider_family_errors(PROVIDER_FAMILIES)
     tasks = built["tasks"]
     for kind, task_spec in TASK_REGISTRY.items():
         spec = tasks.try_get(kind)
@@ -708,15 +875,9 @@ def validate_catalogs() -> list[str]:
     if catalog_best != best_effort:
         errors.append("plugin catalog best-effort set differs from ANALYSIS_STAGES")
 
-    registries: dict[str, Any] = {
-        "face-detectors": FACE_DETECTORS,
-        "diarizers": DIARIZERS,
-        "asd-backends": ASD_BACKENDS,
-        "voice-embedders": VOICE_EMBEDDERS,
-        "face-embedders": FACE_EMBEDDERS,
-        "transcribers": TRANSCRIBERS,
-    }
-    for name, registry in registries.items():
+    for family in PROVIDER_FAMILIES:
+        name = family.catalog_name
+        registry = family.registry()
         catalog = built[name]
         # Direction matters: the catalog is a frozen snapshot from build
         # time, so a registry entry added afterwards (tests thaw-add fake
