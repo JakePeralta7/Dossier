@@ -24,7 +24,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
-from app.services.face_clusters import unit_vector
+from app.services.vector_math import cosine, unit_vector
 
 # Preliminary ASD corroboration floor from the Task 2 sampled-replay
 # calibration (tools/calibration/s7e10_asd_calibration.json, floor clamped
@@ -54,15 +54,6 @@ def centroid(embeddings: Sequence[Sequence[float] | None]) -> tuple[float, ...] 
         return None
     mean = [sum(values) / len(units) for values in zip(*units, strict=True)]
     return unit_vector(mean)
-
-
-def cosine(left: Sequence[float] | None, right: Sequence[float] | None) -> float | None:
-    """Cosine of two vectors (unit-normalised copies), or ``None``."""
-    a = unit_vector(left)
-    b = unit_vector(right)
-    if a is None or b is None or len(a) != len(b):
-        return None
-    return sum(x * y for x, y in zip(a, b, strict=True))
 
 
 def rank_persons(

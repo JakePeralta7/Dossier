@@ -45,6 +45,9 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from app.services.vector_math import cosine as cosine_similarity
+from app.services.vector_math import unit_vector
+
 #: Prior probability of a target trial for minDCF (the calibrator's default).
 P_TARGET = 0.05
 
@@ -116,35 +119,6 @@ def parse_labels(payload: object) -> LabelMaps:
             entries[key.strip()] = value.strip()
         parsed[section] = entries
     return LabelMaps(voice=parsed["voice"], face=parsed["face"])
-
-
-def unit_vector(vector: Vector) -> tuple[float, ...] | None:
-    """A finite, non-zero vector L2-normalised, or ``None`` when unusable."""
-    values: list[float] = []
-    for value in vector:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return None
-        number = float(value)
-        if not math.isfinite(number):
-            return None
-        values.append(number)
-    if not values:
-        return None
-    norm = math.sqrt(sum(value * value for value in values))
-    if norm == 0.0 or not math.isfinite(norm):
-        return None
-    return tuple(value / norm for value in values)
-
-
-def cosine_similarity(left: Vector, right: Vector) -> float | None:
-    """Cosine similarity, or ``None`` for unusable/mismatched vectors."""
-    if len(left) != len(right):
-        return None
-    left_unit = unit_vector(left)
-    right_unit = unit_vector(right)
-    if left_unit is None or right_unit is None:
-        return None
-    return sum(a * b for a, b in zip(left_unit, right_unit, strict=True))
 
 
 def centroids_from_gallery(

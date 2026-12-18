@@ -27,10 +27,11 @@ vector ever leaves through a result - groups carry track ids and scores.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from uuid import UUID
+
+from app.services.vector_math import cosine, unit_vector
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,20 +63,6 @@ class FaceClustering:
     conflicts: tuple[tuple[UUID, UUID], ...] = ()
 
 
-def unit_vector(embedding: Sequence[float] | None) -> tuple[float, ...] | None:
-    """L2-normalised copy, or ``None`` when missing, zero or non-finite."""
-
-    if not embedding:
-        return None
-    values = [float(value) for value in embedding]
-    if any(not math.isfinite(value) for value in values):
-        return None
-    norm = math.sqrt(sum(value * value for value in values))
-    if norm == 0.0 or not math.isfinite(norm):
-        return None
-    return tuple(value / norm for value in values)
-
-
 def cannot_link(left: FaceClusterTrack, right: FaceClusterTrack) -> bool:
     """Same source and detected at a shared sampled timestamp: two faces.
 
@@ -90,12 +77,6 @@ def cannot_link(left: FaceClusterTrack, right: FaceClusterTrack) -> bool:
     return left.start_s <= right.end_s and right.start_s <= left.end_s
 
 
-def _cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float | None:
-    if len(left) != len(right):
-        return None
-    return sum(a * b for a, b in zip(left, right, strict=True))
-
-
 def pair_scores(
     left: Sequence[FaceClusterTrack], right: Sequence[FaceClusterTrack]
 ) -> tuple[float, float] | None:
@@ -108,14 +89,8 @@ def pair_scores(
 
     scores: list[float] = []
     for a in left:
-        a_unit = unit_vector(a.embedding)
-        if a_unit is None:
-            return None
         for b in right:
-            b_unit = unit_vector(b.embedding)
-            if b_unit is None:
-                return None
-            score = _cosine(a_unit, b_unit)
+            score = cosine(a.embedding, b.embedding)
             if score is None:
                 return None
             scores.append(score)
