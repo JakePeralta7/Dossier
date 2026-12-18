@@ -10,8 +10,9 @@ from pydantic import Field
 
 from app.api.schemas.common import APIModel
 from app.api.schemas.jobs import JobOut
+from app.core.enums import ModelKind as CoreModelKind
 
-ModelKind = Literal["voice", "face", "asd"]
+ModelKind = Literal[CoreModelKind.VOICE, CoreModelKind.FACE, CoreModelKind.ASD]
 RunTask = Literal["eval", "train"]
 
 
