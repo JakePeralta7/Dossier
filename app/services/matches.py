@@ -97,7 +97,12 @@ class MatchService(BaseService):
         self._face = MatchFace(self)
         self._auto = MatchAuto(self)
         self._seats = MatchSeats(self)
-        self._enroll_stage = MatchEnroll(self)
+        self._enroll_stage = MatchEnroll(
+            uow,
+            reads=self._reads,
+            require_known_cluster=self._write._require_known_cluster,
+            voiceprint_entries=self._write._voiceprint_entries,
+        )
 
     # -- patched-constant seams -------------------------------------------
     @property
