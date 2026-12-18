@@ -9,7 +9,7 @@ from uuid import UUID
 from pydantic import Field
 
 from app.api.schemas.common import APIModel
-from app.models.show_resource import ShowResource
+from app.services.resource_dtos import ResourceDTO
 
 
 class ResourceOut(APIModel):
@@ -29,20 +29,20 @@ class ResourceOut(APIModel):
     updated_at: datetime
 
     @classmethod
-    def from_row(cls, row: ShowResource) -> ResourceOut:
+    def from_dto(cls, dto: ResourceDTO) -> ResourceOut:
         return cls(
-            id=row.id,
-            show_id=row.show_id,
-            kind=row.kind,
-            name=row.name,
-            filename=row.filename,
-            mime=row.mime,
-            size_bytes=row.size_bytes,
-            sha256=row.sha256,
-            metadata=row.details,
-            archived_at=row.archived_at,
-            created_at=row.created_at,
-            updated_at=row.updated_at,
+            id=dto.id,
+            show_id=dto.show_id,
+            kind=dto.kind,
+            name=dto.name,
+            filename=dto.filename,
+            mime=dto.mime,
+            size_bytes=dto.size_bytes,
+            sha256=dto.sha256,
+            metadata=dto.metadata,
+            archived_at=dto.archived_at,
+            created_at=dto.created_at,
+            updated_at=dto.updated_at,
         )
 
 

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Literal, cast
 from uuid import UUID
 
 from app.api.schemas.common import APIModel
-from app.models.edit_project import EditProjectRevision
+from app.services.edit_revision_dtos import EditRevisionDTO
 
 if TYPE_CHECKING:
     from app.services.edit_bundles import BundlePlan
@@ -32,17 +32,16 @@ class EditRevisionOut(APIModel):
     created_at: datetime
 
     @classmethod
-    def from_row(cls, row: EditProjectRevision) -> EditRevisionOut:
+    def from_dto(cls, dto: EditRevisionDTO) -> EditRevisionOut:
         return cls(
-            id=row.id,
-            revision=row.revision,
-            # The database check constraint allows exactly the two values.
-            source=cast(RevisionSource, row.source),
-            base_revision=row.base_revision,
-            schema_version=row.schema_version,
-            sha256=row.sha256,
-            size_bytes=row.size_bytes,
-            created_at=row.created_at,
+            id=dto.id,
+            revision=dto.revision,
+            source=cast(RevisionSource, dto.source),
+            base_revision=dto.base_revision,
+            schema_version=dto.schema_version,
+            sha256=dto.sha256,
+            size_bytes=dto.size_bytes,
+            created_at=dto.created_at,
         )
 
 

@@ -55,6 +55,7 @@ from app.edit.token import MAX_TOKEN_CHARS, UNAUTHORIZED_DETAIL
 from app.services.edit_bundle_zip import zip_archive
 from app.services.edit_bundles import BundlePlan
 from app.services.edit_projects import PROJECT_SCHEMA_VERSION
+from app.services.edit_revision_dtos import edit_revision_dto
 from app.services.edit_sessions import ServedFile
 
 router = APIRouter(tags=["edits"])
@@ -192,7 +193,7 @@ async def put_edit_project(
             schema_version=PROJECT_SCHEMA_VERSION,
             expected_head=base,
         )
-    return EditRevisionOut.from_row(row)
+    return EditRevisionOut.from_dto(edit_revision_dto(row))
 
 
 @router.get(
@@ -210,7 +211,7 @@ async def list_edit_revisions(
 
     result = await service.revisions(episode_id, limit=limit, offset=offset)
     return Page(
-        items=[EditRevisionOut.from_row(row) for row in result.items],
+        items=[EditRevisionOut.from_dto(edit_revision_dto(row)) for row in result.items],
         total=result.total,
         limit=limit,
         offset=offset,
