@@ -29,7 +29,6 @@ import logging
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Any
 from uuid import UUID
 
 from app.models.episode import Episode
@@ -39,7 +38,6 @@ from app.repositories.season import SeasonRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.stats_intervals import (
-    Interval,
     _mean,
     _median,
     _pct,
@@ -295,12 +293,6 @@ class StatsService(BaseService):
     # claimed by another task branch.
     async def _episode_intermediate(self, episode: Episode) -> _EpisodeIntermediate:
         return await self._read_model._episode_intermediate(episode)
-
-    async def _transcript_segments(self, episode_id: UUID) -> tuple[list[Any], bool]:
-        return await self._read_model._transcript_segments(episode_id)
-
-    async def _asd_coverage(self, episode: Episode) -> tuple[bool, int, int, list[Interval]]:
-        return await self._read_model._asd_coverage(episode)
 
 
 @dataclass(frozen=True, slots=True)
