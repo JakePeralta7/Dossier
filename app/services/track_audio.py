@@ -52,7 +52,6 @@ from app.services.track_faces_math import (
     _NormalisedDetection as _NormalisedDetection,
 )
 from app.services.track_refs import (
-    _get_store_text,
     _SourceRef,
 )
 from app.services.track_voice_math import (
@@ -65,7 +64,7 @@ from app.services.workcache import (
     managed_source_key,
     pinned_source_paths,
 )
-from app.storage.base import ObjectStore
+from app.storage.base import ObjectStore, get_text
 
 if TYPE_CHECKING:
     from app.services.tracks import TrackService
@@ -80,7 +79,7 @@ async def _read_flac_sidecar(
 
     key = audio_cache_sidecar_key(workspace_prefix, source_id)
     try:
-        text = await _get_store_text(store, key)
+        text = await get_text(store, key)
         payload = json.loads(text)
     except StorageNotFoundError, ValueError, UnicodeDecodeError:
         return None

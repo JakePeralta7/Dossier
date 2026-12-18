@@ -8,15 +8,11 @@ is rejected the same way everywhere instead of being silently half-read.
 from __future__ import annotations
 
 import json
-from contextlib import suppress
-from functools import partial
-from typing import Any, BinaryIO
-
-import anyio
+from typing import Any
 
 from app.core.exceptions import InvalidOperationError, StorageNotFoundError
 from app.services.paths import analysis_key
-from app.storage.base import ObjectStore
+from app.storage.base import ObjectStore, read_stream, reading
 
 
 async def load_voiceprint_entries_from_store(
@@ -29,11 +25,8 @@ async def load_voiceprint_entries_from_store(
         streamed = await store.get_stream(key)
     except StorageNotFoundError:
         return None
-    try:
-        data = await anyio.to_thread.run_sync(partial(_read_all, streamed.stream))
-    finally:
-        with anyio.CancelScope(shield=True), suppress(Exception):
-            await anyio.to_thread.run_sync(streamed.stream.close)
+    async with reading(streamed) as stream:
+        data = await read_stream(stream)
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -55,13 +48,6 @@ def _parse_entries(text: str) -> list[dict[str, Any]]:
             "analysis/voiceprints.json must contain a top-level list; run embed_voices first"
         )
     return [entry for entry in payload if isinstance(entry, dict)]
-
-
-def _read_all(stream: BinaryIO) -> bytes:
-    chunks: list[bytes] = []
-    while chunk := stream.read(1024 * 1024):
-        chunks.append(chunk)
-    return b"".join(chunks)
 
 
 __all__ = ["load_voiceprint_entries_from_store"]

@@ -72,7 +72,6 @@ from app.services.track_faces_math import (
 from app.services.track_refs import (
     ASD_FPS,
     ASD_TIME_EPSILON,
-    _get_store_text,
     _noop_progress,
     _SourceRef,
     _TrackRef,
@@ -86,6 +85,7 @@ from app.services.track_voice_math import (
 from app.services.workcache import (
     pinned_source_paths,
 )
+from app.storage.base import get_text
 
 if TYPE_CHECKING:
     from app.services.tracks import TrackService
@@ -197,7 +197,7 @@ class TrackAsd:
         if await self._store.head(key) is None:
             return {}, {}
         try:
-            payload = json.loads(await _get_store_text(self._store, key))
+            payload = json.loads(await get_text(self._store, key))
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             logger.warning("ignoring malformed ASD partial file: %s", exc)
             return {}, {}
@@ -722,7 +722,7 @@ class TrackAsd:
         if await self._store.head(key) is None:
             return {}, {}, None, expected
         try:
-            existing = json.loads(await _get_store_text(self._store, key))
+            existing = json.loads(await get_text(self._store, key))
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             logger.warning("ignoring malformed asd.json while publishing ASD: %s", exc)
             return {}, {}, None, expected
@@ -1020,7 +1020,7 @@ class TrackAsd:
         key = analysis_key(prefix, "asd.json")
         if await self._store.head(key) is None:
             raise InvalidOperationError("analysis/asd.json is missing; run detect_asd first")
-        text = await _get_store_text(self._store, key)
+        text = await get_text(self._store, key)
         try:
             payload = json.loads(text)
         except json.JSONDecodeError as exc:

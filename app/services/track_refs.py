@@ -10,11 +10,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 from uuid import UUID
 
 import anyio
@@ -24,7 +23,6 @@ from app.core.exceptions import InvalidOperationError
 from app.models.face_track import FaceTrack
 from app.models.source import Source
 from app.services.paths import analysis_file
-from app.storage.base import ObjectStore
 
 # Tracklet association. A detection joins an open tracklet only when the gap
 # since its last detection is at most this many sampling intervals.
@@ -132,30 +130,6 @@ def _unit_array(vector: Sequence[float] | np.ndarray) -> np.ndarray:
 
     array = np.asarray(vector, dtype=np.float32).reshape(-1)
     return (array / _norm(array)).astype(np.float32)
-
-
-def _read_all(stream: BinaryIO) -> bytes:
-    chunks: list[bytes] = []
-    while chunk := stream.read(1024 * 1024):
-        chunks.append(chunk)
-    return b"".join(chunks)
-
-
-async def _get_store_bytes(store: ObjectStore, key: str) -> bytes:
-    """Read one small object as bytes (streams closed shielded)."""
-
-    streamed = await store.get_stream(key)
-    try:
-        return await anyio.to_thread.run_sync(partial(_read_all, streamed.stream))
-    finally:
-        with anyio.CancelScope(shield=True), suppress(Exception):
-            await anyio.to_thread.run_sync(streamed.stream.close)
-
-
-async def _get_store_text(store: ObjectStore, key: str) -> str:
-    """Read one small object as UTF-8 text (streams closed shielded)."""
-
-    return (await _get_store_bytes(store, key)).decode("utf-8")
 
 
 def _is_number(value: Any) -> bool:

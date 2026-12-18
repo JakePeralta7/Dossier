@@ -48,9 +48,9 @@ from app.services.stats_intervals import (
     response_latencies,
     union_seconds,
 )
-from app.services.track_refs import ASD_FPS, _get_store_bytes
+from app.services.track_refs import ASD_FPS
 from app.services.tracks import TrackService
-from app.storage.base import ObjectStore
+from app.storage.base import ObjectStore, get_bytes
 
 logger = logging.getLogger("dossier.stats")
 
@@ -445,7 +445,7 @@ class StatsReadModel:
             if cached is not None:
                 available, chunked_c, legacy_c, cached_intervals = cached
                 return available, chunked_c, legacy_c, list(cached_intervals)
-            raw = await _get_store_bytes(self._store, key)
+            raw = await get_bytes(self._store, key)
             payload = json.loads(raw.decode("utf-8"))
         except Exception:
             logger.warning("stats: asd.json unavailable for episode %s", episode.id)
