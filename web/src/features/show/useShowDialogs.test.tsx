@@ -8,11 +8,7 @@ import { EPISODE_ID, makeEpisode, makeSeason, SEASON_ID, SHOW_ID } from "../../t
 import { createTestQueryClient, TestQueryProvider } from "../../test/query";
 import { installMockXhr, serveShowResourcesApi } from "../../test/resources-api";
 import { server, useFetchFormDataSerializer } from "../../test/server";
-import {
-  initialShowDialogsState,
-  showDialogsReducer,
-  useShowDialogs,
-} from "./useShowDialogs";
+import { initialShowDialogsState, showDialogsReducer, useShowDialogs } from "./useShowDialogs";
 
 const OPERATOR_CAP = { upload_max_bytes: 16 * 1024 ** 3, upload_max_files: 42 };
 const FILE = new File(["audio"], "ep.wav", { type: "audio/wav" });
@@ -52,13 +48,13 @@ describe("showDialogsReducer", () => {
     state = showDialogsReducer(state, { type: "upload/season", value: "__new__" });
     state = showDialogsReducer(state, { type: "upload/newSeasonName", value: "Season 7" });
     state = showDialogsReducer(state, { type: "upload/filesSelected", files: [FILE] });
+    state = showDialogsReducer(state, { type: "upload/start" });
+    state = showDialogsReducer(state, { type: "upload/progress", progress: 37 });
     state = showDialogsReducer(state, { type: "upload/error", message: "boom" });
     state = showDialogsReducer(state, {
       type: "upload/duplicate",
       notice: { id: EPISODE_ID, title: "Pilot" },
     });
-    state = showDialogsReducer(state, { type: "upload/start" });
-    state = showDialogsReducer(state, { type: "upload/progress", progress: 37 });
 
     const reopened = showDialogsReducer(state, { type: "upload/open" });
     expect(reopened.upload.open).toBe(true);
@@ -97,9 +93,7 @@ describe("showDialogsReducer", () => {
       message: "That selection has 43 files; one upload accepts at most 42.",
     });
     expect(state.upload.files).toEqual([]);
-    expect(state.upload.error).toBe(
-      "That selection has 43 files; one upload accepts at most 42.",
-    );
+    expect(state.upload.error).toBe("That selection has 43 files; one upload accepts at most 42.");
 
     state = showDialogsReducer(state, { type: "upload/filesSelected", files: [OTHER_FILE] });
     expect(state.upload.files).toEqual([OTHER_FILE]);
@@ -235,7 +229,7 @@ describe("useShowDialogs", () => {
   });
 
   it("reuses the season created by a failed upload instead of creating it again", async () => {
-    serveShowResourcesApi({ uploadFailsOnce: true });
+    const state = serveShowResourcesApi({ uploadFailsOnce: true });
     serveOperatorCap();
     useFetchFormDataSerializer();
     const { result } = renderDialogs();
@@ -258,7 +252,9 @@ describe("useShowDialogs", () => {
       await result.current.submitUpload();
     });
 
-    expect(result.current.state.upload.season).toBe(createdId);
+    expect(state.seasonCreations).toEqual(["Season 12"]);
+    expect(state.uploads).toHaveLength(2);
+    expect(state.uploads[1].season_id).toBe(createdId);
     expect(result.current.state.upload.error).toBeNull();
   });
 
