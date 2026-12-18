@@ -9,21 +9,13 @@ a roster hash means the same thing everywhere.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import shutil
 from pathlib import Path
 from uuid import uuid4
 
+from app.core.canonical import canonical_digest
 from app.media.storage import sha256_file
-
-
-def canonical_digest(value: object) -> str:
-    """SHA-256 of the canonical JSON form (sorted keys, no whitespace)."""
-
-    payload = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
 
 
 def file_digest(path: Path) -> dict[str, int | str]:
