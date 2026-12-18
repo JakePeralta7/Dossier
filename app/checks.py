@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from enum import StrEnum
 from pathlib import Path
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import CheckConstraint, MetaData, create_engine, text
 from sqlalchemy.pool import NullPool
 
 from app.core.registry import Registry, UnknownRegistration
@@ -102,7 +104,7 @@ def validate_registries() -> list[str]:
         return errors
 
     vector_errors = _validate_vector_columns()
-    return vector_errors
+    return vector_errors + vocabulary_errors()
 
 
 def _vector_dimensions() -> dict[tuple[str, str], int]:
@@ -127,6 +129,97 @@ def _validate_vector_columns() -> list[str]:
         if dimension <= 0:
             errors.append(f"{table}.{column} has no vector dimension")
     return errors
+
+
+#: Closed vocabulary in app.core.enums -> the ORM table and CHECK constraint it must mirror.
+_VOCABULARY_CONSTRAINTS: dict[str, tuple[str, str]] = {
+    "EpisodeStatus": ("episode", "ck_episode_status"),
+    "SourceKind": ("source", "ck_source_kind"),
+    "TurnOrigin": ("speaker_turn", "ck_speaker_turn_origin"),
+    "LabelKind": ("label", "ck_label_kind"),
+    "JobStatus": ("job", "ck_job_status"),
+    "ModelKind": ("model", "ck_model_kind"),
+}
+_IN_LIST = re.compile(r"\bIN\s*\(([^)]*)\)", re.IGNORECASE)
+_QUOTED_VALUE = re.compile(r"'([^']*)'")
+
+
+def _enum_classes() -> dict[str, type[StrEnum]]:
+    """Every StrEnum defined in app.core.enums (the imported base is excluded)."""
+    from app.core import enums
+
+    return {
+        member.__name__: member
+        for member in vars(enums).values()
+        if isinstance(member, type)
+        and issubclass(member, StrEnum)
+        and member.__module__ == enums.__name__
+    }
+
+
+def _vocabulary_errors(
+    metadata: MetaData,
+    enum_classes: Mapping[str, type[StrEnum]],
+    constraints: Mapping[str, tuple[str, str]],
+) -> list[str]:
+    """Compare each closed vocabulary with its named ORM CHECK constraint.
+
+    The pure core: callers pass the metadata, the enum classes and the mapping
+    so tests can exercise every failure mode without a database.
+    """
+    errors: list[str] = []
+    for name in sorted(set(enum_classes) - set(constraints)):
+        errors.append(f"enum {name} has no CHECK constraint mapping")
+    for name in sorted(set(constraints) - set(enum_classes)):
+        mapped_table, mapped_constraint = constraints[name]
+        errors.append(
+            f"CHECK constraint mapping {name} -> {mapped_table}.{mapped_constraint} names no enum"
+        )
+    for name in sorted(set(enum_classes) & set(constraints)):
+        expected = sorted(member.value for member in enum_classes[name])
+        table_name, constraint_name = constraints[name]
+        table = metadata.tables.get(table_name)
+        if table is None:
+            errors.append(f"enum {name}: table {table_name!r} does not exist")
+            continue
+        check = next(
+            (
+                item
+                for item in table.constraints
+                if isinstance(item, CheckConstraint) and item.name == constraint_name
+            ),
+            None,
+        )
+        if check is None:
+            errors.append(
+                f"enum {name}: table {table_name!r} has no CHECK constraint {constraint_name!r}"
+            )
+            continue
+        sqltext = str(check.sqltext)
+        match = _IN_LIST.search(sqltext)
+        if match is None:
+            errors.append(
+                f"enum {name}: {table_name}.{constraint_name} has no IN (...) list: {sqltext!r}"
+            )
+            continue
+        actual = sorted(_QUOTED_VALUE.findall(match.group(1)))
+        if actual != expected:
+            errors.append(
+                f"enum {name} values {expected} do not match "
+                f"{table_name}.{constraint_name} values {actual}"
+            )
+    return errors
+
+
+def vocabulary_errors(metadata: MetaData | None = None) -> list[str]:
+    """Return enum/CHECK-constraint drift for Base.metadata (empty means good)."""
+    import app.models  # noqa: F401  (populate Base.metadata)
+
+    return _vocabulary_errors(
+        metadata if metadata is not None else Base.metadata,
+        _enum_classes(),
+        _VOCABULARY_CONSTRAINTS,
+    )
 
 
 def _sync_url() -> str:
