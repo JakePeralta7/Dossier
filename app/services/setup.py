@@ -48,6 +48,7 @@ from app.services.model_download import (
     ModelDownloadError,
     download_and_upload_models,
 )
+from app.services.s3_draft import merge_s3_draft
 from app.services.settings_store import SettingsStoreService
 from app.services.uow import open_uow
 from app.storage import create_s3_object_store, models_store, resolve_s3_config
@@ -659,15 +660,22 @@ def test_connection(
 ) -> dict[str, Any]:
     """Probe submitted values (blank fields fall back to stored secrets)."""
 
-    effective_access = _effective_secret(config, access_key, access=True)
-    effective_secret = _effective_secret(config, secret_key, access=False)
-    error_code = probe_s3_bucket(
+    draft = merge_s3_draft(
+        config,
         endpoint_url=endpoint_url,
         bucket=bucket,
         region=region,
         addressing_style=addressing_style,
-        access_key=effective_access,
-        secret_key=effective_secret,
+        access_key=access_key,
+        secret_key=secret_key,
+    )
+    error_code = probe_s3_bucket(
+        endpoint_url=draft.endpoint_url,
+        bucket=draft.bucket,
+        region=draft.region,
+        addressing_style=draft.addressing_style,
+        access_key=draft.access_key,
+        secret_key=draft.secret_key,
     )
     return {"ok": error_code is None, "error_code": error_code}
 

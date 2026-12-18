@@ -262,14 +262,16 @@ def test_no_inline_decrypt_loops_remain(relative: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "relative",
+    ("relative", "shared_call"),
     [
-        "app/services/setup.py",
-        "app/storage/__init__.py",
-        "app/services/settings.py",
+        ("app/services/setup.py", "resolve_stored_secret("),
+        ("app/storage/__init__.py", "resolve_stored_secret("),
+        # The settings API resolves through the shared S3 draft primitive,
+        # which itself calls the one stored-secret resolver.
+        ("app/services/settings.py", "merge_s3_draft("),
     ],
 )
-def test_call_sites_use_the_shared_resolver(relative: str) -> None:
+def test_call_sites_use_the_shared_resolver(relative: str, shared_call: str) -> None:
     text = (ROOT / relative).read_text(encoding="utf-8")
 
-    assert "resolve_stored_secret(" in text
+    assert shared_call in text
