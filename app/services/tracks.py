@@ -143,7 +143,7 @@ class TrackService(BaseService):
         self._voice_embed = TrackVoiceEmbed(self)
         self._asd = TrackAsd(self)
         self._face_embed = TrackFaceEmbed(self)
-        self._resolution = TrackResolution(self)
+        self._resolution = TrackResolution(uow, reads=self._reads, store=self._store)
         self._audio = TrackAudio(self)
 
     # -- patched-global seams ----------------------------------------------
@@ -473,7 +473,23 @@ class TrackService(BaseService):
     # ------------------------------------------------------------------ speaker resolution
 
     async def refresh_speaker_resolution(self, episode_id: UUID) -> None:
-        return await self._resolution.refresh_speaker_resolution(episode_id=episode_id)
+        """Best-effort re-resolution after an attribution-changing stage.
+
+        Voice embeddings, ASD scores and face assignments all change what
+        the resolution precedence chain would decide, and diarize runs
+        *before* embed_voices/detect_asd in the analyze pipeline --
+        without this tail the materialised attribution goes stale the
+        moment a later stage lands. Same boundary as the speaker audit:
+        a failure is logged and swallowed (prior materialised rows stay
+        in place) because the stage that already committed must not fail
+        for a downstream recompute. Re-resolution is idempotent and
+        never touches manual evidence rows.
+        """
+
+        try:
+            await self.resolve_speaker_turns(episode_id)
+        except Exception:
+            logger.exception("speaker resolution refresh failed for episode %s", episode_id)
 
     async def resolve_speaker_turns(self, episode_id: UUID) -> SpeakerResolutionOutcome:
         return await self._resolution.resolve_speaker_turns(episode_id=episode_id)
