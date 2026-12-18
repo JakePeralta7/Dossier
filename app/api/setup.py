@@ -9,26 +9,19 @@ have no endpoint by design; they are host-side operations.
 
 Request bodies (which carry secrets) are never logged here.
 
-Setup-token attempt budget: consecutive ``_require_token`` failures are
-counted in process state; 10 failures invalidate the per-boot in-memory
-token for this process (the service's invalidation latch blocks any
-re-mint until restart, so the operator recovers by restarting the API,
-which mints and logs a fresh ``setup_token=`` line). The counter resets on
-a successful verification, on process restart, and whenever the token's
-value changes (its SHA-256 digest keys the counter; neither the token nor
-a presented candidate is ever logged here - the token itself is logged
-only by the service, once per mint).
+Setup-token attempt budget: the per-boot token, its invalidation latch
+and the failed-attempt budget live in one ``SetupAuthState`` (one lock) in
+:mod:`app.services.setup`, injected here through ``get_setup_auth_state``.
+Neither the token nor a presented candidate is ever logged here - the
+token itself is logged only by the service, once per mint.
 """
 
 from __future__ import annotations
 
-import hashlib
-import logging
-import threading
 from typing import Annotated
 
 import anyio
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from app.api.deps import UoWDep
@@ -46,33 +39,24 @@ from app.config import settings
 from app.core.exceptions import InvalidOperationError
 from app.services import setup as setup_service
 from app.services.model_download import ModelDownloadError
-from app.services.setup import SetupProblem
-
-logger = logging.getLogger("dossier.setup")
+from app.services.setup import SetupAuthState, SetupProblem
 
 router = APIRouter(tags=["setup"])
 
-# Failed-attempt budget for the setup token (process state; Dossier runs a
-# single API process). At the budget the per-boot token is invalidated in
-# the service, which latches: subsequent attempts fail closed and no lazy
-# mint recreates it in this process - only a restart mints a fresh one.
-SETUP_TOKEN_MAX_FAILED_ATTEMPTS = 10
 
-_TOKEN_ATTEMPT_LOCK = threading.Lock()
-_token_failed_attempts = 0
-# SHA-256 digest of the current token the failures are counted against;
-# a change means a new token was minted (e.g. after a restart-simulating
-# reset) and the count restarts.
-_token_attempt_fingerprint: str | None = None
+def get_setup_auth_state() -> SetupAuthState:
+    """Process-wide setup auth state (one object, one lock)."""
+
+    return setup_service.setup_auth_state()
+
+
+SetupAuthStateDep = Annotated[SetupAuthState, Depends(get_setup_auth_state)]
 
 
 def reset_setup_token_attempts() -> None:
     """Reset the failed-attempt budget (test isolation / fresh process)."""
 
-    global _token_failed_attempts, _token_attempt_fingerprint
-    with _TOKEN_ATTEMPT_LOCK:
-        _token_failed_attempts = 0
-        _token_attempt_fingerprint = None
+    setup_service.reset_setup_token_attempts()
 
 
 def _complete_live() -> bool:
@@ -98,45 +82,16 @@ def _require_loopback(request: Request) -> None:
         )
 
 
-def _require_token(request: Request, provided: str | None) -> None:
-    global _token_failed_attempts, _token_attempt_fingerprint
-
+def _require_token(request: Request, provided: str | None, auth: SetupAuthState) -> None:
     if _complete_live():
         raise HTTPException(status_code=404, detail="Not Found")
     # Mint on first need while incomplete (per-boot, in memory; logged
     # once by the service at mint). Returns None once invalidated, and
     # the getter then refuses to re-mint in this process.
-    stored = setup_service.ensure_token_when_incomplete(settings)
+    setup_service.ensure_token_when_incomplete(settings)
     candidate = provided if provided is not None else request.headers.get("x-setup-token")
-    # Digest only - the stored value itself is never kept or logged here.
-    fingerprint = hashlib.sha256(stored.encode("utf-8")).hexdigest() if stored else None
-    with _TOKEN_ATTEMPT_LOCK:
-        if fingerprint != _token_attempt_fingerprint:
-            # Token changed (new mint after restart/reset) or was
-            # invalidated: the budget restarts against the new value.
-            _token_failed_attempts = 0
-            _token_attempt_fingerprint = fingerprint
-        if setup_service.setup_token_matches(candidate):
-            _token_failed_attempts = 0
-            return
-        _token_failed_attempts += 1
-        attempts = _token_failed_attempts
-        if attempts >= SETUP_TOKEN_MAX_FAILED_ATTEMPTS:
-            setup_service.invalidate_setup_token()
-            _token_failed_attempts = 0
-            _token_attempt_fingerprint = None
-            logger.warning(
-                "setup token invalidated after %d consecutive failed "
-                "attempts; restart the API to mint a new token",
-                SETUP_TOKEN_MAX_FAILED_ATTEMPTS,
-            )
-        else:
-            logger.warning(
-                "setup token attempt failed (%d/%d consecutive failures)",
-                attempts,
-                SETUP_TOKEN_MAX_FAILED_ATTEMPTS,
-            )
-    raise HTTPException(status_code=403, detail="invalid setup token")
+    if not auth.verify(candidate):
+        raise HTTPException(status_code=403, detail="invalid setup token")
 
 
 async def _status_payload() -> dict:
@@ -260,11 +215,12 @@ async def download_models(request: Request) -> SetupStatusOut | JSONResponse:
 async def test_s3(
     payload: SetupTestS3Request,
     request: Request,
+    auth: SetupAuthStateDep,
     setup_token: Annotated[str | None, Header()] = None,
 ) -> S3ConnectionTestOut:
     _require_incomplete()
     _require_loopback(request)
-    _require_token(request, setup_token)
+    _require_token(request, setup_token, auth)
     try:
         result = await anyio.to_thread.run_sync(
             lambda: setup_service.test_connection(
@@ -291,11 +247,12 @@ async def complete_setup(
     payload: SetupCompleteRequest,
     request: Request,
     uow: UoWDep,
+    auth: SetupAuthStateDep,
     setup_token: Annotated[str | None, Header()] = None,
 ) -> JSONResponse:
     _require_incomplete()
     _require_loopback(request)
-    _require_token(request, setup_token)
+    _require_token(request, setup_token, auth)
     try:
         # Awaited on the loop: secrets/settings without marker, then the
         # model download (status polls answer concurrently), then marker.
