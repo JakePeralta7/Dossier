@@ -55,23 +55,29 @@ VOICE_WINDOW_SNAP_S = 1.0
 
 
 @dataclass(frozen=True, slots=True)
-class _SourceRef:
+class SourceSnapshot:
     """Plain snapshot of a ``Source`` row, safe after the read phase ends."""
 
     id: UUID
     key: str
     kind: str
-    role: str
-    path: str
-    stream_index: int | None
-    sample_rate: int | None
+    role: str = ""
+    path: str = ""
+    stream_index: int | None = None
+    sample_rate: int | None = None
     # Row digest for working-set SHA verification ("" on stream rows; the
     # sibling angle/mixed row for the same file supplies it - see
     # digest_sources at the pin call sites).
     sha256: str = ""
+    # Consumer extensions (optional): the editor session projection needs the
+    # master metadata it resolves inside the read phase.
+    master_type: str = ""
+    stored_path: str = ""
+    bucket_key: str | None = None
+    canonical_paths: tuple[str, ...] = ()
 
     @classmethod
-    def of(cls, source: Source) -> _SourceRef:
+    def of(cls, source: Source) -> SourceSnapshot:
         return cls(
             id=source.id,
             key=source.key,
@@ -82,6 +88,11 @@ class _SourceRef:
             sample_rate=source.sample_rate,
             sha256=source.sha256 or "",
         )
+
+
+# Compatibility alias: the private name predates the promotion and is imported
+# by 10+ track modules; they migrate in their own slices.
+_SourceRef = SourceSnapshot
 
 
 @dataclass(frozen=True, slots=True)
