@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO, cast
+from typing import Any, BinaryIO, cast
 from uuid import UUID, uuid4
 
 import anyio
@@ -65,9 +65,7 @@ from app.services.workcache import (
     pinned_source_paths,
 )
 from app.storage.base import ObjectStore, get_text
-
-if TYPE_CHECKING:
-    from app.services.tracks import TrackService
+from app.storage.cache import WorkingSetCache
 
 logger = logging.getLogger("dossier.tracks")
 
@@ -122,12 +120,9 @@ def _file_size(path: Path) -> int:
 class TrackAudio:
     """Audio-cache stage: FLAC extraction, sidecar validation, materialization."""
 
-    def __init__(self, host: TrackService) -> None:
-        self._host = host
-        self._uow = host._uow
-        self._store = host._store
-        self._cache = host._cache
-        self._datasets_dir = host._datasets_dir
+    def __init__(self, *, store: ObjectStore, cache: WorkingSetCache) -> None:
+        self._store = store
+        self._cache = cache
 
     async def _ensure_audio_caches(
         self,
