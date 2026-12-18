@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TYPE_CHECKING, Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import Field
 
 from app.api.schemas.common import APIModel
 from app.core.enums import EpisodeStatus
-
-if TYPE_CHECKING:
-    from app.models.episode import Episode
+from app.services.episode_dtos import EpisodeDetailDTO, EpisodeDTO, SourceDTO
 
 
 class EpisodeCreate(APIModel):
@@ -59,6 +57,39 @@ class SourceOut(APIModel):
     sample_rate: int | None = None
     channels: int | None = None
 
+    @classmethod
+    def from_dto(cls, dto: SourceDTO) -> SourceOut:
+        return cls(
+            id=dto.id,
+            kind=dto.kind,
+            key=dto.key,
+            path=dto.path,
+            role=dto.role,
+            stream_index=dto.stream_index,
+            sha256=dto.sha256,
+            width=dto.width,
+            height=dto.height,
+            fps=dto.fps,
+            sample_rate=dto.sample_rate,
+            channels=dto.channels,
+        )
+
+
+def _episode_out_fields(dto: EpisodeDTO) -> dict[str, Any]:
+    return {
+        "id": dto.id,
+        "show_id": dto.show_id,
+        "show_name": dto.show_name,
+        "season_id": dto.season_id,
+        "season_name": dto.season_name,
+        "title": dto.title,
+        "source_hash": dto.source_hash,
+        "duration_s": dto.duration_s,
+        "status": dto.status,
+        "created_at": dto.created_at,
+        "updated_at": dto.updated_at,
+    }
+
 
 class EpisodeOut(APIModel):
     id: UUID
@@ -74,22 +105,8 @@ class EpisodeOut(APIModel):
     updated_at: datetime
 
     @classmethod
-    def from_row(cls, row: Episode) -> EpisodeOut:
-        """Build from an episode whose ``show``/``season`` are eager-loaded."""
-
-        return cls(
-            id=row.id,
-            show_id=row.show_id,
-            show_name=row.show.name,
-            season_id=row.season_id,
-            season_name=row.season.name if row.season is not None else None,
-            title=row.title,
-            source_hash=row.source_hash,
-            duration_s=row.duration_s,
-            status=row.status,
-            created_at=row.created_at,
-            updated_at=row.updated_at,
-        )
+    def from_dto(cls, dto: EpisodeDTO) -> EpisodeOut:
+        return cls(**_episode_out_fields(dto))
 
 
 class EpisodeDetailOut(EpisodeOut):
@@ -98,20 +115,13 @@ class EpisodeDetailOut(EpisodeOut):
     # episode: nothing was imported and no analysis was enqueued.
     already_existed: bool = False
 
+    # The detail DTO refines the summary DTO; the narrower parameter is intended.
     @classmethod
-    def from_row(cls, row: Episode, *, already_existed: bool = False) -> EpisodeDetailOut:
+    def from_dto(  # type: ignore[override]
+        cls, dto: EpisodeDetailDTO, *, already_existed: bool = False
+    ) -> EpisodeDetailOut:
         return cls(
-            id=row.id,
-            show_id=row.show_id,
-            show_name=row.show.name,
-            season_id=row.season_id,
-            season_name=row.season.name if row.season is not None else None,
-            title=row.title,
-            source_hash=row.source_hash,
-            duration_s=row.duration_s,
-            status=row.status,
-            created_at=row.created_at,
-            updated_at=row.updated_at,
-            sources=[SourceOut.model_validate(source) for source in row.sources],
+            **_episode_out_fields(dto),
+            sources=[SourceOut.from_dto(source) for source in dto.sources],
             already_existed=already_existed,
         )

@@ -16,6 +16,12 @@ from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.job import JobRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService, PageResult
+from app.services.episode_dtos import (
+    EpisodeDetailDTO,
+    EpisodeDTO,
+    episode_detail_dto,
+    episode_dto,
+)
 from app.services.ingest import IngestService
 from app.services.jobs import JobService, is_chain_root
 from app.services.paths import resolve_workspace_prefix, workspace_prefix_for
@@ -167,11 +173,12 @@ class EpisodeService(BaseService):
 
     async def list_for_show(
         self, show_id: UUID, *, limit: int = 100, offset: int = 0
-    ) -> PageResult[Episode]:
+    ) -> PageResult[EpisodeDTO]:
         await self._uow.repository(Show).require(show_id)
         episodes = self._uow.repo(EpisodeRepository)
+        rows = await episodes.list_for_show(show_id, limit=limit, offset=offset)
         return PageResult(
-            items=await episodes.list_for_show(show_id, limit=limit, offset=offset),
+            items=[episode_dto(row) for row in rows],
             total=await episodes.count_for_show(show_id),
         )
 
@@ -180,6 +187,11 @@ class EpisodeService(BaseService):
         if episode is None:
             raise NotFoundError("episode", episode_id)
         return episode
+
+    async def detail_view(self, episode_id: UUID) -> EpisodeDetailDTO:
+        """The API read model; eager loading stays in the repository."""
+
+        return episode_detail_dto(await self.detail(episode_id))
 
     async def by_source_hash(self, show_id: UUID, source_hash: str) -> Episode:
         episode = await self._uow.repo(EpisodeRepository).get_by_source_hash(show_id, source_hash)

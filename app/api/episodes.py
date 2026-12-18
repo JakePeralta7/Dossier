@@ -36,6 +36,7 @@ from app.media.storage import UploadItem
 from app.models.episode import Episode
 from app.models.job import Job
 from app.queue.client import JobQueue
+from app.services.episode_dtos import episode_detail_dto, source_dto
 
 router = APIRouter(tags=["episodes"])
 
@@ -53,7 +54,7 @@ async def list_episodes(
 ) -> Page[EpisodeOut]:
     result = await service.list_for_show(show_id, limit=limit, offset=offset)
     return Page(
-        items=[EpisodeOut.from_row(episode) for episode in result.items],
+        items=[EpisodeOut.from_dto(episode) for episode in result.items],
         total=result.total,
         limit=limit,
         offset=offset,
@@ -75,7 +76,7 @@ async def create_episode(
 ) -> EpisodeDetailOut:
     episode = await service.create(show_id, payload.title, season_id=payload.season_id)
     await _enqueue_analysis(request, jobs, episode)
-    return EpisodeDetailOut.from_row(episode)
+    return EpisodeDetailOut.from_dto(episode_detail_dto(episode))
 
 
 @router.post(
@@ -116,7 +117,7 @@ async def upload_episode(
             await file.close()
     if not already_existed:
         await _enqueue_analysis(request, jobs, episode)
-    return EpisodeDetailOut.from_row(episode, already_existed=already_existed)
+    return EpisodeDetailOut.from_dto(episode_detail_dto(episode), already_existed=already_existed)
 
 
 @router.get(
@@ -125,8 +126,7 @@ async def upload_episode(
     responses=errors(404, 422),
 )
 async def get_episode(episode_id: UUID, service: EpisodeServiceDep) -> EpisodeDetailOut:
-    episode = await service.detail(episode_id)
-    return EpisodeDetailOut.from_row(episode)
+    return EpisodeDetailOut.from_dto(await service.detail_view(episode_id))
 
 
 @router.patch(
@@ -140,7 +140,7 @@ async def move_episode_to_season(
     """Assign the episode to a season of its show, or unassign it (null)."""
 
     episode = await service.move_to_season(episode_id, payload.season_id)
-    return EpisodeDetailOut.from_row(episode)
+    return EpisodeDetailOut.from_dto(episode_detail_dto(episode))
 
 
 @router.patch(
@@ -157,7 +157,7 @@ async def set_source_kind(
     """Override the ingest mic/program-mix classification for one source."""
 
     source = await service.set_source_kind(episode_id, source_id, payload.kind)
-    return SourceOut.model_validate(source)
+    return SourceOut.from_dto(source_dto(source))
 
 
 @router.delete(
@@ -189,7 +189,7 @@ async def ingest_episode(
     episode_id: UUID, payload: EpisodeIngest, service: EpisodeServiceDep
 ) -> EpisodeDetailOut:
     episode = await service.ingest(episode_id, rebuild=payload.rebuild_sources)
-    return EpisodeDetailOut.from_row(episode)
+    return EpisodeDetailOut.from_dto(episode_detail_dto(episode))
 
 
 @router.post(
