@@ -79,6 +79,7 @@ def test_trimming_lives_only_in_vector_math(module: object) -> None:
     assert "np.median" not in source
     assert "trimmed_weighted_centroid" in source
 
+
 APP_ROOT = Path(__file__).resolve().parents[1] / "app"
 
 # Public names each consumer must still provide, and the shared names it must
