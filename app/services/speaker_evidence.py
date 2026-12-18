@@ -40,8 +40,8 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from app.services.face_clusters import unit_vector
 from app.services.face_scoring import ASD_CORROBORATION_FLOOR
+from app.services.vector_math import cosine, unit_vector
 
 MIC_CONFIDENCE = 0.99
 MANUAL_CONFIDENCE = 1.0
@@ -120,16 +120,6 @@ class SegmentAttribution:
 
 def _clip01(value: float) -> float:
     return min(1.0, max(0.0, float(value)))
-
-
-def cosine(left: Sequence[float] | None, right: Sequence[float] | None) -> float | None:
-    """Cosine similarity, or None for missing/mismatched/non-finite inputs."""
-
-    a = unit_vector(left)
-    b = unit_vector(right)
-    if a is None or b is None or len(a) != len(b):
-        return None
-    return float(sum(x * y for x, y in zip(a, b, strict=True)))
 
 
 def pool_window_vectors(

@@ -8,6 +8,7 @@ clamped to [0, 1]); nothing here reads settings, the database or a store.
 from __future__ import annotations
 
 import math
+import numbers
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -26,6 +27,44 @@ class PooledCentroid:
     vector: np.ndarray
     kept_indices: tuple[int, ...]
     total_weight: float
+
+
+def unit_vector(values: Sequence[float] | None) -> tuple[float, ...] | None:
+    """L2-normalised copy, or ``None`` when missing/empty/unusable.
+
+    One rule for every caller: ``None``/empty input, booleans, non-numeric
+    elements (no string coercion), non-finite values and a zero or
+    non-finite norm all return ``None`` instead of raising. Integers,
+    floats and numpy floating scalars are accepted through
+    :class:`numbers.Real`.
+    """
+
+    if values is None or len(values) == 0:
+        return None
+    normalised: list[float] = []
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, numbers.Real):
+            return None
+        number = float(value)
+        if not math.isfinite(number):
+            return None
+        normalised.append(number)
+    norm = math.sqrt(sum(number * number for number in normalised))
+    if norm == 0.0 or not math.isfinite(norm):
+        return None
+    return tuple(number / norm for number in normalised)
+
+
+def cosine(left: Sequence[float] | None, right: Sequence[float] | None) -> float | None:
+    """Cosine similarity, or ``None`` for missing/mismatched/unusable vectors."""
+
+    if left is None or right is None or len(left) != len(right):
+        return None
+    left_unit = unit_vector(left)
+    right_unit = unit_vector(right)
+    if left_unit is None or right_unit is None:
+        return None
+    return float(sum(a * b for a, b in zip(left_unit, right_unit, strict=True)))
 
 
 def trimmed_weighted_centroid(
