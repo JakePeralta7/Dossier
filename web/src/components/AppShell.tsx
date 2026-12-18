@@ -15,7 +15,7 @@ import { api } from "../api/client";
 import { QUERY_KEYS } from "../api/query-keys";
 import type { AuthSession, AuthUser } from "../api/types";
 import { routeFeatures } from "../core/features";
-import { navFeatures, resolveNavSectionFeature } from "../core/registry";
+import { focusOnMountFor, navFeatures, resolveNavSectionFeature } from "../core/registry";
 import "./app-shell.css";
 import { useRouteChrome } from "./useRouteChrome";
 
@@ -205,8 +205,8 @@ export function sessionDisplayName(user: AuthUser | null | undefined): string {
 }
 
 export function AppShell() {
-  useRouteChrome();
   const { pathname } = useLocation();
+  useRouteChrome(focusOnMountFor(routeFeatures, pathname));
   useNavSectionCurrent(pathname);
   const queryClient = useQueryClient();
   const sessionQuery = useQuery({
