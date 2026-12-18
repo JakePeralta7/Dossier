@@ -27,6 +27,8 @@ from uuid import UUID, uuid4
 import anyio
 
 from app.core.exceptions import StorageError, StorageNotFoundError
+from app.core.resource_kinds import KIND_EXTENSIONS as KIND_EXTENSIONS
+from app.core.resource_kinds import RESOURCE_KINDS as RESOURCE_KINDS
 from app.media.probe import MediaError, ProbeResult, probe
 from app.media.storage import CHUNK_SIZE, UploadItem, resolve_under
 from app.media.thumbnails import ThumbnailTimeoutError, grab_frame, write_frame_jpeg
@@ -35,16 +37,6 @@ if TYPE_CHECKING:
     from typing import BinaryIO
 
     from app.storage.base import ObjectStore
-
-RESOURCE_KINDS: tuple[str, ...] = ("font", "end_card", "brand", "sfx")
-
-# Per-kind extension allowlists. SVG is deliberately absent everywhere.
-KIND_EXTENSIONS: dict[str, frozenset[str]] = {
-    "font": frozenset({".ttf", ".otf", ".ttc"}),
-    "end_card": frozenset({".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov", ".webm"}),
-    "brand": frozenset({".png", ".jpg", ".jpeg", ".webp"}),
-    "sfx": frozenset({".wav", ".flac", ".mp3", ".ogg", ".m4a", ".aif", ".aiff", ".opus"}),
-}
 
 EXTENSION_MIME: dict[str, str] = {
     ".ttf": "font/ttf",

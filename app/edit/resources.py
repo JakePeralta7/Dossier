@@ -18,12 +18,10 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from app.core.resource_kinds import RESOURCE_KINDS as RESOURCE_KINDS
+from app.core.resource_kinds import SFX_KIND as SFX_KIND
+from app.core.resource_kinds import SINGLE_KINDS as SINGLE_KINDS
 from app.media.storage import resolve_under
-
-# The kinds the finish passes consume. ``sfx`` is the only repeatable one.
-SINGLE_KINDS: tuple[str, ...] = ("font", "end_card", "brand")
-SFX_KIND = "sfx"
-RESOURCE_KINDS: tuple[str, ...] = (*SINGLE_KINDS, SFX_KIND)
 
 
 @dataclass(frozen=True, slots=True)
