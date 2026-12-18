@@ -5,19 +5,8 @@ export const editorRoute: RouteFeature = {
   path: "/episodes/:id/editor",
   shell: "none",
   navSection: "shows",
-  capabilities: ["editor.session", "editor.jobs"],
   loader: () => import("./EditorPage").then((module) => ({ default: module.EditorPage })),
-  queryPreset: {
-    id: "editor-session",
-    keyRoots: [],
-  },
-  a11y: {
-    headingLevel: 1,
-    focusOnMount: "heading",
-    keyboard: [],
-    motion: "none",
-    liveRegion: "polite",
-  },
+  a11y: { focusOnMount: "heading" },
   failure: {
     message: "This page could not finish loading. Try again, or go back to the episode.",
     escapeLabel: "Back to episode",

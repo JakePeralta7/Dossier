@@ -7,7 +7,6 @@ import {
   navFeatures,
   POLL_WHILE_ACTIVE,
   pollWhileActive,
-  type RouteFeature,
   resolveNavSectionFeature,
   resolveWidgetSlots,
   type WidgetA11yContract,
@@ -19,11 +18,6 @@ const descriptorSources = import.meta.glob("../features/*/route.tsx", {
   import: "default",
   eager: true,
 }) as Record<string, string>;
-
-const byId = Object.fromEntries(routeFeatures.map((feature) => [feature.id, feature])) as Record<
-  string,
-  RouteFeature
->;
 
 describe("route registry contract", () => {
   it("registers every required route exactly once with pinned paths and shells", () => {
@@ -61,8 +55,6 @@ describe("route registry contract", () => {
     ]);
     for (const feature of routeFeatures) {
       expect(feature.shell, feature.id).toMatch(/^(app|none)$/);
-      expect(feature.capabilities.length, feature.id).toBeGreaterThan(0);
-      expect(new Set(feature.capabilities).size, feature.id).toBe(feature.capabilities.length);
     }
   });
 
@@ -172,79 +164,16 @@ describe("route registry contract", () => {
     }
   });
 
-  it("declares a complete a11y contract per route with high-risk semantics pinned", () => {
+  it("declares only the consumed focus policy per route", () => {
     for (const feature of routeFeatures) {
-      expect(feature.a11y.headingLevel, feature.id).toBe(1);
+      expect(Object.keys(feature.a11y), feature.id).toEqual(["focusOnMount"]);
       expect(["heading", "self", "none"], feature.id).toContain(feature.a11y.focusOnMount);
-      expect(feature.a11y.keyboard, feature.id).toBeInstanceOf(Array);
-      expect(["respects-reduced-motion", "none"], feature.id).toContain(feature.a11y.motion);
-      expect(["polite", "assertive", "none"], feature.id).toContain(feature.a11y.liveRegion);
     }
-    expect(byId.episode.a11y.keyboard).toContain("wrapped-stepper");
-    expect(byId.show.a11y.keyboard).toContain("wrapped-stepper");
-    expect(byId.episode.a11y.motion).toBe("respects-reduced-motion");
-    expect(byId.show.a11y.motion).toBe("respects-reduced-motion");
-    expect(byId.mapping.a11y.keyboard).toContain("review-shortcuts");
-    expect(byId.mapping.a11y.liveRegion).toBe("polite");
-  });
-
-  it("declares route-owned query presets over frozen QUERY_KEYS roots", () => {
-    const allowedRoots = new Set([
-      "setup",
-      "settings",
-      "readyz",
-      "dashboard",
-      "shows",
-      "episodes",
-      "jobs",
-      "people",
-      "models",
-    ]);
-    for (const feature of routeFeatures) {
-      expect(feature.queryPreset.id.length, feature.id).toBeGreaterThan(0);
-      expect(new Set(feature.queryPreset.keyRoots).size, feature.id).toBe(
-        feature.queryPreset.keyRoots.length,
-      );
-      for (const root of feature.queryPreset.keyRoots) {
-        expect(allowedRoots.has(root), `${feature.id}: ${root}`).toBe(true);
-      }
-      if (feature.queryPreset.poll) {
-        expect(feature.queryPreset.poll.intervalMs, feature.id).toBeGreaterThan(0);
-        expect(feature.queryPreset.poll.target.length, feature.id).toBeGreaterThan(0);
-        if (feature.queryPreset.poll.idleIntervalMs !== undefined) {
-          expect(
-            feature.queryPreset.poll.idleIntervalMs === false ||
-              (typeof feature.queryPreset.poll.idleIntervalMs === "number" &&
-                feature.queryPreset.poll.idleIntervalMs > 0),
-            feature.id,
-          ).toBe(true);
-        }
-      }
-    }
-    expect(byId.jobs.queryPreset.poll?.intervalMs).toBe(4000);
-    expect(byId.episode.queryPreset.poll?.intervalMs).toBe(2500);
-    expect(byId.mapping.queryPreset.poll?.intervalMs).toBe(2500);
-    expect(byId.setup.queryPreset.poll?.intervalMs).toBe(2000);
-  });
-
-  it("shares poll-while-active presets between route metadata and query hooks", () => {
-    expect(POLL_WHILE_ACTIVE.jobsList).toEqual({ intervalMs: 4000, idleIntervalMs: 10_000 });
-    expect(POLL_WHILE_ACTIVE.episodeJobs).toEqual({ intervalMs: 2500, idleIntervalMs: false });
-    expect(byId.jobs.queryPreset.poll?.intervalMs).toBe(POLL_WHILE_ACTIVE.jobsList.intervalMs);
-    expect(byId.jobs.queryPreset.poll?.idleIntervalMs).toBe(
-      POLL_WHILE_ACTIVE.jobsList.idleIntervalMs,
-    );
-    expect(byId.episode.queryPreset.poll?.intervalMs).toBe(
-      POLL_WHILE_ACTIVE.episodeJobs.intervalMs,
-    );
-    expect(byId.episode.queryPreset.poll?.idleIntervalMs).toBe(
-      POLL_WHILE_ACTIVE.episodeJobs.idleIntervalMs,
-    );
-    expect(byId.jobs.queryPreset.poll?.condition).toMatch(/auto-appear/);
-    expect(byId.episode.queryPreset.poll?.condition).toBe("queued or running jobs present");
   });
 
   it("resolves active/idle cadence and detects queued/running jobs", () => {
+    expect(POLL_WHILE_ACTIVE.jobsList).toEqual({ intervalMs: 4000, idleIntervalMs: 10_000 });
+    expect(POLL_WHILE_ACTIVE.episodeJobs).toEqual({ intervalMs: 2500, idleIntervalMs: false });
     expect(pollWhileActive(POLL_WHILE_ACTIVE.episodeJobs, true)).toBe(2500);
     expect(pollWhileActive(POLL_WHILE_ACTIVE.episodeJobs, false)).toBe(false);
     expect(pollWhileActive(POLL_WHILE_ACTIVE.jobsList, true)).toBe(4000);
