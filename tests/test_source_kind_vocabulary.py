@@ -7,15 +7,18 @@ source files and schema modules instead of rows.
 from __future__ import annotations
 
 import ast
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import get_args, get_type_hints
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import CheckConstraint
 from sqlalchemy.dialects import postgresql
 
 from app.api.schemas import models as models_schema
-from app.api.schemas.jobs import JobStatus
+from app.api.schemas.jobs import JobOut, JobStatus
+from app.api.schemas.models import ModelOut
 from app.core.enums import JobStatus as CoreJobStatus
 from app.core.enums import ModelKind as CoreModelKind
 from app.core.enums import SourceKind
@@ -106,11 +109,93 @@ def test_no_raw_source_kind_comparisons(module: str) -> None:
     assert offenders == []
 
 
-# Ratchets: the duplicate Literals are deferred (mypy and the generated
-# OpenAPI artifact block deriving them), so pin them to the core enums.
-def test_job_status_literal_matches_the_core_enum() -> None:
-    assert get_args(JobStatus) == tuple(status.value for status in CoreJobStatus)
+# Ratchets: the API aliases are derived from the core enums instead of
+# repeating their string values, so each vocabulary lives in one place.
+ALIAS_MODULES = (
+    ("app/api/schemas/jobs.py", "JobStatus", "CoreJobStatus"),
+    ("app/api/schemas/models.py", "ModelKind", "CoreModelKind"),
+)
 
 
-def test_model_kind_literal_matches_the_core_enum() -> None:
-    assert get_args(models_schema.ModelKind) == tuple(kind.value for kind in CoreModelKind)
+def test_job_status_literal_is_the_core_enum() -> None:
+    args = get_args(JobStatus)
+
+    assert args == tuple(CoreJobStatus)
+    assert all(isinstance(arg, CoreJobStatus) for arg in args)
+
+
+def test_model_kind_literal_is_the_core_enum() -> None:
+    args = get_args(models_schema.ModelKind)
+
+    assert args == tuple(CoreModelKind)
+    assert all(isinstance(arg, CoreModelKind) for arg in args)
+
+
+def test_job_status_schema_stays_an_inline_enum() -> None:
+    schema = JobOut.model_json_schema()["properties"]["status"]
+
+    assert schema["enum"] == [status.value for status in CoreJobStatus]
+    assert schema["type"] == "string"
+    assert "$ref" not in schema
+
+
+def test_model_kind_schema_stays_an_inline_enum() -> None:
+    schema = ModelOut.model_json_schema()["properties"]["kind"]
+
+    assert schema["enum"] == [kind.value for kind in CoreModelKind]
+    assert schema["type"] == "string"
+    assert "$ref" not in schema
+
+
+def test_job_status_wire_round_trip() -> None:
+    job = JobOut(
+        id=uuid4(),
+        kind="ingest",
+        status="queued",
+        progress=0.0,
+        message="",
+        params={},
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+    assert job.status == "queued"
+    assert '"status":"queued"' in job.model_dump_json()
+
+
+def test_model_kind_wire_round_trip() -> None:
+    model = ModelOut(
+        id=uuid4(),
+        kind="voice",
+        name="voice-v1",
+        version="1",
+        path="models/voice",
+        normalized=False,
+        metrics={},
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+    assert model.kind == "voice"
+    assert '"kind":"voice"' in model.model_dump_json()
+
+
+@pytest.mark.parametrize(("module", "alias", "enum_name"), ALIAS_MODULES)
+def test_api_alias_is_a_literal_of_core_enum_members(
+    module: str, alias: str, enum_name: str
+) -> None:
+    tree = ast.parse((ROOT / module).read_text(encoding="utf-8"))
+    assignments = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == alias for target in node.targets)
+    ]
+
+    assert len(assignments) == 1
+    value = assignments[0].value
+    assert isinstance(value, ast.Subscript)
+    assert isinstance(value.value, ast.Name) and value.value.id == "Literal"
+    elements = value.slice.elts if isinstance(value.slice, ast.Tuple) else [value.slice]
+    assert elements
+    for element in elements:
+        assert isinstance(element, ast.Attribute), ast.dump(element)
+        assert isinstance(element.value, ast.Name) and element.value.id == enum_name
