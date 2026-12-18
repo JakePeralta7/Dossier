@@ -15,7 +15,3 @@ export function getCsrfToken(): string | null {
 export function setCsrfToken(token: string | null | undefined): void {
   csrfToken = token ?? null;
 }
-
-export function clearCsrfToken(): void {
-  csrfToken = null;
-}

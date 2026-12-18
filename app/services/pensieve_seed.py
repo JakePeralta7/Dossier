@@ -11,9 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import shutil
 import sqlite3
-import time
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -110,9 +108,6 @@ WEIGHT_NAMES: dict[str, str] = {"voice": "voice.onnx", "asd": "asd.pt"}
 
 MANIFEST_NAME = "manifest.json"
 THIRD_PARTY_NOTICES = "THIRD_PARTY_NOTICES.md"
-
-STALE_EXPORT_AGE_S = 24 * 60 * 60
-"""A leftover ``.old``/``.tmp`` export directory older than this is removed."""
 
 FRAMING_MIN_TRACK_SUPPORT = 0.25
 """``[edit.framing] min_track_support``; plan §11 fixes it and Settings has
@@ -471,27 +466,6 @@ def _verify_seed(connection: sqlite3.Connection) -> None:
             f"the Pensieve seed has user_version {user_version}, "
             f"expected {PENSIEVE_SHOW_SCHEMA_VERSION}"
         )
-
-
-def _cleanup_stale(root: Path, name: str) -> None:
-    """Remove this export's old/temp directories after they are a day old."""
-
-    cutoff = time.time() - STALE_EXPORT_AGE_S
-    try:
-        entries = list(root.iterdir())
-    except OSError as exc:
-        logger.warning("could not list %s for stale export cleanup: %s", root, exc)
-        return
-    prefixes = (f".{name}.old-", f".{name}.tmp-")
-    for entry in entries:
-        if not entry.is_dir() or not entry.name.startswith(prefixes):
-            continue
-        try:
-            if entry.stat().st_mtime >= cutoff:
-                continue
-            shutil.rmtree(entry)
-        except OSError as exc:
-            logger.warning("could not remove stale export directory %s: %s", entry, exc)
 
 
 async def _noop_progress(_value: float, _message: str) -> None:
