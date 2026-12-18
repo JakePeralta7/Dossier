@@ -34,7 +34,6 @@ from app.services.jobs_validation import (
     _chain_message,
     _chain_stages,
     _now,
-    _registered_task,
     _stage_label,
     _validate_task_params,
     _with_repair_hint,
@@ -203,7 +202,7 @@ class JobsChain:
         the generic route returns the chain root and never enqueues it.
         """
 
-        spec = _registered_task("analyze_episode")
+        spec = self._host.task_spec("analyze_episode")
         clean = _validate_task_params("analyze_episode", spec, params or {}, episode_id=episode_id)
         resolved = episode_id
         raw_episode = clean.get("episode_id")
@@ -536,7 +535,7 @@ class JobsChain:
             cancelled += 1
             if queue is not None:
                 try:
-                    await queue.abort(job_id=child.id, queue=self._host.queue_for(child.kind))
+                    await queue.abort(job_id=child.id, queue=self._host.queue_for_kind(child.kind))
                 except Exception:  # noqa: BLE001 - the DB cancel is durable
                     logger.warning("could not abort chain child %s", child.id, exc_info=True)
         return cancelled
