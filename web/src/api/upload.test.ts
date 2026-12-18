@@ -11,10 +11,10 @@ afterEach(() => {
 describe("uploadForm", () => {
   it("sends the form and resolves the parsed body", async () => {
     const xhr = installMockXhr();
-    const pending = uploadForm<{ id: string }>({ path: "/api/x", form: new FormData() });
+    const pending = uploadForm<{ id: string }>({ path: "/api/shows", form: new FormData() });
 
     expect(xhr.last().method).toBe("POST");
-    expect(xhr.last().url).toBe("/api/x");
+    expect(xhr.last().url).toBe("/api/shows");
     xhr.last().respond(201, { id: "abc" });
 
     await expect(pending).resolves.toEqual({ id: "abc" });
@@ -22,13 +22,13 @@ describe("uploadForm", () => {
 
   it("sends the CSRF header only when a session token is present", async () => {
     const xhr = installMockXhr();
-    const first = uploadForm({ path: "/api/x", form: new FormData() });
+    const first = uploadForm({ path: "/api/shows", form: new FormData() });
     expect(xhr.last().headers["X-CSRF-Token"]).toBeUndefined();
     xhr.last().respond(200, null);
     await first;
 
     setCsrfToken("csrf-upload");
-    const second = uploadForm({ path: "/api/x", form: new FormData() });
+    const second = uploadForm({ path: "/api/shows", form: new FormData() });
     expect(xhr.last().headers["X-CSRF-Token"]).toBe("csrf-upload");
     xhr.last().respond(200, null);
     await second;
@@ -38,7 +38,7 @@ describe("uploadForm", () => {
     const xhr = installMockXhr();
     const seen: number[] = [];
     const pending = uploadForm({
-      path: "/api/x",
+      path: "/api/shows",
       form: new FormData(),
       onProgress: (percent) => seen.push(percent),
     });
@@ -53,7 +53,7 @@ describe("uploadForm", () => {
 
   it("explains a truncated multipart body instead of echoing the parser", async () => {
     const xhr = installMockXhr();
-    const pending = uploadForm({ path: "/api/x", form: new FormData() });
+    const pending = uploadForm({ path: "/api/shows", form: new FormData() });
 
     xhr.last().respond(400, { detail: "There was an error parsing the body" });
 
@@ -62,7 +62,7 @@ describe("uploadForm", () => {
 
   it("keeps other error envelopes as they are", async () => {
     const xhr = installMockXhr();
-    const pending = uploadForm({ path: "/api/x", form: new FormData() });
+    const pending = uploadForm({ path: "/api/shows", form: new FormData() });
 
     xhr.last().respond(422, { code: "InvalidMediaError", detail: "could not read a.mov" });
 
@@ -73,7 +73,7 @@ describe("uploadForm", () => {
     installMockXhr();
     const controller = new AbortController();
     const pending = uploadForm({
-      path: "/api/x",
+      path: "/api/shows",
       form: new FormData(),
       signal: controller.signal,
     });

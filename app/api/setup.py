@@ -32,6 +32,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from app.api.deps import UoWDep
+from app.api.errors import PROBLEM_MEDIA_TYPE, problem_payload
 from app.api.schemas.errors import errors
 from app.api.schemas.setup import (
     OperatorSettingsOut,
@@ -145,16 +146,20 @@ async def _status_payload() -> dict:
         raise HTTPException(status_code=503, detail="setup configuration is unavailable") from None
 
 
-def _problem_response(problem: SetupProblem) -> JSONResponse:
-    body: dict = {
-        "code": "ValidationError" if problem.status_code == 422 else "HTTPError",
-        "detail": problem.detail,
-    }
-    if problem.fields:
-        body["fields"] = problem.fields
+def _problem_response(request: Request, problem: SetupProblem) -> JSONResponse:
+    body: dict = problem_payload(
+        status=problem.status_code,
+        code="ValidationError" if problem.status_code == 422 else "HTTPError",
+        detail=problem.detail,
+        instance=request.url.path,
+        fields=problem.fields or None,
+    )
+    # Additive legacy key kept for the setup wizard's error_code consumers.
     if problem.error_code is not None:
         body["error_code"] = problem.error_code
-    return JSONResponse(status_code=problem.status_code, content=body)
+    return JSONResponse(
+        status_code=problem.status_code, content=body, media_type=PROBLEM_MEDIA_TYPE
+    )
 
 
 @router.get(
@@ -220,7 +225,7 @@ async def operator_settings() -> OperatorSettingsOut:
     response_model=SetupStatusOut,
     responses={**errors(404, 422, 503)},
 )
-async def download_models() -> SetupStatusOut | JSONResponse:
+async def download_models(request: Request) -> SetupStatusOut | JSONResponse:
     """Retry the pinned model download+upload against the live S3 config.
 
     Runs inline (awaited) through the same single-flight download the
@@ -234,14 +239,15 @@ async def download_models() -> SetupStatusOut | JSONResponse:
     try:
         await setup_service.run_model_download()
     except InvalidOperationError:
-        return _problem_response(SetupProblem(422, "model download already in progress"))
+        return _problem_response(request, SetupProblem(422, "model download already in progress"))
     except ModelDownloadError as exc:
         return _problem_response(
+            request,
             SetupProblem(
                 422,
                 f"model download failed ({exc.code})",
                 error_code=exc.code,
-            )
+            ),
         )
     return SetupStatusOut.model_validate(await _status_payload())
 
@@ -305,7 +311,7 @@ async def complete_setup(
             uow=uow,
         )
     except SetupProblem as problem:
-        return _problem_response(problem)
+        return _problem_response(request, problem)
     except ValueError, OSError:
         raise HTTPException(status_code=503, detail="setup configuration is unavailable") from None
     return JSONResponse(

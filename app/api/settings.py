@@ -19,6 +19,7 @@ from fastapi import APIRouter, Header, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.api.deps import UoWDep
+from app.api.errors import problem_response
 from app.api.schemas.errors import errors
 from app.api.schemas.settings import (
     BootstrapFactOut,
@@ -63,35 +64,37 @@ def _normalized_fields(fields: dict[str, str]) -> dict[str, str]:
     return normalized
 
 
-def _settings_error_response(exc: SettingsStoreError) -> JSONResponse:
-    """Map coded settings-store errors onto the house ErrorOut envelope."""
+def _settings_error_response(request: Request, exc: SettingsStoreError) -> JSONResponse:
+    """Map coded settings-store errors onto the canonical ErrorOut envelope."""
 
     if isinstance(exc, SettingsConflictError):
-        return JSONResponse(
-            status_code=409,
-            content={"code": exc.code, "detail": "settings revision conflict"},
+        return problem_response(
+            request,
+            status=409,
+            code=exc.code,
+            detail="settings revision conflict",
         )
     if isinstance(exc, SettingsValidationError):
-        return JSONResponse(
-            status_code=422,
-            content={
-                "code": "ValidationError",
-                "detail": "settings validation failed",
-                "fields": _normalized_fields(exc.fields),
-            },
+        return problem_response(
+            request,
+            status=422,
+            code="ValidationError",
+            detail="settings validation failed",
+            fields=_normalized_fields(exc.fields),
         )
     if isinstance(exc, (SettingsKeyMissingError, SettingsKeyInvalidError)):
-        return JSONResponse(
-            status_code=503,
-            content={
-                "code": exc.code,
-                "detail": "settings encryption key is not configured",
-            },
+        return problem_response(
+            request,
+            status=503,
+            code=exc.code,
+            detail="settings encryption key is not configured",
         )
     if isinstance(exc, SettingsSecretUnavailableError):
-        return JSONResponse(
-            status_code=503,
-            content={"code": exc.code, "detail": "stored secret cannot be decrypted"},
+        return problem_response(
+            request,
+            status=503,
+            code=exc.code,
+            detail="stored secret cannot be decrypted",
         )
     detail = (
         "stored secret cannot be decrypted"
@@ -99,7 +102,7 @@ def _settings_error_response(exc: SettingsStoreError) -> JSONResponse:
         in {"settings_secret_unreadable", "settings_key_missing", "settings_key_invalid"}
         else "settings store is unavailable"
     )
-    return JSONResponse(status_code=503, content={"code": exc.code, "detail": detail})
+    return problem_response(request, status=503, code=exc.code, detail=detail)
 
 
 def _actor(request: Request) -> str:
@@ -228,6 +231,7 @@ def _build_update_out(
     responses={**errors(503)},
 )
 async def get_settings(
+    request: Request,
     response: Response,
     uow: UoWDep,
 ) -> SettingsOut | JSONResponse:
@@ -238,7 +242,7 @@ async def get_settings(
         view = await service.get_view()
         facts = service.bootstrap_facts()
     except SettingsStoreError as exc:
-        return _settings_error_response(exc)
+        return _settings_error_response(request, exc)
     out = _build_settings_out(view, facts)
     response.headers["ETag"] = out.etag
     return out
@@ -268,7 +272,7 @@ async def update_settings(
         )
         facts = service.bootstrap_facts()
     except SettingsStoreError as exc:
-        return _settings_error_response(exc)
+        return _settings_error_response(request, exc)
     out = _build_update_out(result, facts)
     response.headers["ETag"] = out.etag
     response.headers["Cache-Control"] = "no-store"
@@ -281,6 +285,7 @@ async def update_settings(
     responses={**errors(422, 503)},
 )
 async def test_s3_settings(
+    request: Request,
     payload: SettingsS3TestRequest,
     uow: UoWDep,
 ) -> S3ConnectionTestOut | JSONResponse:
@@ -296,7 +301,7 @@ async def test_s3_settings(
             secret_key=payload.s3_secret_key,
         )
     except SettingsStoreError as exc:
-        return _settings_error_response(exc)
+        return _settings_error_response(request, exc)
     return S3ConnectionTestOut.model_validate(result)
 
 

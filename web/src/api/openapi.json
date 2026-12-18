@@ -79,6 +79,11 @@
           "403": {
             "description": "Forbidden",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -89,6 +94,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -99,6 +109,11 @@
           "503": {
             "description": "A required service is unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -131,6 +146,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -141,6 +161,11 @@
           "503": {
             "description": "A required service is unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -173,6 +198,11 @@
           "503": {
             "description": "A required service is unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -205,6 +235,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -215,6 +250,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -225,6 +265,11 @@
           "503": {
             "description": "A required service is unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -284,6 +329,11 @@
           "403": {
             "description": "Forbidden",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -294,6 +344,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -304,6 +359,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -314,6 +374,11 @@
           "503": {
             "description": "A required service is unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -373,6 +438,11 @@
           "403": {
             "description": "Forbidden",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -383,6 +453,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -393,6 +468,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -403,6 +483,11 @@
           "503": {
             "description": "A required service is unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -435,6 +520,11 @@
           "503": {
             "description": "A required service is unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -493,6 +583,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -503,6 +598,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -513,6 +613,11 @@
           "428": {
             "description": "A required precondition header is missing",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -523,6 +628,11 @@
           "503": {
             "description": "A required service is unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -565,6 +675,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -575,6 +690,11 @@
           "503": {
             "description": "A required service is unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -607,6 +727,11 @@
           "503": {
             "description": "A required service is unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -650,6 +775,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -660,6 +790,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -670,6 +805,11 @@
           "502": {
             "description": "Upstream provider unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -680,6 +820,11 @@
           "503": {
             "description": "A required service is unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -755,6 +900,11 @@
           "400": {
             "description": "Bad request",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -765,6 +915,11 @@
           "401": {
             "description": "Missing or invalid capability token",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -775,6 +930,11 @@
           "403": {
             "description": "Forbidden",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -785,6 +945,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -795,6 +960,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -805,6 +975,11 @@
           "502": {
             "description": "Upstream provider unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -815,6 +990,11 @@
           "503": {
             "description": "A required service is unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -840,6 +1020,11 @@
           "401": {
             "description": "Missing or invalid capability token",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -850,6 +1035,11 @@
           "403": {
             "description": "Forbidden",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -860,6 +1050,11 @@
           "503": {
             "description": "A required service is unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -916,6 +1111,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -955,6 +1155,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -965,6 +1170,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1008,6 +1218,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1018,6 +1233,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1101,6 +1321,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1111,6 +1336,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1154,6 +1384,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1164,6 +1399,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1217,6 +1457,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1227,6 +1472,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1270,6 +1520,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1280,6 +1535,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1346,6 +1606,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1356,6 +1621,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1407,6 +1677,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1417,6 +1692,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1427,6 +1707,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1481,6 +1766,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1491,6 +1781,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1501,6 +1796,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1544,6 +1844,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1554,6 +1859,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1589,6 +1899,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1599,6 +1914,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1653,6 +1973,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1663,6 +1988,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1727,6 +2057,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1737,6 +2072,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1790,6 +2130,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1800,6 +2145,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1844,6 +2194,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1854,6 +2209,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1864,6 +2224,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1874,6 +2239,11 @@
           "503": {
             "description": "A required service is unavailable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1925,6 +2295,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1935,6 +2310,11 @@
           "416": {
             "description": "Requested byte range not satisfiable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1945,6 +2325,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -1994,6 +2379,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2004,6 +2394,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2071,6 +2466,11 @@
           "401": {
             "description": "Missing or invalid capability token",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2081,6 +2481,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2091,6 +2496,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2101,6 +2511,11 @@
           "413": {
             "description": "Uploaded payload exceeds a size cap",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2111,6 +2526,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2180,6 +2600,11 @@
           "401": {
             "description": "Missing or invalid capability token",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2190,6 +2615,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2200,6 +2630,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2210,6 +2645,11 @@
           "413": {
             "description": "Uploaded payload exceeds a size cap",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2220,6 +2660,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2230,6 +2675,11 @@
           "428": {
             "description": "A required precondition header is missing",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2308,6 +2758,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2318,6 +2773,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2367,6 +2827,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2377,6 +2842,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2435,6 +2905,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2445,6 +2920,11 @@
           "416": {
             "description": "Requested byte range not satisfiable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2455,6 +2935,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2499,6 +2984,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2509,6 +2999,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2553,6 +3048,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2563,6 +3063,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2632,6 +3137,11 @@
           "401": {
             "description": "Missing or invalid capability token",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2642,6 +3152,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2652,6 +3167,11 @@
           "416": {
             "description": "Requested byte range not satisfiable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2662,6 +3182,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2723,6 +3248,11 @@
           "401": {
             "description": "Missing or invalid capability token",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2733,6 +3263,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2743,6 +3278,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2809,6 +3349,11 @@
           "401": {
             "description": "Missing or invalid capability token",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2819,6 +3364,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2829,6 +3379,11 @@
           "416": {
             "description": "Requested byte range not satisfiable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2839,6 +3394,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2900,6 +3460,11 @@
           "401": {
             "description": "Missing or invalid capability token",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2910,6 +3475,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2920,6 +3490,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2981,6 +3556,11 @@
           "401": {
             "description": "Missing or invalid capability token",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -2991,6 +3571,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3001,6 +3586,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3011,6 +3601,11 @@
           "413": {
             "description": "Uploaded payload exceeds a size cap",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3021,6 +3616,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3078,6 +3678,11 @@
           "401": {
             "description": "Missing or invalid capability token",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3088,6 +3693,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3098,6 +3708,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3108,6 +3723,11 @@
           "413": {
             "description": "Uploaded payload exceeds a size cap",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3118,6 +3738,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3170,6 +3795,11 @@
           "401": {
             "description": "Missing or invalid capability token",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3180,6 +3810,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3190,6 +3825,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3200,6 +3840,11 @@
           "413": {
             "description": "Uploaded payload exceeds a size cap",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3210,6 +3855,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3303,6 +3953,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3313,6 +3968,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3364,6 +4024,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3374,6 +4039,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3384,6 +4054,11 @@
           "413": {
             "description": "Uploaded payload exceeds a size cap",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3394,6 +4069,11 @@
           "415": {
             "description": "Unsupported media type or content",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3404,6 +4084,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3467,6 +4152,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3477,6 +4167,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3487,6 +4182,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3550,6 +4250,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3560,6 +4265,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3570,6 +4280,11 @@
           "413": {
             "description": "Uploaded payload exceeds a size cap",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3580,6 +4295,11 @@
           "415": {
             "description": "Unsupported media type or content",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3590,6 +4310,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3643,6 +4368,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3653,6 +4383,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3706,6 +4441,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3716,6 +4456,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3726,6 +4471,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3775,6 +4525,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3785,6 +4540,11 @@
           "416": {
             "description": "Requested byte range not satisfiable",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3795,6 +4555,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3839,6 +4604,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3849,6 +4619,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3898,6 +4673,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3908,6 +4688,11 @@
           "415": {
             "description": "Unsupported media type or content",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3918,6 +4703,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3971,6 +4761,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3981,6 +4776,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -3991,6 +4791,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4036,6 +4841,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4046,6 +4856,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4109,6 +4924,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4119,6 +4939,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4129,6 +4954,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4174,6 +5004,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4184,6 +5019,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4274,6 +5114,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4313,6 +5158,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4323,6 +5173,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4333,6 +5188,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4376,6 +5236,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4386,6 +5251,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4437,6 +5307,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4447,6 +5322,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4457,6 +5337,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4492,6 +5377,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4502,6 +5392,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4549,6 +5444,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4559,6 +5459,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4622,6 +5527,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4632,6 +5542,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4686,6 +5601,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4696,6 +5616,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4706,6 +5631,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4753,6 +5683,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4763,6 +5698,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4807,6 +5747,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4817,6 +5762,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4861,6 +5811,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4871,6 +5826,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4925,6 +5885,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4935,6 +5900,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4945,6 +5915,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -4999,6 +5974,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5009,6 +5989,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5019,6 +6004,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5082,6 +6072,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5092,6 +6087,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5102,6 +6102,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5166,6 +6171,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5176,6 +6186,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5186,6 +6201,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5239,6 +6259,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5249,6 +6274,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5259,6 +6289,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5303,6 +6338,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5313,6 +6353,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5376,6 +6421,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5386,6 +6436,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5396,6 +6451,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5449,6 +6509,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5459,6 +6524,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5469,6 +6539,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5523,6 +6598,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5533,6 +6613,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5543,6 +6628,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5587,6 +6677,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5597,6 +6692,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5660,6 +6760,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5670,6 +6775,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5680,6 +6790,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5724,6 +6839,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5734,6 +6854,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5744,6 +6869,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5788,6 +6918,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5798,6 +6933,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5808,6 +6948,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5852,6 +6997,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5862,6 +7012,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5872,6 +7027,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5916,6 +7076,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5926,6 +7091,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5936,6 +7106,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -5997,6 +7172,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6007,6 +7187,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6017,6 +7202,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6059,6 +7249,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6069,6 +7264,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6180,6 +7380,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6223,6 +7428,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6233,6 +7443,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6277,6 +7492,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6287,6 +7507,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6297,6 +7522,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6363,6 +7593,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6373,6 +7608,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6439,6 +7679,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6449,6 +7694,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6515,6 +7765,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6525,6 +7780,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6568,6 +7828,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6578,6 +7843,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6644,6 +7914,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6654,6 +7929,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6717,6 +7997,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6727,6 +8012,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6770,6 +8060,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6780,6 +8075,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6819,6 +8119,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6829,6 +8134,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6868,6 +8178,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6878,6 +8193,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6920,6 +8240,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6930,6 +8255,11 @@
           "409": {
             "description": "Conflicting state",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -6940,6 +8270,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -7015,6 +8350,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -7058,6 +8398,11 @@
           "404": {
             "description": "Resource not found",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -7068,6 +8413,11 @@
           "422": {
             "description": "Request validation or domain rule failed",
             "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorOut"
@@ -8742,13 +10092,62 @@
       },
       "ErrorOut": {
         "properties": {
-          "code": {
+          "type": {
             "type": "string",
-            "title": "Code"
+            "title": "Type",
+            "default": "about:blank"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "integer",
+            "title": "Status"
           },
           "detail": {
             "type": "string",
             "title": "Detail"
+          },
+          "instance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instance"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "errors": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FieldErrorOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Errors"
           },
           "fields": {
             "anyOf": [
@@ -8768,11 +10167,13 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "code",
-          "detail"
+          "title",
+          "status",
+          "detail",
+          "code"
         ],
         "title": "ErrorOut",
-        "description": "One error shape for every failing API response.\n\n``code`` is a stable machine-readable identifier (the domain exception's\nclass name, ``ValidationError``, ``HTTPError`` or ``InternalError``),\n``detail`` a human message, and ``fields`` - validation failures only -\nmaps a request location such as ``title`` or ``items.0.name`` to the first\nmessage reported there."
+        "description": "One error shape for every failing API response.\n\nCanonical RFC 9457 members (``type``/``title``/``status``/``detail``/\n``instance``) are authoritative, plus:\n\n- ``code``: a stable machine-readable identifier (the domain\n  exception's class name, ``ValidationError``, ``HTTPError`` or\n  ``InternalError``).\n- ``request_id``: the request's correlation id when one is bound.\n- ``errors``: field-level failures (validation only).\n\n``fields`` is the legacy field map kept additively for existing\nconsumers; it is deprecated in favour of ``errors`` and will be\nremoved in a later release."
       },
       "EvidenceCandidateOut": {
         "properties": {
@@ -9347,6 +10748,31 @@
           "created_at"
         ],
         "title": "FaceprintOut"
+      },
+      "FieldErrorOut": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "field",
+          "code",
+          "detail"
+        ],
+        "title": "FieldErrorOut",
+        "description": "One field-level failure inside the canonical envelope.\n\n``field`` is the request location (``title``, ``items.0.name``),\n``code`` the validator's machine code (``missing``, ``string_type``, or\nthe envelope code when only a message exists) and ``detail`` the\nhuman-readable message."
       },
       "HealthOut": {
         "properties": {

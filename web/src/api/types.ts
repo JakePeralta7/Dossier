@@ -16,20 +16,9 @@ export type AuthSession = Schemas["AuthSessionOut"];
 export type AuthUser = Schemas["AuthUserOut"];
 export type Ready = Schemas["ReadyOut"];
 export type ReadyChecks = Schemas["ReadyChecks"];
-export type ModelsState = "not_started" | "downloading" | "complete" | "failed" | "partial";
+export type ModelsState = SetupStatus["models_state"];
 export type OperatorSettings = Schemas["OperatorSettingsOut"];
-/**
- * The `models_*` fields are intersected onto the generated shape until the
- * controller regenerates `schema.d.ts` from the updated backend contract;
- * once regenerated they carry the same declarations, so this stays valid.
- */
-export type SetupStatus = Schemas["SetupStatusOut"] & {
-  models_state: ModelsState;
-  models_total: number;
-  models_done: number;
-  models_current: string | null;
-  models_error_code: string | null;
-};
+export type SetupStatus = Schemas["SetupStatusOut"];
 export type S3ConnectionTest = Schemas["S3ConnectionTestOut"];
 export type S3AddressingStyle = Schemas["SetupCompleteRequest"]["s3_addressing_style"];
 
@@ -115,7 +104,7 @@ export interface Page<T> {
 /** The single error envelope every failing API response uses. */
 export type ApiErrorBody = Schemas["ErrorOut"];
 
-export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+export type JobStatus = Job["status"];
 /**
  * Every backend job kind, aliased to the presentation registry keys
  * (core/jobKinds) instead of a hand-kept subset — the registry

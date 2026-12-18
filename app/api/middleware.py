@@ -56,6 +56,7 @@ import uuid
 from typing import Any
 
 from app.api.deps import get_uow
+from app.api.errors import PROBLEM_MEDIA_TYPE, problem_payload
 from app.config import settings
 from app.core.auth import CSRF_HEADER, SESSION_COOKIE, constant_time_equals
 from app.core.logging import install_json_logging, request_id_var
@@ -91,10 +92,6 @@ _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 #: gateway's ``strip()``), so quoted padding does not invalidate an id.
 MAX_REQUEST_ID_LENGTH = 128
 _REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-._]{0,127}")
-
-#: Body sent when a downstream exception escapes before any response
-#: started; the house ``InternalError`` envelope from ``app.api.errors``.
-_UNHANDLED_EXCEPTION_BODY = b'{"code": "InternalError", "detail": "internal server error"}'
 
 
 def _resolve_request_id(raw: str | None) -> str:
@@ -194,14 +191,32 @@ async def _resolve_session(scope: dict[str, Any], raw_token: str | None) -> Reso
     return await AuthService(produced).resolve_session(raw_token)
 
 
-async def _send_http_json(send: Any, status: int, body: dict[str, Any]) -> None:
-    payload = json.dumps(body).encode("utf-8")
+async def _send_http_json(
+    send: Any, status: int, body: dict[str, Any], *, path: str | None = None
+) -> None:
+    """Send one canonical error envelope (the middleware never routes).
+
+    ``body`` keeps the legacy ``{code, detail, fields?}`` shape at the call
+    sites; the canonical problem members and the request id are added here so
+    every gate response has one shape.
+    """
+
+    fields = body.get("fields")
+    payload = json.dumps(
+        problem_payload(
+            status=status,
+            code=str(body.get("code") or "HTTPError"),
+            detail=str(body.get("detail") or ""),
+            instance=path,
+            fields=fields if isinstance(fields, dict) else None,
+        )
+    ).encode("utf-8")
     await send(
         {
             "type": "http.response.start",
             "status": status,
             "headers": [
-                [b"content-type", b"application/json"],
+                [b"content-type", PROBLEM_MEDIA_TYPE.encode("ascii")],
                 [b"content-length", str(len(payload)).encode("ascii")],
             ],
         }
@@ -297,6 +312,7 @@ class TrustedHostMiddleware:
                             "code": "setup_required",
                             "detail": "setup configuration is unavailable",
                         },
+                        path=path,
                     )
                 return
             host = parse_host_header(_host_from_scope(scope))
@@ -311,6 +327,7 @@ class TrustedHostMiddleware:
                         send,
                         400,
                         {"code": "InvalidHost", "detail": "untrusted host header"},
+                        path=path,
                     )
                 return
         await self.app(scope, receive, send)
@@ -349,6 +366,7 @@ class SetupGateMiddleware:
                         "code": "setup_required",
                         "detail": "setup configuration is unavailable",
                     },
+                    path=path,
                 )
             return
 
@@ -357,7 +375,12 @@ class SetupGateMiddleware:
                 if scope_type == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                 else:
-                    await _send_http_json(send, 404, {"code": "HTTPError", "detail": "Not Found"})
+                    await _send_http_json(
+                        send,
+                        404,
+                        {"code": "HTTPError", "detail": "Not Found"},
+                        path=path,
+                    )
                 return
             await self.app(scope, receive, send)
             return
@@ -373,6 +396,7 @@ class SetupGateMiddleware:
                         "code": "setup_required",
                         "detail": "initial setup is required before the API is available",
                     },
+                    path=path,
                 )
             return
 
@@ -421,6 +445,7 @@ class AuthGateMiddleware:
                         "code": "auth_unavailable",
                         "detail": "authentication service is unavailable",
                     },
+                    path=path,
                 )
             else:
                 await send({"type": "websocket.close", "code": 1008})
@@ -443,6 +468,7 @@ class AuthGateMiddleware:
                         "code": "auth_misconfigured",
                         "detail": "OIDC authentication is misconfigured",
                     },
+                    path=path,
                 )
             else:
                 await send({"type": "websocket.close", "code": 1008})
@@ -460,6 +486,7 @@ class AuthGateMiddleware:
                         "code": "auth_unavailable",
                         "detail": "authentication service is unavailable",
                     },
+                    path=path,
                 )
             else:
                 await send({"type": "websocket.close", "code": 1008})
@@ -483,6 +510,7 @@ class AuthGateMiddleware:
                         "code": "auth_unavailable",
                         "detail": "authentication service is unavailable",
                     },
+                    path=path,
                 )
             else:
                 await send({"type": "websocket.close", "code": 1008})
@@ -498,6 +526,7 @@ class AuthGateMiddleware:
                     send,
                     401,
                     {"code": "auth_required", "detail": "authentication required"},
+                    path=path,
                 )
             else:
                 await send({"type": "websocket.close", "code": 1008})
@@ -513,6 +542,7 @@ class AuthGateMiddleware:
                         "code": "csrf_invalid",
                         "detail": "CSRF token missing or invalid",
                     },
+                    path=path,
                 )
                 return
         await self.app(scope, receive, send)
@@ -589,22 +619,25 @@ class RequestIdMiddleware:
                     scope.get("method", ""),
                     scope.get("path", ""),
                 )
+                body = json.dumps(
+                    problem_payload(
+                        status=500,
+                        code="InternalError",
+                        detail="internal server error",
+                        instance=str(scope.get("path") or "/"),
+                    )
+                ).encode("utf-8")
                 await send_with_request_id(
                     {
                         "type": "http.response.start",
                         "status": 500,
                         "headers": [
-                            (b"content-type", b"application/json"),
-                            (
-                                b"content-length",
-                                str(len(_UNHANDLED_EXCEPTION_BODY)).encode("ascii"),
-                            ),
+                            (b"content-type", PROBLEM_MEDIA_TYPE.encode("ascii")),
+                            (b"content-length", str(len(body)).encode("ascii")),
                         ],
                     }
                 )
-                await send_with_request_id(
-                    {"type": "http.response.body", "body": _UNHANDLED_EXCEPTION_BODY}
-                )
+                await send_with_request_id({"type": "http.response.body", "body": body})
             raise
         finally:
             request_id_var.reset(token)

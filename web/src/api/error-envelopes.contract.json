@@ -1,0 +1,66 @@
+{
+  "400": {
+    "type": "about:blank",
+    "title": "Bad Request",
+    "status": 400,
+    "detail": "untrusted host header",
+    "instance": "/health",
+    "code": "InvalidHost",
+    "request_id": "corr-400"
+  },
+  "401": {
+    "type": "about:blank",
+    "title": "Unauthorized",
+    "status": 401,
+    "detail": "authentication required",
+    "instance": "/api/shows",
+    "code": "auth_required",
+    "request_id": "corr-401"
+  },
+  "403": {
+    "type": "about:blank",
+    "title": "Forbidden",
+    "status": 403,
+    "detail": "CSRF token missing or invalid",
+    "instance": "/api/shows",
+    "code": "csrf_invalid",
+    "request_id": "corr-403"
+  },
+  "404": {
+    "type": "about:blank",
+    "title": "Not Found",
+    "status": 404,
+    "detail": "Not Found",
+    "instance": "/api/shows/01a251e0-0000-7000-8000-000000000000",
+    "code": "HTTPError",
+    "request_id": "corr-404"
+  },
+  "409": {
+    "type": "about:blank",
+    "title": "Conflict",
+    "status": 409,
+    "detail": "a show with this name already exists",
+    "instance": "/api/shows",
+    "code": "ConflictError",
+    "request_id": "corr-409"
+  },
+  "422": {
+    "type": "about:blank",
+    "title": "Unprocessable Content",
+    "status": 422,
+    "detail": "request validation failed",
+    "instance": "/api/shows",
+    "code": "ValidationError",
+    "request_id": "corr-422",
+    "errors": [
+      {
+        "field": "name",
+        "code": "missing",
+        "detail": "Field required"
+      }
+    ],
+    "fields": {
+      "name": "Field required"
+    }
+  }
+}
