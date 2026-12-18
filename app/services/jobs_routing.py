@@ -17,7 +17,6 @@ from app.asr.base import cuda_requested
 from app.config import settings
 from app.core.exceptions import ConflictError
 from app.models.job import Job
-from app.queue.registry import TASK_REGISTRY
 from app.repositories.job import JobRepository
 
 if TYPE_CHECKING:
@@ -27,10 +26,10 @@ from app.services.jobs_validation import (
     _DEVICE_KINDS,
     _UNCONDITIONAL_DEVICE_KINDS,
     LIVE_ARQ_STATUSES,
-    _ensure_tasks,
     _now,
     is_chain_root,
 )
+from app.services.task_catalog import TaskCatalog, default_task_catalog
 
 if TYPE_CHECKING:
     from app.services.jobs import JobService
@@ -42,12 +41,13 @@ def _catalog_queue(kind: str) -> str | None:
     """Queue from the plugin-catalog spec for kind (None means fall back).
 
     The composition catalog is built lazily on first use; importing it here
-    (inside the call, after _ensure_tasks) avoids an import cycle with
-    app.queue.tasks/app.services. Every spec field access happens inside
-    the try, so a malformed spec (e.g. resources=None or a queue that is
-    not a non-empty string) returns None exactly like a missing spec or a
-    catalog failure: the caller then falls back to the live TaskSpec queue
-    instead of raising where the pre-existing logic returned a queue.
+    (inside the call, after the task catalog resolves the kind) avoids an
+    import cycle between the queue task modules and app.services. Every spec
+    field access happens inside the try, so a malformed spec (e.g.
+    resources=None or a queue that is not a non-empty string) returns None
+    exactly like a missing spec or a catalog failure: the caller then falls
+    back to the live TaskSpec queue instead of raising where the pre-existing
+    logic returned a queue.
     """
 
     try:
@@ -94,7 +94,7 @@ class JobsRouting:
             # caller hands it over. The pump owns roots; stages enqueue.
             logger.warning("refusing to enqueue chain root %s to arq", job.id)
             return job
-        queue_name = self._host.queue_for(job.kind)
+        queue_name = self._host.queue_for_kind(job.kind)
         enqueued = await queue.enqueue(
             kind=job.kind,
             queue=queue_name,
@@ -158,8 +158,7 @@ class JobsRouting:
         if job.episode_id is None or "episode_id" in kwargs:
             return kwargs
 
-        _ensure_tasks()
-        spec = TASK_REGISTRY.try_get(job.kind)
+        spec = self._host.try_task_spec(job.kind)
         if spec is None:
             return kwargs
         try:
@@ -171,7 +170,12 @@ class JobsRouting:
         return kwargs
 
     @staticmethod
-    def queue_for(kind: str, *, _settings: Any | None = None) -> str:
+    def queue_for(
+        kind: str,
+        *,
+        _settings: Any | None = None,
+        catalog: TaskCatalog | None = None,
+    ) -> str:
         """The arq queue a kind is enqueued to (cancellation needs it too).
 
         With ``route_by_device`` enabled (experiment), the device setting
@@ -185,8 +189,8 @@ class JobsRouting:
         """
 
         effective_settings = _settings if _settings is not None else settings
-        _ensure_tasks()
-        spec = TASK_REGISTRY.try_get(kind)
+        task_catalog = catalog if catalog is not None else default_task_catalog()
+        spec = task_catalog.try_get(kind)
         if spec is None:
             return effective_settings.queue_name
         if kind == "transcribe":

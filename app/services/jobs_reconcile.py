@@ -11,7 +11,6 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from app.models.job import Job
-from app.queue.registry import TASK_REGISTRY
 from app.repositories.job import JobRepository
 
 if TYPE_CHECKING:
@@ -22,7 +21,6 @@ from app.services.jobs_validation import (
     LIVE_ARQ_STATUSES,
     TERMINAL_STATUSES,
     _chain_job_id,
-    _ensure_tasks,
     _now,
     is_chain_root,
 )
@@ -99,7 +97,7 @@ class JobsReconcile:
                         root_id, queue
                     )
                     continue
-            queue_name = self._host.queue_for(job.kind)
+            queue_name = self._host.queue_for_kind(job.kind)
             if job.status == "queued":
                 anchor = job.enqueued_at or job.created_at
                 if (clock - anchor).total_seconds() < stale_after_s:
@@ -205,8 +203,7 @@ class JobsReconcile:
         job the worker would reject with a ``TypeError`` on every attempt.
         """
 
-        _ensure_tasks()
-        spec = TASK_REGISTRY.try_get(job.kind)
+        spec = self._host.try_task_spec(job.kind)
         if spec is None:
             return []
         try:
