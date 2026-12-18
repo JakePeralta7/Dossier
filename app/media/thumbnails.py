@@ -11,15 +11,15 @@ and a short reason only.
 
 from __future__ import annotations
 
-import re
 import time
 from collections.abc import Mapping
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 import numpy as np
+
+from app.core.redact import redact_reason
 
 
 class ThumbnailError(RuntimeError):
@@ -57,31 +57,6 @@ def _is_url(value: object) -> bool:
     """True for http(s) URL strings (presigned object-store URLs)."""
 
     return isinstance(value, str) and value.lower().startswith(("http://", "https://"))
-
-
-def _failure_reason(exc: BaseException, source: Path | str) -> str:
-    """The exception's short reason, without the host path it may carry."""
-
-    strerror = getattr(exc, "strerror", None)
-    if isinstance(strerror, str) and strerror.strip():
-        return strerror.strip().split("?", 1)[0].strip() or "invalid media data"
-    message = str(exc).strip()
-    candidates: set[str] = set()
-    if isinstance(source, Path):
-        candidates = {str(source), source.as_posix()}
-    elif isinstance(source, str) and source:
-        # A URL source: strip the full URL (and its query) so a presigned
-        # URL's signature is unrecoverable from the reason.
-        candidates = {source}
-        parts = urlsplit(source)
-        if parts.query:
-            candidates.add("?" + parts.query)
-            candidates.add(parts._replace(query="", fragment="").geturl())
-    for candidate in sorted(candidates, key=len, reverse=True):
-        message = message.replace(candidate, "")
-    message = message.split("?", 1)[0]
-    message = re.sub(r"\s+", " ", message).strip(" :'\"")
-    return message or "invalid media data"
 
 
 def _check_deadline(deadline: float | None) -> None:
@@ -184,11 +159,11 @@ def grab_frame(
         try:
             container = av.open(str(source))
         except Exception as exc:
-            raise ThumbnailError(f"could not decode a frame: {_failure_reason(exc, source)}") from (
+            raise ThumbnailError(f"could not decode a frame: {redact_reason(exc, source)}") from (
                 None if is_url else exc
             )
     except Exception as exc:
-        raise ThumbnailError(f"could not decode a frame: {_failure_reason(exc, source)}") from (
+        raise ThumbnailError(f"could not decode a frame: {redact_reason(exc, source)}") from (
             None if is_url else exc
         )
     try:
@@ -223,7 +198,7 @@ def grab_frame(
     except ThumbnailError:
         raise
     except Exception as exc:
-        raise ThumbnailError(f"could not decode a frame: {_failure_reason(exc, source)}") from (
+        raise ThumbnailError(f"could not decode a frame: {redact_reason(exc, source)}") from (
             None if is_url else exc
         )
     finally:
@@ -255,7 +230,7 @@ def write_frame_jpeg(frame: Any, target: Path, *, max_width: int | None = None) 
     try:
         image.save(str(target), qscale=3)
     except Exception as exc:
-        raise ThumbnailError(f"could not encode the frame: {_failure_reason(exc, target)}") from exc
+        raise ThumbnailError(f"could not encode the frame: {redact_reason(exc, target)}") from exc
     if not target.is_file() or target.stat().st_size == 0:
         raise ThumbnailError("could not encode the frame: no output was written")
 
@@ -302,9 +277,9 @@ def write_thumbnail(
             None if is_url else exc
         )
     except Exception as exc:
-        raise ThumbnailError(
-            f"could not write {target.name}: {_failure_reason(exc, source)}"
-        ) from (None if is_url else exc)
+        raise ThumbnailError(f"could not write {target.name}: {redact_reason(exc, source)}") from (
+            None if is_url else exc
+        )
     return target
 
 

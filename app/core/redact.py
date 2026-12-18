@@ -10,6 +10,8 @@ outside the app (ffmpeg, a model runtime) before it is raised or logged.
 from __future__ import annotations
 
 import re
+from pathlib import Path
+from urllib.parse import urlsplit
 
 REDACTED_PATH = "<path>"
 REDACTED_URL = "<url>"
@@ -28,7 +30,7 @@ _SIGNED_URL_PARAMS = frozenset(
     {"x-amz-signature", "x-amz-credential", "signature", "awsaccesskeyid"}
 )
 
-__all__ = ["REDACTED_PATH", "REDACTED_URL", "redact_paths"]
+__all__ = ["REDACTED_PATH", "REDACTED_URL", "redact_paths", "redact_reason"]
 
 
 def _scrub_signed_url(match: re.Match[str]) -> str:
@@ -62,3 +64,28 @@ def redact_paths(text: str, *paths: object) -> str:
     result = _URL_TOKEN.sub(_scrub_signed_url, result)
     result = _WINDOWS_ABSOLUTE.sub(REDACTED_PATH, result)
     return _POSIX_ABSOLUTE.sub(REDACTED_PATH, result)
+
+
+def redact_reason(exc: BaseException, source: Path | str) -> str:
+    """The exception's short reason, without the host path or URL query it may carry."""
+
+    strerror = getattr(exc, "strerror", None)
+    if isinstance(strerror, str) and strerror.strip():
+        return strerror.strip().split("?", 1)[0].strip() or "invalid media data"
+    message = str(exc).strip()
+    candidates: set[str] = set()
+    if isinstance(source, Path):
+        candidates = {str(source), source.as_posix()}
+    elif isinstance(source, str) and source:
+        # A URL source: strip the full URL (and its query) so a presigned
+        # URL's signature is unrecoverable from the reason.
+        candidates = {source}
+        parts = urlsplit(source)
+        if parts.query:
+            candidates.add("?" + parts.query)
+            candidates.add(parts._replace(query="", fragment="").geturl())
+    for candidate in sorted(candidates, key=len, reverse=True):
+        message = message.replace(candidate, "")
+    message = message.split("?", 1)[0]
+    message = re.sub(r"\s+", " ", message).strip(" :'\"")
+    return message or "invalid media data"
