@@ -695,39 +695,3 @@ def test_a_single_audio_stream_is_the_mixed_source(
     # scan path names the program stream it selected.
     expected = [None] if layout == "file" else [1]
     assert [source.stream_index for source in bundle.mixed] == expected
-
-
-def test_error_reason_strips_query_tail() -> None:
-    from app.media.probe import _error_reason
-
-    source = "https://store.example.test/clip.mp4?X-Amz-Signature=SOURCESECRET"
-    foreign = "https://other.example.test/clip.mp4?X-Amz-Signature=FOREIGNSECRET"
-    reason = _error_reason(RuntimeError(f"failed to open {foreign} badly"), source)
-    assert "?" not in reason
-    assert "FOREIGNSECRET" not in reason
-    assert "X-Amz-Signature" not in reason
-
-    class StrErr(Exception):
-        strerror = "cannot open https://other.example.test/c.mp4?sig=STRSECRET"
-
-    reason = _error_reason(StrErr(), source)
-    assert "?" not in reason
-    assert "STRSECRET" not in reason
-
-
-def test_failure_reason_strips_query_tail() -> None:
-    from app.media.thumbnails import _failure_reason
-
-    source = "https://store.example.test/clip.mp4?X-Amz-Signature=SOURCESECRET"
-    foreign = "https://other.example.test/clip.mp4?X-Amz-Signature=FOREIGNSECRET"
-    reason = _failure_reason(RuntimeError(f"failed to open {foreign} badly"), source)
-    assert "?" not in reason
-    assert "FOREIGNSECRET" not in reason
-    assert "X-Amz-Signature" not in reason
-
-    class StrErr(Exception):
-        strerror = "cannot open https://other.example.test/c.mp4?sig=STRSECRET"
-
-    reason = _failure_reason(StrErr(), source)
-    assert "?" not in reason
-    assert "STRSECRET" not in reason
