@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   type BadgeVariant,
   Breadcrumbs,
@@ -31,21 +31,14 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import {
-  type ChangeEvent,
-  lazy,
-  type ReactNode,
-  Suspense,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { lazy, type ReactNode, Suspense, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import { formatDateTime, formatDuration } from "../api/format";
 import { QUERY_KEYS } from "../api/query-keys";
 import type { Episode, Season } from "../api/types";
 import { resolveWidgetSlots, type WidgetA11yContract, type WidgetSlot } from "../core/registry";
+import { useShowDialogs } from "../features/show/useShowDialogs";
 import { formatRelativeTime } from "../features/timeline/jobPresentation";
 
 // Tab panels load on first open, after the ShowPage route chunk itself: the
@@ -131,7 +124,6 @@ const EPISODE_TONES: Record<string, BadgeVariant> = {
 export function ShowPage() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const showQuery = useQuery({
     queryKey: QUERY_KEYS.shows.detail(id),
     queryFn: ({ signal }) => api.getShow(id, signal),
@@ -154,65 +146,39 @@ export function ShowPage() {
   const loading = showQuery.isPending || episodesQuery.isPending || seasonsQuery.isPending;
   const error = showQuery.error ?? episodesQuery.error ?? seasonsQuery.error;
 
-  const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState("");
-  const [uploadSeason, setUploadSeason] = useState("");
-  const [uploadNewSeasonName, setUploadNewSeasonName] = useState("");
-  const [newSeasonOpen, setNewSeasonOpen] = useState(false);
-  const [newSeasonName, setNewSeasonName] = useState("");
-  const [newSeasonError, setNewSeasonError] = useState<string | null>(null);
-  const [creatingSeason, setCreatingSeason] = useState(false);
-  const [seasonToRename, setSeasonToRename] = useState<Season | null>(null);
-  const [renameName, setRenameName] = useState("");
-  const [renameError, setRenameError] = useState<string | null>(null);
-  const [renaming, setRenaming] = useState(false);
-  const [seasonToDelete, setSeasonToDelete] = useState<Season | null>(null);
-  const [deletingSeason, setDeletingSeason] = useState(false);
-  const [deleteSeasonError, setDeleteSeasonError] = useState<string | null>(null);
-  const [files, setFiles] = useState<File[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
-  const uploadAbortRef = useRef<AbortController | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
-  const uploadCapQuery = useQuery({
-    queryKey: QUERY_KEYS.setup.operator(),
-    queryFn: ({ signal }) => api.operatorSettings(signal),
-    enabled: open,
-    retry: false,
-  });
-  const uploadCap = uploadCapQuery.data ?? null;
-
   const [exporting, setExporting] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
-  const [duplicateNotice, setDuplicateNotice] = useState<{ id: string; title: string } | null>(
-    null,
-  );
   const [episodeSearch, setEpisodeSearch] = useState("");
-
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const folderInputRef = useRef<HTMLInputElement>(null);
 
   const load = async () => {
     await Promise.all([showQuery.refetch(), episodesQuery.refetch(), seasonsQuery.refetch()]);
   };
-  const createSeasonMut = useMutation({
-    mutationFn: (name: string) => api.createSeason(id, name),
-  });
-  const renameSeasonMut = useMutation({
-    mutationFn: (vars: { seasonId: string; name: string }) =>
-      api.renameSeason(id, vars.seasonId, vars.name),
-  });
-  const deleteSeasonMut = useMutation({
-    mutationFn: (seasonId: string) => api.deleteSeason(id, seasonId),
-  });
+  const dialogs = useShowDialogs({ showId: id, reload: load, navigate });
+  const {
+    upload: {
+      open,
+      title,
+      season: uploadSeason,
+      newSeasonName: uploadNewSeasonName,
+      files,
+      saving,
+      progress: uploadProgress,
+      error: formError,
+      duplicate: duplicateNotice,
+    },
+    newSeason: {
+      open: newSeasonOpen,
+      name: newSeasonName,
+      error: newSeasonError,
+      creating: creatingSeason,
+    },
+    rename: { season: seasonToRename, name: renameName, error: renameError, renaming },
+    delete: { season: seasonToDelete, deleting: deletingSeason, error: deleteSeasonError },
+  } = dialogs.state;
+  const uploadCap = dialogs.uploadCap;
   const exportPensieveMut = useMutation({
     mutationFn: () => api.exportShowPensieve(id),
   });
-
-  useEffect(() => {
-    folderInputRef.current?.setAttribute("webkitdirectory", "");
-    folderInputRef.current?.setAttribute("directory", "");
-  }, []);
 
   const exportToPensieve = async () => {
     setExportNote(null);
@@ -224,202 +190,6 @@ export function ShowPage() {
       setExportNote(err instanceof Error ? err.message : "Export failed.");
     } finally {
       setExporting(false);
-    }
-  };
-
-  const closeDialog = (next: boolean) => {
-    setOpen(next);
-    if (!next) {
-      setTitle("");
-      setFiles([]);
-      setFormError(null);
-      setUploadSeason("");
-      setUploadNewSeasonName("");
-      setDuplicateNotice(null);
-    }
-  };
-
-  // Upload-cap hint is best-effort: fetched when the dialog opens (query
-  // above), hidden on any failure, and never blocks choosing files.
-  const chooseFiles = (event: ChangeEvent<HTMLInputElement>) => {
-    const picked = Array.from(event.target.files ?? []);
-    // The operator cap is what ingest enforces after parsing; Starlette's
-    // multipart parser additionally refuses more than 1000 parts before any
-    // app code runs, with an opaque 400. Enforce the tighter of the two here
-    // so the dialog explains the limit instead of surfacing a parser error.
-    const limit = Math.min(uploadCap?.upload_max_files ?? 1000, 1000);
-    if (picked.length > limit) {
-      setFiles([]);
-      setFormError(
-        `That selection has ${picked.length} files; one upload accepts at most ${limit}.`,
-      );
-      event.target.value = "";
-      return;
-    }
-    if (picked.length > 0) {
-      setFiles(picked);
-      setFormError(null);
-    }
-    event.target.value = "";
-  };
-
-  const submit = async () => {
-    setFormError(null);
-    if (!uploadSeason) {
-      setFormError("Choose a season for this episode.");
-      return;
-    }
-    if (uploadSeason === "__new__" && !uploadNewSeasonName.trim()) {
-      setFormError("Enter a name for the new season.");
-      return;
-    }
-    if (files.length === 0) {
-      setFormError("Choose files or a folder to upload.");
-      return;
-    }
-    const limit = Math.min(uploadCap?.upload_max_files ?? 1000, 1000);
-    if (files.length > limit) {
-      setFormError(
-        `That selection has ${files.length} files; one upload accepts at most ${limit}.`,
-      );
-      return;
-    }
-    setSaving(true);
-    try {
-      let seasonId = uploadSeason;
-      if (uploadSeason === "__new__") {
-        const created = await createSeasonMut.mutateAsync(uploadNewSeasonName.trim());
-        seasonId = created.id;
-        // Keep the created season selected so a retry after an upload
-        // failure uploads directly instead of re-creating it (409 trap).
-        queryClient.setQueryData<Season[]>(QUERY_KEYS.shows.seasons(id), (current) =>
-          current ? [...current, created] : current,
-        );
-        setUploadSeason(created.id);
-        setUploadNewSeasonName("");
-      }
-      const controller = new AbortController();
-      uploadAbortRef.current = controller;
-      setUploadProgress(0);
-      const episode = await api.uploadEpisode(id, {
-        title: title.trim(),
-        seasonId,
-        files,
-        paths: files.map((file) => file.webkitRelativePath || file.name),
-        onProgress: (percent) => setUploadProgress(percent),
-        signal: controller.signal,
-      });
-      closeDialog(false);
-      if (episode.already_existed) {
-        // Nothing was imported and no analysis was restarted; stay here and
-        // say so instead of silently opening the matched episode.
-        setDuplicateNotice({ id: episode.id, title: episode.title || "Untitled episode" });
-        await load();
-        return;
-      }
-      await load();
-      navigate(`/episodes/${episode.id}`);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        setFormError("Upload cancelled.");
-      } else {
-        setFormError(err instanceof Error ? err.message : "Ingest failed.");
-      }
-    } finally {
-      setSaving(false);
-      setUploadProgress(null);
-      uploadAbortRef.current = null;
-    }
-  };
-
-  const openNewSeason = () => {
-    setNewSeasonName("");
-    setNewSeasonError(null);
-    setNewSeasonOpen(true);
-  };
-
-  const closeNewSeason = (next: boolean) => {
-    if (!next && !creatingSeason) {
-      setNewSeasonOpen(false);
-      setNewSeasonName("");
-      setNewSeasonError(null);
-    }
-  };
-
-  const submitNewSeason = async () => {
-    const name = newSeasonName.trim();
-    if (!name) {
-      setNewSeasonError("Enter a season name.");
-      return;
-    }
-    setCreatingSeason(true);
-    setNewSeasonError(null);
-    try {
-      await createSeasonMut.mutateAsync(name);
-      setNewSeasonOpen(false);
-      setNewSeasonName("");
-      await load();
-    } catch (err) {
-      setNewSeasonError(err instanceof Error ? err.message : "Could not create the season.");
-    } finally {
-      setCreatingSeason(false);
-    }
-  };
-
-  const openRenameSeason = (season: Season) => {
-    setSeasonToRename(season);
-    setRenameName(season.name);
-    setRenameError(null);
-  };
-
-  const closeRenameSeason = (next: boolean) => {
-    if (!next && !renaming) {
-      setSeasonToRename(null);
-      setRenameName("");
-      setRenameError(null);
-    }
-  };
-
-  const submitRenameSeason = async () => {
-    if (!seasonToRename) return;
-    const name = renameName.trim();
-    if (!name) {
-      setRenameError("Enter a season name.");
-      return;
-    }
-    setRenaming(true);
-    setRenameError(null);
-    try {
-      await renameSeasonMut.mutateAsync({ seasonId: seasonToRename.id, name });
-      setSeasonToRename(null);
-      setRenameName("");
-      await load();
-    } catch (err) {
-      setRenameError(err instanceof Error ? err.message : "Could not rename the season.");
-    } finally {
-      setRenaming(false);
-    }
-  };
-
-  const closeDeleteSeason = (next: boolean) => {
-    if (!next && !deletingSeason) {
-      setSeasonToDelete(null);
-      setDeleteSeasonError(null);
-    }
-  };
-
-  const confirmDeleteSeason = async () => {
-    if (!seasonToDelete) return;
-    setDeletingSeason(true);
-    setDeleteSeasonError(null);
-    try {
-      await deleteSeasonMut.mutateAsync(seasonToDelete.id);
-      setSeasonToDelete(null);
-      await load();
-    } catch (err) {
-      setDeleteSeasonError(err instanceof Error ? err.message : "Could not delete the season.");
-    } finally {
-      setDeletingSeason(false);
     }
   };
 
@@ -485,7 +255,7 @@ export function ShowPage() {
               actions={
                 <div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center">
                   <span className="text-sm text-fg-muted">{episodeTotal} total</span>
-                  <Button variant="secondary" size="sm" onClick={openNewSeason}>
+                  <Button variant="secondary" size="sm" onClick={() => dialogs.openNewSeason()}>
                     <Plus size={15} /> New season
                   </Button>
                 </div>
@@ -497,7 +267,7 @@ export function ShowPage() {
                   title="No episodes"
                   description="Upload a bundle of angles and microphones."
                   action={
-                    <Button onClick={() => setOpen(true)}>
+                    <Button onClick={() => dialogs.openUpload()}>
                       <Plus size={16} /> Add an episode
                     </Button>
                   }
@@ -552,17 +322,14 @@ export function ShowPage() {
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => openRenameSeason(season)}
+                            onClick={() => dialogs.openRenameSeason(season)}
                           >
                             <Pencil size={14} /> Rename
                           </Button>
                           <Button
                             variant="danger-outline"
                             size="sm"
-                            onClick={() => {
-                              setDeleteSeasonError(null);
-                              setSeasonToDelete(season);
-                            }}
+                            onClick={() => dialogs.openDeleteSeason(season)}
                           >
                             <Trash2 size={14} /> Delete
                           </Button>
@@ -621,7 +388,7 @@ export function ShowPage() {
           <Button variant="secondary" onClick={() => void exportToPensieve()} loading={exporting}>
             <Download size={16} /> Export to Pensieve
           </Button>
-          <Button onClick={() => setOpen(true)}>
+          <Button onClick={() => dialogs.openUpload()}>
             <Plus size={16} /> New episode
           </Button>
         </div>
@@ -648,38 +415,33 @@ export function ShowPage() {
         </Tabs>
       )}
 
-      <input ref={fileInputRef} type="file" multiple className="sr-only" onChange={chooseFiles} />
-      <input ref={folderInputRef} type="file" multiple className="sr-only" onChange={chooseFiles} />
+      <input
+        ref={dialogs.fileInputRef}
+        type="file"
+        multiple
+        className="sr-only"
+        onChange={dialogs.chooseFiles}
+      />
+      <input
+        ref={dialogs.folderInputRef}
+        type="file"
+        multiple
+        className="sr-only"
+        onChange={dialogs.chooseFiles}
+      />
 
       <Dialog
         open={open}
-        onOpenChange={(next) => {
-          // While an upload is running, dismissal aborts it instead of
-          // stranding a half-finished transfer behind a closed dialog.
-          if (!next && saving) {
-            uploadAbortRef.current?.abort();
-            return;
-          }
-          closeDialog(next);
-        }}
+        onOpenChange={(next) => dialogs.closeUpload(next)}
         title="New episode"
         description="Upload the camera angles and microphone files."
         maxWidth="max-w-2xl"
         footer={
           <>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                if (saving) {
-                  uploadAbortRef.current?.abort();
-                } else {
-                  closeDialog(false);
-                }
-              }}
-            >
+            <Button variant="secondary" onClick={() => dialogs.closeUpload(false)}>
               {saving ? "Cancel upload" : "Cancel"}
             </Button>
-            <Button onClick={() => void submit()} loading={saving}>
+            <Button onClick={() => void dialogs.submitUpload()} loading={saving}>
               Ingest episode
             </Button>
           </>
@@ -687,11 +449,14 @@ export function ShowPage() {
       >
         <div className="space-y-4">
           <Field label="Title" hint="Optional; defaults to the bundle or file name.">
-            <Input value={title} onChange={(event) => setTitle(event.target.value)} />
+            <Input value={title} onChange={(event) => dialogs.setUploadTitle(event.target.value)} />
           </Field>
 
           <Field label="Season" hint="New episodes must belong to a season.">
-            <Select value={uploadSeason} onChange={(event) => setUploadSeason(event.target.value)}>
+            <Select
+              value={uploadSeason}
+              onChange={(event) => dialogs.setUploadSeason(event.target.value)}
+            >
               <option value="">Select a season</option>
               {seasons.map((season) => (
                 <option key={season.id} value={season.id}>
@@ -706,7 +471,7 @@ export function ShowPage() {
             <Field label="New season name">
               <Input
                 value={uploadNewSeasonName}
-                onChange={(event) => setUploadNewSeasonName(event.target.value)}
+                onChange={(event) => dialogs.setUploadNewSeasonName(event.target.value)}
                 placeholder="Season 7"
               />
             </Field>
@@ -719,7 +484,7 @@ export function ShowPage() {
                 type="button"
                 variant="secondary"
                 size="sm"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => dialogs.fileInputRef.current?.click()}
               >
                 <FileUp size={15} /> Choose files
               </Button>
@@ -727,7 +492,7 @@ export function ShowPage() {
                 type="button"
                 variant="secondary"
                 size="sm"
-                onClick={() => folderInputRef.current?.click()}
+                onClick={() => dialogs.folderInputRef.current?.click()}
               >
                 <FolderOpen size={15} /> Choose folder
               </Button>
@@ -790,15 +555,15 @@ export function ShowPage() {
 
       <Dialog
         open={newSeasonOpen}
-        onOpenChange={closeNewSeason}
+        onOpenChange={dialogs.closeNewSeason}
         title="New season"
         description="Season names are unique per show."
         footer={
           <>
-            <Button variant="secondary" onClick={() => closeNewSeason(false)}>
+            <Button variant="secondary" onClick={() => dialogs.closeNewSeason(false)}>
               Cancel
             </Button>
-            <Button onClick={() => void submitNewSeason()} loading={creatingSeason}>
+            <Button onClick={() => void dialogs.submitNewSeason()} loading={creatingSeason}>
               Create season
             </Button>
           </>
@@ -808,7 +573,7 @@ export function ShowPage() {
           <Field label="Season name">
             <Input
               value={newSeasonName}
-              onChange={(event) => setNewSeasonName(event.target.value)}
+              onChange={(event) => dialogs.setNewSeasonName(event.target.value)}
               placeholder="Season 7"
               autoFocus
             />
@@ -823,14 +588,14 @@ export function ShowPage() {
 
       <Dialog
         open={seasonToRename !== null}
-        onOpenChange={closeRenameSeason}
+        onOpenChange={dialogs.closeRenameSeason}
         title="Rename season"
         footer={
           <>
-            <Button variant="secondary" onClick={() => closeRenameSeason(false)}>
+            <Button variant="secondary" onClick={() => dialogs.closeRenameSeason(false)}>
               Cancel
             </Button>
-            <Button onClick={() => void submitRenameSeason()} loading={renaming}>
+            <Button onClick={() => void dialogs.submitRenameSeason()} loading={renaming}>
               Rename season
             </Button>
           </>
@@ -840,7 +605,7 @@ export function ShowPage() {
           <Field label="Season name">
             <Input
               value={renameName}
-              onChange={(event) => setRenameName(event.target.value)}
+              onChange={(event) => dialogs.setRenameName(event.target.value)}
               autoFocus
             />
           </Field>
@@ -854,7 +619,7 @@ export function ShowPage() {
 
       <ConfirmDialog
         open={seasonToDelete !== null}
-        onOpenChange={closeDeleteSeason}
+        onOpenChange={dialogs.closeDeleteSeason}
         title={seasonToDelete ? `Delete ${seasonToDelete.name}?` : "Delete season?"}
         description="Episodes in this season become unseasoned and are not deleted."
         error={
@@ -862,7 +627,7 @@ export function ShowPage() {
         }
         confirmLabel="Delete season"
         loading={deletingSeason}
-        onConfirm={() => void confirmDeleteSeason()}
+        onConfirm={() => void dialogs.confirmDeleteSeason()}
       />
 
       {exportNote ? (
