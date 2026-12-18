@@ -10,29 +10,12 @@ counts. It never carries a host path, media bytes or biometric data.
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-
-def canonical_json(value: object) -> str:
-    """One deterministic JSON spelling of ``value`` for hashing."""
-
-    return json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        default=str,
-    )
-
-
-def digest(value: object) -> str:
-    """The SHA-256 of ``value``'s canonical JSON, as lowercase hex."""
-
-    return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
+from app.core.canonical import canonical_digest as digest
+from app.core.canonical import canonical_json
 
 
 def utc_now() -> str:
