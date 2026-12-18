@@ -8,7 +8,7 @@ from uuid import UUID
 from pydantic import Field
 
 from app.api.schemas.common import APIModel
-from app.models.season import Season
+from app.services.season_dtos import SeasonDTO
 
 
 class SeasonCreate(APIModel):
@@ -28,14 +28,14 @@ class SeasonOut(APIModel):
     updated_at: datetime
 
     @classmethod
-    def from_row(cls, row: Season, episode_count: int) -> SeasonOut:
+    def from_dto(cls, dto: SeasonDTO) -> SeasonOut:
         return cls(
-            id=row.id,
-            show_id=row.show_id,
-            name=row.name,
-            episode_count=episode_count,
-            created_at=row.created_at,
-            updated_at=row.updated_at,
+            id=dto.id,
+            show_id=dto.show_id,
+            name=dto.name,
+            episode_count=dto.episode_count,
+            created_at=dto.created_at,
+            updated_at=dto.updated_at,
         )
 
 

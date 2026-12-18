@@ -9,6 +9,7 @@ from fastapi import APIRouter, Response, status
 from app.api.deps import SeasonServiceDep
 from app.api.schemas.errors import errors
 from app.api.schemas.seasons import SeasonCreate, SeasonOut, SeasonUpdate
+from app.services.season_dtos import season_dto
 
 router = APIRouter(tags=["seasons"])
 
@@ -23,7 +24,7 @@ async def create_season(
     show_id: UUID, payload: SeasonCreate, service: SeasonServiceDep
 ) -> SeasonOut:
     season, episode_count = await service.create(show_id, payload.name)
-    return SeasonOut.from_row(season, episode_count)
+    return SeasonOut.from_dto(season_dto(season, episode_count))
 
 
 @router.get(
@@ -32,8 +33,7 @@ async def create_season(
     responses=errors(404, 422),
 )
 async def list_seasons(show_id: UUID, service: SeasonServiceDep) -> list[SeasonOut]:
-    seasons = await service.list_for_show(show_id)
-    return [SeasonOut.from_row(season, count) for season, count in seasons]
+    return [SeasonOut.from_dto(dto) for dto in await service.list_for_show(show_id)]
 
 
 @router.patch(
@@ -48,7 +48,7 @@ async def rename_season(
     service: SeasonServiceDep,
 ) -> SeasonOut:
     season, episode_count = await service.rename(show_id, season_id, payload.name)
-    return SeasonOut.from_row(season, episode_count)
+    return SeasonOut.from_dto(season_dto(season, episode_count))
 
 
 @router.delete(
