@@ -1,4 +1,4 @@
-import type { CoverageStats, PairOverlap, PersonStats } from "../../../api/types";
+import type { CoverageStats, PersonStats } from "../../../api/types";
 
 /**
  * Warm, human phrasing helpers for the Wrapped stats view. Everything here
@@ -101,33 +101,8 @@ export function winnerNames(winners: PersonStats[]): string {
   return winners.map((p) => p.person_name).join(" & ");
 }
 
-/** Unordered talk-over pairs, biggest overlap first (mirrors StatsPanel). */
-export interface UnorderedPair {
-  first: string;
-  second: string;
-  seconds: number;
-  events: number;
-}
-
-export function unorderedPairs(pairwise: PairOverlap[]): UnorderedPair[] {
-  const byKey = new Map<string, UnorderedPair>();
-  for (const row of pairwise) {
-    const names = [row.person_name, row.other_person_name].sort();
-    const key = names.join("|");
-    const existing = byKey.get(key);
-    if (existing) {
-      existing.events += row.events;
-    } else {
-      byKey.set(key, {
-        first: names[0] ?? row.person_name,
-        second: names[1] ?? row.other_person_name,
-        seconds: row.overlap_s,
-        events: row.events,
-      });
-    }
-  }
-  return [...byKey.values()].sort((a, b) => b.seconds - a.seconds);
-}
+// Shared with the eager stats panel; re-exported so existing Wrapped imports keep working.
+export { unorderedPairs, type UnorderedPair } from "../pairs";
 
 /**
  * The mic-bleed caveat for every overlap/interruption number, paraphrased
