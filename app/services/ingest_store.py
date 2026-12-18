@@ -23,16 +23,13 @@ from uuid import UUID
 import anyio
 from sqlalchemy.exc import IntegrityError
 
-from app.core.enums import EpisodeStatus
+from app.core.enums import EpisodeStatus, SourceKind
 from app.core.exceptions import (
     DomainError,
     InvalidMediaError,
     InvalidOperationError,
 )
 from app.media.bundle import (
-    KIND_ANGLE,
-    KIND_MIC,
-    KIND_MIXED,
     Bundle,
     BundleError,
     BundleSource,
@@ -56,7 +53,7 @@ if TYPE_CHECKING:
     from app.services.ingest import IngestService
 
 logger = logging.getLogger("dossier.ingest")
-_EPISODE_FOLDERS = {KIND_ANGLE: "angles", KIND_MIC: "audio", KIND_MIXED: "audio"}
+_EPISODE_FOLDERS = {SourceKind.ANGLE: "angles", SourceKind.MIC: "audio", SourceKind.MIXED: "audio"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,7 +269,7 @@ def _write_manifest(
     angles = [
         (entry.source.key, entry.relative, entry.source.role or "angle")
         for entry in stored
-        if entry.source.kind == KIND_ANGLE
+        if entry.source.kind == SourceKind.ANGLE
     ]
     audio = [
         (
@@ -282,7 +279,7 @@ def _write_manifest(
             entry.source.stream_index,
         )
         for entry in stored
-        if entry.source.kind in (KIND_MIC, KIND_MIXED)
+        if entry.source.kind in (SourceKind.MIC, SourceKind.MIXED)
     ]
     write_episode_toml(
         episode_dir,
