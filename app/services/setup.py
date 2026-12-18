@@ -23,6 +23,7 @@ S3 probe). No settings or secret files are written.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import logging
 import secrets
@@ -131,79 +132,199 @@ def is_loopback_host(host: str | None) -> bool:
 # ever written. Minting logs the token exactly once, at WARNING, as
 # ``setup_token=<token>`` (the operator retrieves it host-side from the API
 # logs, e.g. ``docker compose logs api``); the value is never logged
-# anywhere else. ``_setup_token_invalidated`` latches on budget exhaustion
-# (in ``app.api.setup``) and on completion: once set, the getter returns
-# ``None`` and never re-mints in this process - only a restart (fresh
-# process state) or the test-only reset below clears it.
+# anywhere else. The invalidation latch is set on budget exhaustion and on
+# completion: once set, the getter returns ``None`` and never re-mints in
+# this process - only a restart (fresh process state) or the test-only
+# reset clears it.
 
-_TOKEN_STATE_LOCK = threading.Lock()
-_setup_token: str | None = None
-_setup_token_invalidated = False
+SETUP_TOKEN_MAX_FAILED_ATTEMPTS = 10
+
+
+class SetupAuthState:
+    """This process's setup authorization state: token, latch, attempt budget.
+
+    One concept, one object, one lock: the per-boot token and its
+    invalidation latch (previously module globals here) and the failed-
+    attempt budget keyed on the token's SHA-256 fingerprint (previously
+    globals in ``app.api.setup``) live together, guarded by a single
+    ``threading.Lock``. The router receives the process-wide instance
+    through the ``get_setup_auth_state`` dependency; nothing else mutates
+    it.
+    """
+
+    def __init__(self, *, max_failed_attempts: int = SETUP_TOKEN_MAX_FAILED_ATTEMPTS) -> None:
+        self._max_failed_attempts = max_failed_attempts
+        self._token: str | None = None
+        self._invalidated = False
+        self._failed_attempts = 0
+        # SHA-256 digest of the token the failures are counted against; a
+        # change means a new token was minted and the count restarts.
+        self._attempt_fingerprint: str | None = None
+        self._lock = threading.Lock()
+
+    def get_or_create_token(self) -> str | None:
+        """Return the per-boot setup token, minting it on first need.
+
+        Minting (``secrets.token_urlsafe(32)``) happens at most once per
+        boot and logs ``setup_token=<token>`` once at WARNING, under the
+        state lock so concurrent first-needs cannot double-mint or
+        double-log. Returns ``None`` when the token has been invalidated
+        for this process (attempt budget exhausted or setup completed);
+        the lazy mint must not recreate it in the same process.
+        """
+
+        with self._lock:
+            return self._get_or_create_token_locked()
+
+    def matches(self, provided: str | None) -> bool:
+        """Constant-time check of the ``X-Setup-Token`` header against memory."""
+
+        if not provided:
+            return False
+        with self._lock:
+            return self._matches_locked(provided)
+
+    def invalidate(self) -> None:
+        """Invalidate the per-boot token for the rest of this process.
+
+        Used when the failed-attempt budget is exhausted and on setup
+        completion: the value is dropped and re-minting is blocked until
+        restart, so a lazy ``get_or_create_token`` in the same process
+        cannot immediately recreate a usable token.
+        """
+
+        with self._lock:
+            self._invalidate_locked()
+
+    def reset_token(self) -> None:
+        """Reset token state. Test-only: simulates a process restart.
+
+        Clears the minted token and the invalidation latch so the next
+        ``get_or_create_token`` mints (and logs) a fresh token, exactly as
+        a restarted API process would. The attempt budget and fingerprint
+        are deliberately left alone: the next mint changes the fingerprint,
+        which restarts the budget on the next verification. Production code
+        must never call this - in production only a real restart clears the
+        state.
+        """
+
+        with self._lock:
+            self._token = None
+            self._invalidated = False
+
+    def reset_attempts(self) -> None:
+        """Reset the failed-attempt budget (test isolation / fresh process)."""
+
+        with self._lock:
+            self._failed_attempts = 0
+            self._attempt_fingerprint = None
+
+    def verify(self, provided: str | None) -> bool:
+        """Check a candidate token and maintain the failed-attempt budget.
+
+        The whole check-and-update runs under the one state lock: the stored
+        token's fingerprint restarts the budget when it changed, a match
+        resets it, and a mismatch counts a failure - at the budget the token
+        is invalidated and latched. Log messages and levels are unchanged
+        from the router-owned counter this replaces.
+        """
+
+        with self._lock:
+            stored = self._get_or_create_token_locked()
+            fingerprint = hashlib.sha256(stored.encode("utf-8")).hexdigest() if stored else None
+            if fingerprint != self._attempt_fingerprint:
+                # Token changed (new mint after restart/reset) or was
+                # invalidated: the budget restarts against the new value.
+                self._failed_attempts = 0
+                self._attempt_fingerprint = fingerprint
+            if self._matches_locked(provided):
+                self._failed_attempts = 0
+                return True
+            self._failed_attempts += 1
+            attempts = self._failed_attempts
+            if attempts >= self._max_failed_attempts:
+                self._invalidate_locked()
+                self._failed_attempts = 0
+                self._attempt_fingerprint = None
+                logger.warning(
+                    "setup token invalidated after %d consecutive failed "
+                    "attempts; restart the API to mint a new token",
+                    self._max_failed_attempts,
+                )
+            else:
+                logger.warning(
+                    "setup token attempt failed (%d/%d consecutive failures)",
+                    attempts,
+                    self._max_failed_attempts,
+                )
+            return False
+
+    def _get_or_create_token_locked(self) -> str | None:
+        if self._invalidated:
+            return None
+        if self._token is None:
+            self._token = secrets.token_urlsafe(32)
+            logger.warning("setup_token=%s", self._token)
+        return self._token
+
+    def _matches_locked(self, provided: str | None) -> bool:
+        if not provided:
+            return False
+        stored = None if self._invalidated else self._token
+        if not stored:
+            return False
+        # Compare on encoded bytes: compare_digest rejects non-ASCII str,
+        # so a non-ASCII header must be a plain mismatch (403), never a 500.
+        return secrets.compare_digest(provided.strip().encode("utf-8"), stored.encode("utf-8"))
+
+    def _invalidate_locked(self) -> None:
+        self._token = None
+        self._invalidated = True
+
+
+_setup_auth = SetupAuthState()
+
+
+def setup_auth_state() -> SetupAuthState:
+    """The process-wide setup auth state (one object, one lock)."""
+
+    return _setup_auth
 
 
 def get_or_create_setup_token() -> str | None:
-    """Return the per-boot setup token, minting it on first need.
+    """Compatibility wrapper over :meth:`SetupAuthState.get_or_create_token`."""
 
-    Minting (``secrets.token_urlsafe(32)``) happens at most once per boot
-    and logs ``setup_token=<token>`` once at WARNING, under the state lock
-    so concurrent first-needs cannot double-mint or double-log. Returns
-    ``None`` when the token has been invalidated for this process (attempt
-    budget exhausted or setup completed); the lazy mint must not recreate
-    it in the same process.
-    """
-
-    global _setup_token
-    with _TOKEN_STATE_LOCK:
-        if _setup_token_invalidated:
-            return None
-        if _setup_token is None:
-            _setup_token = secrets.token_urlsafe(32)
-            logger.warning("setup_token=%s", _setup_token)
-        return _setup_token
+    return _setup_auth.get_or_create_token()
 
 
 def setup_token_matches(provided: str | None) -> bool:
-    """Constant-time check of the ``X-Setup-Token`` header against memory."""
+    """Compatibility wrapper over :meth:`SetupAuthState.matches`."""
 
-    if not provided:
-        return False
-    with _TOKEN_STATE_LOCK:
-        stored = None if _setup_token_invalidated else _setup_token
-    if not stored:
-        return False
-    # Compare on encoded bytes: compare_digest rejects non-ASCII str,
-    # so a non-ASCII header must be a plain mismatch (403), never a 500.
-    return secrets.compare_digest(provided.strip().encode("utf-8"), stored.encode("utf-8"))
+    return _setup_auth.matches(provided)
 
 
 def invalidate_setup_token() -> None:
-    """Invalidate the per-boot token for the rest of this process.
+    """Compatibility wrapper over :meth:`SetupAuthState.invalidate`."""
 
-    Used when the failed-attempt budget is exhausted and on setup
-    completion: the value is dropped and re-minting is blocked until
-    restart, so a lazy ``get_or_create_setup_token`` in the same process
-    cannot immediately recreate a usable token.
-    """
-
-    global _setup_token, _setup_token_invalidated
-    with _TOKEN_STATE_LOCK:
-        _setup_token = None
-        _setup_token_invalidated = True
+    _setup_auth.invalidate()
 
 
 def reset_setup_token_state() -> None:
-    """Reset per-boot token state. Test-only: simulates a process restart.
+    """Compatibility wrapper over :meth:`SetupAuthState.reset_token`."""
 
-    Clears the minted token and the invalidation latch so the next
-    ``get_or_create_setup_token`` mints (and logs) a fresh token, exactly
-    as a restarted API process would. Production code must never call
-    this - in production only a real restart clears the state.
-    """
+    _setup_auth.reset_token()
 
-    global _setup_token, _setup_token_invalidated
-    with _TOKEN_STATE_LOCK:
-        _setup_token = None
-        _setup_token_invalidated = False
+
+def reset_setup_token_attempts() -> None:
+    """Compatibility wrapper over :meth:`SetupAuthState.reset_attempts`."""
+
+    _setup_auth.reset_attempts()
+
+
+def verify_setup_token(provided: str | None) -> bool:
+    """Compatibility wrapper over :meth:`SetupAuthState.verify`."""
+
+    return _setup_auth.verify(provided)
 
 
 def _stored_secret(config: Settings, *, access: bool) -> str | None:
@@ -241,46 +362,77 @@ class ModelDownloadState:
     error_code: str | None = None
 
 
-_model_download_state = ModelDownloadState()
-# Single-flight: held for the whole run; a second caller fails fast with
-# InvalidOperationError instead of queueing a duplicate multi-GB download.
-_model_download_lock = asyncio.Lock()
-# Threading guard checked before the asyncio lock: the sync completion
-# wrapper runs the download on per-thread loops, and this makes the
-# already-downloading rejection immediate and loop-independent.
-_model_download_guard = threading.Lock()
+class ModelDownloadProgress:
+    """Live progress of the model download run and its single-flight locks.
+
+    One object owns the in-memory state, the asyncio lock held for the
+    whole run (a second caller fails fast with InvalidOperationError
+    instead of queueing a duplicate multi-GB download) and the threading
+    admission guard checked before it (the sync completion wrapper runs
+    the download on per-thread loops, so the already-downloading
+    rejection stays immediate and loop-independent).
+    """
+
+    def __init__(self) -> None:
+        self.state = ModelDownloadState()
+        self.lock = asyncio.Lock()
+        self._guard = threading.Lock()
+
+    def snapshot(self) -> dict[str, Any]:
+        """Secret-free ``models_*`` status fields for the status payloads."""
+
+        state = self.state
+        return {
+            "models_state": state.status,
+            "models_total": state.total,
+            "models_done": state.done,
+            "models_current": state.current,
+            "models_error_code": state.error_code,
+        }
+
+    def reset(self) -> None:
+        """Reset progress to ``not_started`` (test isolation / fresh process)."""
+
+        state = self.state
+        state.status = "not_started"
+        state.total = 0
+        state.done = 0
+        state.current = None
+        state.error_code = None
+
+    def record(self, done: int, total: int, current: str | None) -> None:
+        state = self.state
+        state.status = "downloading"
+        state.done = done
+        state.total = total
+        state.current = current
+
+    def admit(self) -> bool:
+        """Non-blocking admission: False while a run already holds the guard."""
+
+        return self._guard.acquire(blocking=False)
+
+    def release(self) -> None:
+        self._guard.release()
+
+
+_model_download = ModelDownloadProgress()
 
 
 def model_download_snapshot() -> dict[str, Any]:
     """Secret-free ``models_*`` status fields for the status payloads."""
 
-    state = _model_download_state
-    return {
-        "models_state": state.status,
-        "models_total": state.total,
-        "models_done": state.done,
-        "models_current": state.current,
-        "models_error_code": state.error_code,
-    }
+    return _model_download.snapshot()
 
 
 def reset_model_download_state() -> None:
     """Reset progress to ``not_started`` (test isolation / fresh process)."""
 
-    state = _model_download_state
-    state.status = "not_started"
-    state.total = 0
-    state.done = 0
-    state.current = None
-    state.error_code = None
+    _model_download.reset()
 
 
 def _record_model_progress(done: int, total: int, current: str | None) -> None:
-    state = _model_download_state
-    state.status = "downloading"
-    state.done = done
-    state.total = total
-    state.current = current
+    _model_download.record(done, total, current)
 
 
 async def _run_model_download() -> None:
@@ -324,11 +476,12 @@ async def run_model_download() -> dict[str, Any]:
     ModelDownloadError (state ``failed``) on download/upload failure.
     """
 
-    if not _model_download_guard.acquire(blocking=False):
+    progress = _model_download
+    if not progress.admit():
         raise InvalidOperationError("model download already in progress")
     try:
-        async with _model_download_lock:
-            state = _model_download_state
+        async with progress.lock:
+            state = progress.state
             state.status = "downloading"
             state.total = len(ARTIFACTS)
             state.done = 0
@@ -350,9 +503,9 @@ async def run_model_download() -> dict[str, Any]:
             if state.total:
                 state.done = state.total
             state.current = None
-            return model_download_snapshot()
+            return progress.snapshot()
     finally:
-        _model_download_guard.release()
+        progress.release()
 
 
 # -------------------------------------------------------------------- status
@@ -1016,9 +1169,12 @@ def ensure_token_when_incomplete(config: Settings) -> str | None:
 __all__ = [
     "LOOPBACK_HOSTS",
     "S3_ERROR_CODES",
+    "SETUP_TOKEN_MAX_FAILED_ATTEMPTS",
+    "ModelDownloadProgress",
     "ModelDownloadState",
     "ModelDownloadStatus",
     "ModelProbeStore",
+    "SetupAuthState",
     "SetupProblem",
     "build_operator_facts",
     "build_s3_client",
@@ -1036,8 +1192,11 @@ __all__ = [
     "probe_bucket_model_count",
     "probe_s3_bucket",
     "reset_model_download_state",
+    "reset_setup_token_attempts",
     "reset_setup_token_state",
     "run_model_download",
+    "setup_auth_state",
     "setup_token_matches",
     "test_connection",
+    "verify_setup_token",
 ]
