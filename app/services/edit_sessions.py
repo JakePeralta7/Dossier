@@ -43,6 +43,7 @@ from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.edit_projects import EditProjectService
 from app.services.resources import ResourceService
+from app.services.track_refs import SourceSnapshot
 from app.services.workcache import managed_source_key
 from app.storage import (
     datasets_store as make_datasets_store,
@@ -274,7 +275,7 @@ class EditSessionService(BaseService):
 
         # Copy everything plain before releasing the read transaction: the size
         # HEADs below must not pin a pooled connection.
-        source_refs: list[_SourceRef] = []
+        source_refs: list[SourceSnapshot] = []
         for source in sources:
             # Bucket-backed: the master streams from the bucket (the API
             # never materializes); canonical spellings are the working-set
@@ -287,7 +288,7 @@ class EditSessionService(BaseService):
                     str(self._datasets_dir.joinpath(*PurePosixPath(source.path).parts))
                 )
             source_refs.append(
-                _SourceRef(
+                SourceSnapshot(
                     id=source.id,
                     kind=source.kind,
                     key=source.key,
@@ -601,22 +602,6 @@ class EditSessionService(BaseService):
                 )
             )
         return files
-
-
-@dataclass(frozen=True, slots=True)
-class _SourceRef:
-    """The plain source fields a session needs after the read transaction."""
-
-    id: UUID
-    kind: str
-    key: str
-    master_type: str
-    # The stored source path, its bucket key when the managed master lives in
-    # the bucket, and every canonical spelling a stored revision may embed for
-    # it (cache path and local path).
-    stored_path: str = ""
-    bucket_key: str | None = None
-    canonical_paths: tuple[str, ...] = ()
 
 
 def _media_name(session_id: str, number: int, key: str, master: Path) -> str:
