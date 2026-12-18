@@ -12,7 +12,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 from uuid import UUID
 
 from app.core.exceptions import (
@@ -30,6 +30,8 @@ from app.repositories.track import (
     SpeakerTurnRepository,
     TurnSpeakerEvidenceRepository,
 )
+from app.repositories.unit_of_work import UnitOfWork
+from app.services.paths import resolve_workspace_prefix
 from app.services.speaker_evidence import (
     ASD_CORROBORATION_FLOOR,
     MANUAL_CONFIDENCE,
@@ -60,6 +62,7 @@ from app.services.track_asd_math import (
 from app.services.track_faces_math import (
     _NormalisedDetection as _NormalisedDetection,
 )
+from app.services.track_reads import TrackReads
 from app.services.track_refs import (
     _is_number,
 )
@@ -70,9 +73,7 @@ from app.services.track_voice_math import (
     _window_dbfs as _window_dbfs,
 )
 from app.services.voiceprints import load_voiceprint_entries_from_store
-
-if TYPE_CHECKING:
-    from app.services.tracks import TrackService
+from app.storage.base import ObjectStore
 
 logger = logging.getLogger("dossier.tracks")
 
@@ -146,31 +147,10 @@ def _attempt_summary(decision: TurnDecision, absent: dict[str, str]) -> list[dic
 class TrackResolution:
     """Speaker-resolution write side: precedence chain, evidence rows, manual overrides."""
 
-    def __init__(self, host: TrackService) -> None:
-        self._host = host
-        self._uow = host._uow
-        self._store = host._store
-        self._cache = host._cache
-        self._datasets_dir = host._datasets_dir
-
-    async def refresh_speaker_resolution(self, episode_id: UUID) -> None:
-        """Best-effort re-resolution after an attribution-changing stage.
-
-        Voice embeddings, ASD scores and face assignments all change what
-        the resolution precedence chain would decide, and diarize runs
-        *before* embed_voices/detect_asd in the analyze pipeline --
-        without this tail the materialised attribution goes stale the
-        moment a later stage lands. Same boundary as the speaker audit:
-        a failure is logged and swallowed (prior materialised rows stay
-        in place) because the stage that already committed must not fail
-        for a downstream recompute. Re-resolution is idempotent and
-        never touches manual evidence rows.
-        """
-
-        try:
-            await self._host.resolve_speaker_turns(episode_id)
-        except Exception:
-            logger.exception("speaker resolution refresh failed for episode %s", episode_id)
+    def __init__(self, uow: UnitOfWork, *, reads: TrackReads, store: ObjectStore) -> None:
+        self._uow = uow
+        self._reads = reads
+        self._store = store
 
     async def resolve_speaker_turns(self, episode_id: UUID) -> SpeakerResolutionOutcome:
         """Resolve every turn of an episode to a person, with evidence.
@@ -184,9 +164,9 @@ class TrackResolution:
         transaction as the evidence rows.
         """
 
-        episode = await self._host._episode(episode_id)
-        sources = await self._host._sources(episode.id)
-        _root, prefix = await self._host._workspace_ref(episode, sources)
+        episode = await self._reads._episode(episode_id)
+        sources = await self._reads._sources(episode.id)
+        prefix = await resolve_workspace_prefix(self._store, episode, sources)
         turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
         run_id = new_uuid7()
         if not turns:
@@ -447,7 +427,7 @@ class TrackResolution:
     ) -> TurnSpeakerOverrideOutcome:
         """Write the operator's manual override for one turn, immediately."""
 
-        episode = await self._host._episode(episode_id)
+        episode = await self._reads._episode(episode_id)
         turn = await self._uow.repo(SpeakerTurnRepository).get(turn_id)
         if turn is None or turn.episode_id != episode.id:
             raise NotFoundError("SpeakerTurn", turn_id)
