@@ -34,14 +34,7 @@ from app.api.schemas.settings import (
 from app.api.schemas.setup import S3ConnectionTestOut
 from app.config import PERSISTED_ALL_FIELDS
 from app.core.exceptions import PreconditionRequiredError
-from app.core.settings_errors import (
-    SettingsConflictError,
-    SettingsKeyInvalidError,
-    SettingsKeyMissingError,
-    SettingsSecretUnavailableError,
-    SettingsStoreError,
-    SettingsValidationError,
-)
+from app.core.settings_errors import SettingsStoreError, SettingsValidationError
 from app.core.settings_registry import SETTINGS_SECTIONS, parse_etag_revision
 from app.services.settings import (
     BootstrapFact,
@@ -65,44 +58,16 @@ def _normalized_fields(fields: dict[str, str]) -> dict[str, str]:
 
 
 def _settings_error_response(request: Request, exc: SettingsStoreError) -> JSONResponse:
-    """Map coded settings-store errors onto the canonical ErrorOut envelope."""
+    """Render a coded settings-store error through its own HTTP mapping."""
 
-    if isinstance(exc, SettingsConflictError):
-        return problem_response(
-            request,
-            status=409,
-            code=exc.code,
-            detail="settings revision conflict",
-        )
-    if isinstance(exc, SettingsValidationError):
-        return problem_response(
-            request,
-            status=422,
-            code="ValidationError",
-            detail="settings validation failed",
-            fields=_normalized_fields(exc.fields),
-        )
-    if isinstance(exc, (SettingsKeyMissingError, SettingsKeyInvalidError)):
-        return problem_response(
-            request,
-            status=503,
-            code=exc.code,
-            detail="settings encryption key is not configured",
-        )
-    if isinstance(exc, SettingsSecretUnavailableError):
-        return problem_response(
-            request,
-            status=503,
-            code=exc.code,
-            detail="stored secret cannot be decrypted",
-        )
-    detail = (
-        "stored secret cannot be decrypted"
-        if exc.code
-        in {"settings_secret_unreadable", "settings_key_missing", "settings_key_invalid"}
-        else "settings store is unavailable"
+    fields = exc.api_fields
+    return problem_response(
+        request,
+        status=exc.status_code,
+        code=exc.api_code,
+        detail=exc.detail,
+        fields=_normalized_fields(fields) if fields else None,
     )
-    return problem_response(request, status=503, code=exc.code, detail=detail)
 
 
 def _actor(request: Request) -> str:
