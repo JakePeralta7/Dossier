@@ -1,10 +1,11 @@
 import { getCsrfToken } from "./csrf";
 import { ApiError, errorMessage } from "./errors";
+import type { ApiPath } from "./paths";
 import { notifyUnauthorized } from "./unauthorized";
 
 export interface UploadRequest {
   /** Same-origin API path; never a host path. */
-  path: string;
+  path: ApiPath;
   form: FormData;
   method?: "POST" | "PATCH";
   /** Upload percentage (0–100), fired only when the browser reports a total. */
@@ -59,7 +60,7 @@ export function uploadForm<T>({
     const cleanup = () => signal?.removeEventListener("abort", abort);
 
     xhr.open(method, path);
-    xhr.setRequestHeader("Accept", "application/json");
+    xhr.setRequestHeader("Accept", "application/problem+json, application/json");
     const csrfToken = getCsrfToken();
     if (csrfToken) {
       xhr.setRequestHeader("X-CSRF-Token", csrfToken);
