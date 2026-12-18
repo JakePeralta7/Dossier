@@ -19,9 +19,9 @@ from app.services.track_refs import (
     OVERLAP_MIN_S,
     VOICE_OVERLAP_WEIGHT,
     VOICE_WINDOW_SNAP_S,
-    _norm,
     _unit_array,
 )
+from app.services.vector_math import trimmed_weighted_centroid
 
 
 @dataclass(frozen=True, slots=True)
@@ -376,56 +376,33 @@ def _pool_voice_windows(
 ) -> _PooledVoice:
     """Robust trimmed quality-weighted mean of per-window unit vectors.
 
-    Each vector is unit-normalised first (weights are the per-window
-    quality factors from :func:`_voice_window_quality`). With at least
-    four windows, the ``floor(n / 4)`` windows whose cosine to the
-    (re-normalised) component-wise median vector is lowest are trimmed
-    (ties drop the earlier window first); a degenerate median (zero norm)
-    skips trimming rather than discarding the pool. The surviving weighted
-    mean is re-normalised to unit length. ``quality`` is
-    ``(Σq² / Σq) * evidence`` clamped to [0, 1], where ``q`` are the
-    surviving per-window quality factors and ``evidence`` is
-    :func:`_voice_evidence_factor` over the surviving speech duration:
-    the weighted-mean factor alone saturates at 1.0 for clean full-length
-    windows regardless of how little speech a cluster has, so the stored
-    quality must also retain how much evidence backs the centroid (the
-    consumption QMF-lite in ``IdentityService`` expects).
+    Each vector is unit-normalised first (weights are the per-window quality
+    factors). The trimmed pooling math is shared with the face path in
+    :func:`app.services.vector_math.trimmed_weighted_centroid`. ``quality`` is
+    ``(Σq² / Σq) * evidence`` clamped to [0, 1], where ``q`` are the surviving
+    per-window quality factors and ``evidence`` is
+    :func:`_voice_evidence_factor` over the surviving speech duration.
     """
 
     if len(vectors) != len(windows) or not vectors:
         raise ValueError("vectors and windows must be non-empty and aligned")
     units = tuple(_unit_array(vector) for vector in vectors)
     weights = [_voice_window_quality(window, window_s) for window in windows]
-    kept = list(range(len(units)))
-    if len(units) >= 4:
-        median = np.asarray(np.median(np.stack(units), axis=0), dtype=np.float64)
-        median_norm = float(np.linalg.norm(median))
-        if median_norm > 0.0 and math.isfinite(median_norm):
-            median_unit = median / median_norm
-            cosines = [float(unit @ median_unit) for unit in units]
-            drop_count = len(units) // 4
-            lowest = sorted(range(len(units)), key=lambda i: (cosines[i], i))[:drop_count]
-            kept = [index for index in kept if index not in set(lowest)]
-    total_weight = sum(weights[index] for index in kept)
-    if total_weight <= 0.0:
-        # Every kept window scored 0 (e.g. zero-duration at a 0 minimum);
-        # fall back to a plain mean so the centroid stays defined.
-        mean = np.asarray(np.mean([units[index] for index in kept], axis=0), dtype=np.float32)
+    pooled = trimmed_weighted_centroid(units, weights)
+    if pooled.total_weight <= 0.0:
         weighted_quality = 0.0
     else:
-        mean = np.asarray(
-            sum(weights[index] * units[index] for index in kept) / total_weight,
-            dtype=np.float32,
+        weighted_quality = (
+            sum(weights[index] * weights[index] for index in pooled.kept_indices)
+            / pooled.total_weight
         )
-        weighted_quality = sum(weights[index] * weights[index] for index in kept) / total_weight
     # Evidence amount: how much speech survived, saturating at four full
     # windows. The centroid/weights above are untouched by this factor.
-    surviving_speech_s = sum(max(0.0, windows[index].duration_s) for index in kept)
+    surviving_speech_s = sum(max(0.0, windows[index].duration_s) for index in pooled.kept_indices)
     quality = weighted_quality * _voice_evidence_factor(surviving_speech_s, window_s)
-    mean = (mean / _norm(mean)).astype(np.float32)
     return _PooledVoice(
-        vector=mean,
+        vector=pooled.vector,
         quality=min(1.0, max(0.0, float(quality))),
-        kept_indices=tuple(kept),
+        kept_indices=pooled.kept_indices,
         unit_vectors=units,
     )
