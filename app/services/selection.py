@@ -5,7 +5,9 @@ the captions would describe a different mix from the one the cut plays. Both
 call these helpers rather than keeping a private copy of the rule.
 
 The helpers only read ``id``, ``kind``, ``key`` and ``role``, so they accept an
-ORM row or a plain copy of one made before a read transaction ends.
+ORM row or a plain copy of one made before a read transaction ends. Kind
+comparisons are by value against :class:`SourceKind` (a ``StrEnum``), so a
+plain string row still matches the enum member.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from collections.abc import Sequence
 from typing import Protocol
 from uuid import UUID
 
+from app.core.enums import SourceKind
 from app.core.exceptions import InvalidOperationError
 
 
@@ -23,6 +26,9 @@ class ProgramSource(Protocol):
     @property
     def id(self) -> UUID: ...
 
+    # Deliberately str: ORM rows and pre-transaction copies can still be
+    # plain strings. Comparisons are by value against SourceKind (a StrEnum
+    # equals its string), never by identity.
     @property
     def kind(self) -> str: ...
 
@@ -37,7 +43,7 @@ def select_angles[T: ProgramSource](sources: Sequence[T]) -> list[T]:
     """Every angle by ``key`` then ``id``: an order that does not depend on the rows."""
 
     return sorted(
-        (source for source in sources if source.kind == "angle"),
+        (source for source in sources if source.kind == SourceKind.ANGLE),
         key=lambda source: (source.key, str(source.id)),
     )
 
@@ -55,7 +61,7 @@ def select_microphones[T: ProgramSource](sources: Sequence[T]) -> list[T]:
     """Every microphone file by ``key`` then ``id``."""
 
     return sorted(
-        (source for source in sources if source.kind == "mic"),
+        (source for source in sources if source.kind == SourceKind.MIC),
         key=lambda source: (source.key, str(source.id)),
     )
 
@@ -64,7 +70,7 @@ def select_mixes[T: ProgramSource](sources: Sequence[T]) -> list[T]:
     """Every program-mix source by ``key`` then ``id``."""
 
     return sorted(
-        (source for source in sources if source.kind == "mixed"),
+        (source for source in sources if source.kind == SourceKind.MIXED),
         key=lambda source: (source.key, str(source.id)),
     )
 

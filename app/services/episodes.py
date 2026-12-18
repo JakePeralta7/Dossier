@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from app.config import settings
-from app.core.enums import EpisodeStatus
+from app.core.enums import EpisodeStatus, SourceKind
 from app.core.exceptions import ConflictError, InvalidOperationError, NotFoundError
 from app.media.storage import UploadItem
 from app.models.episode import Episode
@@ -163,7 +163,7 @@ class EpisodeService(BaseService):
                 for row in fresh:
                     if row.id != target.id and row.kind == "mixed" and _is_synthesized_mix(row):
                         await self._uow.session.delete(row)
-            target.kind = kind
+            target.kind = SourceKind(kind)
             await self._uow.session.flush()
             await self._uow.session.refresh(target)
         return target

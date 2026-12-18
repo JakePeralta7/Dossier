@@ -29,6 +29,7 @@ from typing import cast
 
 import anyio
 
+from app.core.enums import SourceKind
 from app.media.mix_detect import detect_mix_streams
 from app.media.probe import AudioInfo, MediaError, ProbeResult, probe
 from app.media.storage import sha256_file, slugify
@@ -42,9 +43,12 @@ SPEC_NAME = "episode.toml"
 ANGLE_DIRS = ("angles", "cameras", "video")
 AUDIO_DIRS = ("audio", "mics", "audio/speakers")
 
-KIND_ANGLE = "angle"
-KIND_MIC = "mic"
-KIND_MIXED = "mixed"
+# Compatibility aliases: SourceKind is the one vocabulary, but existing
+# importers (and tests) still import these names. They are the enum members,
+# never a third set of strings.
+KIND_ANGLE = SourceKind.ANGLE
+KIND_MIC = SourceKind.MIC
+KIND_MIXED = SourceKind.MIXED
 
 ROLE_PROGRAM = "program"
 ROLE_ANGLE = "angle"
@@ -83,7 +87,7 @@ class BundlePathError(BundleError):
 class BundleSource:
     """One file the episode is made of, described without touching the database."""
 
-    kind: str
+    kind: SourceKind
     key: str
     path: Path
     relative_path: str
@@ -111,15 +115,15 @@ class Bundle:
 
     @property
     def angles(self) -> tuple[BundleSource, ...]:
-        return tuple(source for source in self.sources if source.kind == KIND_ANGLE)
+        return tuple(source for source in self.sources if source.kind == SourceKind.ANGLE)
 
     @property
     def mics(self) -> tuple[BundleSource, ...]:
-        return tuple(source for source in self.sources if source.kind == KIND_MIC)
+        return tuple(source for source in self.sources if source.kind == SourceKind.MIC)
 
     @property
     def mixed(self) -> tuple[BundleSource, ...]:
-        return tuple(source for source in self.sources if source.kind == KIND_MIXED)
+        return tuple(source for source in self.sources if source.kind == SourceKind.MIXED)
 
     @property
     def program(self) -> BundleSource | None:
@@ -197,7 +201,7 @@ def _from_file(path: Path, known_sha256: Mapping[Path, str] | None = None) -> Bu
     sources: list[BundleSource] = []
     warnings = list(result.warnings)
     if result.video is not None:
-        sources.append(_source(KIND_ANGLE, key, path, root, result, role=ROLE_PROGRAM))
+        sources.append(_source(SourceKind.ANGLE, key, path, root, result, role=ROLE_PROGRAM))
     if result.audio is None:
         warnings.append("no audio; supply the mix or the microphone files")
     elif len(result.audio_streams) > 1:
@@ -210,7 +214,7 @@ def _from_file(path: Path, known_sha256: Mapping[Path, str] | None = None) -> Bu
             stream = _program_audio_stream(result, video_index)
             sources.append(
                 _source(
-                    KIND_MIXED,
+                    SourceKind.MIXED,
                     _unique_key(f"{key}-mix", {key}),
                     path,
                     root,
@@ -221,7 +225,7 @@ def _from_file(path: Path, known_sha256: Mapping[Path, str] | None = None) -> Bu
     else:
         sources.append(
             _source(
-                KIND_MIXED,
+                SourceKind.MIXED,
                 _unique_key(f"{key}-mix", {key}),
                 path,
                 root,
@@ -261,7 +265,7 @@ def _from_scan(root: Path, known_sha256: Mapping[Path, str] | None = None) -> Bu
     for index, (path, result) in enumerate(angle_probes):
         key = _unique_key(_key(path.stem), angle_keys)
         role = ROLE_PROGRAM if index == program_position else ROLE_ANGLE
-        sources.append(_source(KIND_ANGLE, key, path, root, result, role=role))
+        sources.append(_source(SourceKind.ANGLE, key, path, root, result, role=role))
 
     if not videos:
         warnings.append("audio-only ingest; there is no picture to frame")
@@ -277,7 +281,7 @@ def _from_scan(root: Path, known_sha256: Mapping[Path, str] | None = None) -> Bu
                 stream = _program_audio_stream(result, None)
                 sources.append(
                     _source(
-                        KIND_MIXED,
+                        SourceKind.MIXED,
                         "mix",
                         path,
                         root,
@@ -316,7 +320,7 @@ def _from_scan(root: Path, known_sha256: Mapping[Path, str] | None = None) -> Bu
             stream = _program_audio_stream(program_result, video_index)
             sources.append(
                 _source(
-                    KIND_MIXED,
+                    SourceKind.MIXED,
                     "mix",
                     program_path,
                     root,
@@ -345,7 +349,7 @@ def _mic_sources(
     sources: list[BundleSource] = []
     for path, result in entries:
         key = _unique_key(_key(path.stem), keys)
-        sources.append(_source(KIND_MIC, key, path, root, result))
+        sources.append(_source(SourceKind.MIC, key, path, root, result))
     return sources
 
 
@@ -392,7 +396,7 @@ def _embedded_audio_sources(
         stream = next(item for item in streams if item.index == mix_index)
         sources.append(
             _source(
-                KIND_MIXED,
+                SourceKind.MIXED,
                 _unique_key(_mix_key(stream), keys),
                 path,
                 root,
@@ -405,7 +409,7 @@ def _embedded_audio_sources(
             continue
         sources.append(
             _source(
-                KIND_MIC,
+                SourceKind.MIC,
                 _unique_key(_mic_key(stream), keys),
                 path,
                 root,
@@ -413,7 +417,7 @@ def _embedded_audio_sources(
                 stream_index=stream.index,
             )
         )
-    mics = ", ".join(source.key for source in sources if source.kind == KIND_MIC)
+    mics = ", ".join(source.key for source in sources if source.kind == SourceKind.MIC)
     if mics:
         warnings.append(
             f"{len(sources) - (1 if mix_index is not None else 0)} microphone streams in {path.name}: {mics}"
@@ -495,7 +499,7 @@ def _angle_specs(root: Path, items: list[dict[str, object]]) -> list[BundleSourc
         result = probe(path)
         if result.video is None:
             raise BundleError(f"{SPEC_NAME}: angle {key!r} has no video stream: {path.name}")
-        sources.append(_source(KIND_ANGLE, key, path, root, result, role=role))
+        sources.append(_source(SourceKind.ANGLE, key, path, root, result, role=role))
     return sources
 
 
@@ -535,7 +539,7 @@ def _audio_specs(root: Path, items: list[dict[str, object]]) -> list[BundleSourc
                 )
         sources.append(
             _source(
-                KIND_MIC,
+                SourceKind.MIC,
                 _key(speaker),
                 path,
                 root,
@@ -734,7 +738,7 @@ def _display(root: Path, path: Path) -> str:
 
 
 def _source(
-    kind: str,
+    kind: SourceKind,
     key: str,
     path: Path,
     root: Path,
@@ -745,7 +749,7 @@ def _source(
 ) -> BundleSource:
     # Only an angle carries picture metadata. A microphone source may point at
     # the same container as an angle, but it is an audio stream.
-    video = result.video if kind == KIND_ANGLE else None
+    video = result.video if kind == SourceKind.ANGLE else None
     audio = result.audio
     try:
         relative = path.relative_to(root).as_posix()
