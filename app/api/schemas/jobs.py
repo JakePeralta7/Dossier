@@ -9,8 +9,15 @@ from uuid import UUID
 from pydantic import Field, field_validator
 
 from app.api.schemas.common import APIModel
+from app.core.enums import JobStatus as CoreJobStatus
 
-JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
+JobStatus = Literal[
+    CoreJobStatus.QUEUED,
+    CoreJobStatus.RUNNING,
+    CoreJobStatus.SUCCEEDED,
+    CoreJobStatus.FAILED,
+    CoreJobStatus.CANCELLED,
+]
 
 
 class JobCreate(APIModel):
