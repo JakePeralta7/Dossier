@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.config import PERSISTED_FIELDS, PERSISTED_SECRET_FIELDS, Settings, settings
-from app.core.settings_crypto import decrypt_secret, derive_fernet_key, encrypt_secret
+from app.core.settings_crypto import derive_fernet_key, encrypt_secret
 from app.core.settings_errors import (
     SettingsConflictError,
     SettingsKeyMissingError,
@@ -29,11 +29,13 @@ from app.core.settings_legacy import gather_legacy_sources
 from app.core.settings_runtime import (
     PersistedSnapshot,
     apply_snapshot_to_settings,
+    assemble_snapshot,
     cached_snapshot_for,
     filter_valid_legacy_values,
     legacy_import_attempted,
     mark_legacy_import_attempted,
     remember_snapshot,
+    require_marker,
     serialize_persisted_values,
     validate_persisted_values,
 )
@@ -62,25 +64,6 @@ class LegacyImportResult:
     problems: tuple[str, ...] = ()
 
 
-def _coerce_datetime(value: Any) -> datetime:
-    if isinstance(value, datetime):
-        if value.tzinfo is None:
-            return value.replace(tzinfo=UTC)
-        return value.astimezone(UTC)
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            raise SettingsValidationError({"setup_completed_at": "invalid value"})
-        try:
-            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        except ValueError:
-            raise SettingsValidationError({"setup_completed_at": "invalid value"}) from None
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=UTC)
-        return parsed.astimezone(UTC)
-    raise SettingsValidationError({"setup_completed_at": "invalid value"})
-
-
 class SettingsStoreService(BaseService):
     def __init__(self, uow: Any, *, config: Settings | None = None) -> None:
         super().__init__(uow)
@@ -97,33 +80,11 @@ class SettingsStoreService(BaseService):
         raw_values: Mapping[str, Any],
         raw_secrets: Mapping[str, str],
     ) -> PersistedSnapshot:
-        config = self._config
-        filtered_values = {
-            name: raw_values[name] for name in raw_values if name in PERSISTED_FIELDS
-        }
-        normalized = validate_persisted_values(filtered_values, base=config)
-        secret_keys: set[str] = set()
-        secrets: dict[str, str] = {}
-        secret_errors: dict[str, str] = {}
-        for key, ciphertext in raw_secrets.items():
-            if key not in PERSISTED_SECRET_FIELDS:
-                continue
-            secret_keys.add(key)
-            try:
-                plaintext = decrypt_secret(config.settings_key, ciphertext)
-            except SettingsStoreError as exc:
-                secret_errors[key] = exc.code
-                continue
-            if not plaintext:
-                secret_errors[key] = "settings_secret_unreadable"
-                continue
-            secrets[key] = plaintext
-        return PersistedSnapshot(
+        return assemble_snapshot(
+            self._config,
+            values=raw_values,
+            secrets=raw_secrets,
             revision=revision,
-            values=normalized,
-            secrets=secrets,
-            secret_keys=frozenset(secret_keys),
-            secret_errors=secret_errors,
             setup_completed_at=setup_completed_at,
             legacy_imported_at=legacy_imported_at,
             updated_at=updated_at,
@@ -255,7 +216,7 @@ class SettingsStoreService(BaseService):
             imported_marker = False
             if sources.setup_completed_at and state.setup_completed_at is None:
                 try:
-                    marker = _coerce_datetime(sources.setup_completed_at)
+                    marker = require_marker(sources.setup_completed_at)
                 except SettingsValidationError:
                     problems.append("legacy setup_completed_at is invalid")
                     logger.warning("legacy setup_completed_at is invalid; skipped")
@@ -359,7 +320,7 @@ class SettingsStoreService(BaseService):
         marker_value: datetime | None | object = _UNSET
         if setup_completed_at is not _UNSET:
             marker_value = (
-                None if setup_completed_at is None else _coerce_datetime(setup_completed_at)
+                None if setup_completed_at is None else require_marker(setup_completed_at)
             )
         async with self._uow.transaction():
             state_repo = self._uow.repo(SettingsStateRepository)

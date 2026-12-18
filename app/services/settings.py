@@ -31,7 +31,7 @@ from app.core.settings_errors import (
     SettingsValidationError,
 )
 from app.core.settings_registry import SETTING_FIELDS, etag_for_revision
-from app.core.settings_runtime import serialize_persisted_values
+from app.core.settings_runtime import resolve_stored_secret, serialize_persisted_values
 from app.services.base import BaseService
 from app.services.settings_store import SettingsStoreService
 
@@ -330,16 +330,17 @@ class SettingsService(BaseService):
                 return posted.strip()
             # Blank/omitted: use the stored secret; fail closed if it cannot
             # be decrypted, mirroring setup completion error semantics.
-            error = snapshot.secret_errors.get(name)
-            if error:
-                if error == "settings_key_missing":
-                    raise SettingsKeyMissingError()
-                raise SettingsStoreError("stored secret cannot be decrypted", code=error)
-            raw = getattr(cfg, name, None)
-            getter = getattr(raw, "get_secret_value", None)
-            if callable(getter):
-                return str(getter()).strip()
-            return str(raw or "").strip()
+            state = resolve_stored_secret(
+                cfg,
+                name,
+                secret_keys=snapshot.secret_keys,
+                secret_errors=snapshot.secret_errors,
+            )
+            if state.error == "settings_key_missing":
+                raise SettingsKeyMissingError()
+            if state.error:
+                raise SettingsStoreError("stored secret cannot be decrypted", code=state.error)
+            return state.value
 
         merged_endpoint = resolve_text(endpoint_url, cfg.s3_endpoint_url)
         merged_bucket = resolve_text(bucket, cfg.s3_bucket)
