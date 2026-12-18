@@ -1,15 +1,9 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
-import {
-  EPISODE_ID,
-  makeMatch,
-  makePerson,
-  makeTurn,
-  PERSON_ID,
-} from "../../test/fixtures";
+import { EPISODE_ID, makeMatch, makePerson, makeTurn, PERSON_ID } from "../../test/fixtures";
 import { createTestQueryClient, TestQueryProvider } from "../../test/query";
 import { serveReviewApi } from "../../test/review-api";
 import { server } from "../../test/server";
@@ -46,10 +40,7 @@ function renderCaseFile({
   };
 }
 
-async function waitForCase(
-  result: { current: MappingCaseFile },
-  subjectCount = 1,
-): Promise<void> {
+async function waitForCase(result: { current: MappingCaseFile }, subjectCount = 1): Promise<void> {
   await waitFor(() => {
     expect(result.current.subjects).toHaveLength(subjectCount);
     expect(result.current.selectedCluster).not.toBeNull();
@@ -85,10 +76,14 @@ describe("useMappingCaseFile", () => {
     await waitForCase(result, 2);
 
     act(() => result.current.updateDraft("SPEAKER_00", { personId: PERSON_ID }));
-    // SPEAKER_01 stops being a live cluster before the reload lands.
+    // SPEAKER_01 stops being a live cluster (no turn, no match row) before
+    // the reload lands.
     server.use(
       http.get("/api/episodes/:id/turns", () =>
         HttpResponse.json({ items: [turnA], total: 1, limit: 500, offset: 0 }),
+      ),
+      http.get("/api/episodes/:id/matches", () =>
+        HttpResponse.json([makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })]),
       ),
     );
     await act(async () => {
