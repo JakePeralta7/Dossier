@@ -144,7 +144,7 @@ class TrackService(BaseService):
         self._asd = TrackAsd(self)
         self._face_embed = TrackFaceEmbed(self)
         self._resolution = TrackResolution(uow, reads=self._reads, store=self._store)
-        self._audio = TrackAudio(self)
+        self._audio = TrackAudio(store=self._store, cache=self._cache)
 
     # -- patched-global seams ----------------------------------------------
     # Tests monkeypatch module-level names in this module with string
