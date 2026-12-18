@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { routeFeatures } from "./features";
 import {
+  focusOnMountFor,
   hasActiveJobs,
   matchRouteFeature,
   navFeatures,
@@ -127,6 +128,17 @@ describe("route registry contract", () => {
     expect(matchRouteFeature(routeFeatures, "/episodes/abc-123/mapping")?.id).toBe("mapping");
     expect(matchRouteFeature(routeFeatures, "/episodes/abc-123/editor")?.id).toBe("editor");
     expect(matchRouteFeature(routeFeatures, "/shows/abc-123/unknown")).toBeUndefined();
+  });
+
+  it("resolves the declared focus policy for each route path", () => {
+    expect(focusOnMountFor(routeFeatures, "/jobs")).toBe("heading");
+    expect(focusOnMountFor(routeFeatures, "/episodes/abc/mapping")).toBe("heading");
+    expect(focusOnMountFor(routeFeatures, "/unknown/path")).toBe("heading");
+    for (const feature of routeFeatures) {
+      expect(focusOnMountFor(routeFeatures, feature.path), feature.id).toBe(
+        feature.a11y.focusOnMount,
+      );
+    }
   });
 
   it("keeps page modules out of route descriptor static imports", () => {
