@@ -396,38 +396,44 @@ logs above are collector-ready if that ruling changes.
 
 ## API errors
 
-Every failing API response has one frozen shape, `ErrorOut`
-(`app/api/schemas/errors.py`): `{"code": str, "detail": str, "fields"?: {str: str}}`,
-served as `application/json`. `code` is a stable machine-readable string and
-`detail` is always a string (a non-string `HTTPException` detail is JSON-encoded,
-sorted keys, into that string). `fields` is **omitted, not null**, when there is
-nothing to add (see `_payload` in `app/api/errors.py`); on the wire it appears only
-on validation-shaped failures and maps a flattened request location (`title`,
-`items.0.name`, or `request` for a non-object body) to the first message reported
-for it. The OpenAPI `ErrorOut` schema types the same members (`code` and `detail`
-required; `fields` optional), and routers document only the statuses a route can
-really produce with `responses=errors(...)`, so `schema.d.ts` types every error as
-`ErrorOut`.
+Every failing API response uses `ErrorOut` (`app/api/schemas/errors.py`), an
+RFC 9457 problem document served as `application/problem+json`
+(`application/json` stays accepted by clients):
+`{"type": "about:blank", "title": str, "status": int, "detail": str,
+"instance"?: str, "code": str, "request_id"?: str, "errors"?: [{field, code,
+detail}], "fields"?: {str: str}}`.
 
-RFC 9457 members (`type`, `title`, `status`, `instance`, ...) are deliberately
-**not** emitted: the house envelope stays frozen until the estate-wide flip, when
-they would be added for every service at once behind the clients' dual-read.
+`code` is a stable machine-readable string and `detail` is always a string (a
+non-string `HTTPException` detail is JSON-encoded, sorted keys, into that
+string). `title` is the HTTP status phrase and `status` matches the response
+status. `instance` is the request path when it is known, and `request_id` is
+the `X-Request-ID` correlation id when one is bound. On validation failures
+`errors` lists one entry per request location with the validator's code, while
+the legacy `fields` map (omitted, not null, when empty) maps a flattened
+location (`title`, `items.0.name`, or `request` for a non-object body) to the
+first message reported for it. `fields` is deprecated in favour of `errors`
+and stays additive until its consumers migrate. The OpenAPI `ErrorOut` schema
+types the same members, documents both media types, and routers document only
+the statuses a route can really produce with `responses=errors(...)`, so
+`schema.d.ts` types every error as `ErrorOut`.
 
 ### Producers
 
 | Producer | Body / content-type | HTTP codes | Verdict |
 | --- | --- | --- | --- |
-| `domain_error_handler` (`app/api/errors.py`) via `_payload` | `{code: <DomainError subclass name>, detail}` / `application/json` | The exception's own status (`401/404/409/413/415/416/422/500/501` per `app/core/exceptions.py`) | Conforms |
-| `unknown_registration_handler` (`app/api/errors.py`) | `{code: "UnknownRegistration", detail}` | `422` | Conforms |
-| `http_exception_handler` (`app/api/errors.py`) | `{code: "HTTPError", detail}` preserving status and headers | Passthrough (any) | Conforms |
-| `validation_error_handler` (`app/api/errors.py`) | `{code: "ValidationError", detail: "request validation failed", fields: {dotted loc: first msg}}` | `422` | Conforms |
-| `internal_error_handler` (`app/api/errors.py`) | Fixed `{code: "InternalError", detail: "internal server error"}`; traceback logged server-side, never in the body | `500` | Conforms |
+| `domain_error_handler` (`app/api/errors.py`) via `problem_payload` | Canonical members + `{code: <DomainError subclass name>}` / `application/problem+json` | The exception's own status (`401/404/409/413/415/416/422/500/501` per `app/core/exceptions.py`) | Conforms |
+| `unknown_registration_handler` (`app/api/errors.py`) | Canonical + `{code: "UnknownRegistration"}` | `422` | Conforms |
+| `http_exception_handler` (`app/api/errors.py`) | Canonical + `{code: "HTTPError"}`, preserving status and headers | Passthrough (any) | Conforms |
+| `validation_error_handler` (`app/api/errors.py`) | Canonical + `{code: "ValidationError", detail: "request validation failed", errors: [{field, code, detail}], fields: {dotted loc: first msg}}` | `422` | Conforms |
+| `internal_error_handler` (`app/api/errors.py`) | Canonical + `{code: "InternalError", detail: "internal server error"}`; traceback logged server-side, never in the body | `500` | Conforms |
 | Raised `HTTPException`s (routers in `app/api/setup.py`, `episodes.py`, `edits.py`, `resources.py`, `app/main.py`; plus FastAPI/Starlette routing `404`/`405`, including the disabled docs/OpenAPI URLs) | Enveloped by `http_exception_handler` above | `400/403/404/422/428/503` at the sites; passthrough in general | Conforms |
-| `TrustedHostMiddleware` (`app/api/middleware.py`) | `{code: "InvalidHost", detail: "untrusted host header"}` / `application/json`, sent as raw ASGI outside the exception handlers | `400` (WebSocket: close `1008`, no body) | Conforms |
-| `SetupGateMiddleware` (`app/api/middleware.py`) | `{code: "setup_required", detail}` (two fixed details), or `{code: "HTTPError", detail: "Not Found"}` for `/setup/*` after completion | `503`, `404` (WebSocket: close `1013`/`1008`, no body) | Conforms |
-| `RequestIdMiddleware` (`app/api/middleware.py`) unhandled-exception fallback | Byte-identical fixed `InternalError` body / `application/json`; the exception still propagates (the response has started, so no second body is sent) | `500` | Conforms |
-| `MediaFileResponse` (`app/api/responses.py`) 416 interception and `_range_not_satisfiable` (store-backed sibling) | `{code: "RangeNotSatisfiable", detail: "requested byte range not satisfiable"}` / `application/json`, `Content-Range` preserved/set | `416` | Conforms. Note the domain path to the same condition (`StorageRangeNotSatisfiableError`) answers `416` with `code` = the class name via the domain handler - same shape, different code string by path |
-| `_problem_response` (`app/api/setup.py`, for `SetupProblem` from `app/services/setup.py`: setup completion and model download) | `{code: "ValidationError"\|"HTTPError", detail[, fields][, error_code]}`, `fields` omitted when empty | `422`/`503` passthrough | **Deviation (filed, not fixed here):** the extra `error_code` member is not in `ErrorOut`/the OpenAPI schema those routes document. No web consumer reads `error_code` from an error body (the client's `error_code` reads are success-body members); the value also rides inside `detail` text. Dropping it (or folding it into the estate flip) is a follow-up, because any change here is a contract change first, not a cleanup |
+| `TrustedHostMiddleware` (`app/api/middleware.py`) | Canonical + `{code: "InvalidHost", detail: "untrusted host header"}` / `application/problem+json`, sent as raw ASGI outside the exception handlers | `400` (WebSocket: close `1008`, no body) | Conforms |
+| `SetupGateMiddleware` (`app/api/middleware.py`) | Canonical + `{code: "setup_required", detail}` (two fixed details), or `{code: "HTTPError", detail: "Not Found"}` for `/setup/*` after completion | `503`, `404` (WebSocket: close `1013`/`1008`, no body) | Conforms |
+| `RequestIdMiddleware` (`app/api/middleware.py`) unhandled-exception fallback | Canonical + `{code: "InternalError", request_id: <bound id>}` / `application/problem+json`; the exception still propagates (the response has started, so no second body is sent) | `500` | Conforms |
+| `MediaFileResponse` (`app/api/responses.py`) 416 interception and `_range_not_satisfiable` (store-backed sibling) | Canonical + `{code: "RangeNotSatisfiable", detail: "requested byte range not satisfiable"}` / `application/problem+json`, `Content-Range` preserved/set | `416` | Conforms. Note the domain path to the same condition (`StorageRangeNotSatisfiableError`) answers `416` with `code` = the class name via the domain handler - same shape, different code string by path |
+| `_problem_response` (`app/api/setup.py`, for `SetupProblem` from `app/services/setup.py`: setup completion and model download) | Canonical + `{code: "ValidationError"\|"HTTPError", detail[, errors][, fields][, error_code]}`, `fields` omitted when empty | `422`/`503` passthrough | Conforms. `error_code` stays additive (it is not in `ErrorOut`) and is deprecated with `fields`; no web consumer reads it from an error body (the client's `error_code` reads are success-body members) and the value also rides inside `detail` text |
+| OIDC callback/logout error paths (`app/api/auth.py`) | Canonical + `{code: <AuthRouteError code or "auth_unavailable">}` / `application/problem+json` | The route's own status / `503` | Conforms |
+| `_settings_error_response` (`app/api/settings.py`) | Canonical + coded settings-store errors; `ValidationError` keeps the legacy `fields` map | `409/422/503` | Conforms |
 | `/health` and `/readyz` (`app/api/health.py`) | Canonical `{status, checks}` (+ frozen legacy superset fields on the setup/S3 paths), `Cache-Control: no-store` | `200`/`503` | Out of the envelope by design (DT2 canonical health contract, separate from `ErrorOut`) |
 
 Two related paths are conforming by construction rather than by a body of their
@@ -440,11 +446,10 @@ handler is enveloped above (the web client's `400 ... parsing the body` string
 match in `upload.ts` is legacy tolerance, not a current producer). WebSocket
 endpoints emit no HTTP error body at all (gate closes and a clean close from
 `app/api/websocket.py` are transport-level signals). The known consumers are the
-web client's dual-read (`ApiError` in `web/src/api/errors.ts`, deriving
-`code`/`detail`/`fields` additively and tolerating extra members), the editor
-session's save-error detail reader (`body.detail`, else `body.code`), and the
-upload path (`ApiError` + `errorMessage`).
-
+web client's dual-read (`ApiError` in `web/src/api/errors.ts`, deriving the
+canonical members plus the legacy `code`/`detail`/`fields` and tolerating extra
+members), the editor session's save-error detail reader (`body.detail`, else
+`body.code`), and the upload path (`ApiError` + `errorMessage`).
 ### OpenAPI breaking-change gate (oasdiff)
 
 CI runs upstream oasdiff against the exported OpenAPI document so an
@@ -627,7 +632,7 @@ Compose is the only runtime (see [infra.md](infra.md)). DT10 close-out:
   startup warning names missing setting names only. Endpoints:
   `GET /api/auth/session`, `GET /api/auth/oidc/login?next=`,
   `GET /api/auth/oidc/callback`, `POST /api/auth/logout` (204), with the
-  house `{code, detail}` error envelope.
+  canonical `ErrorOut` error envelope (see API errors above).
 - **Consequences.** Default LAN behavior and the DD1 bind are unchanged;
   enabling OIDC is the documented hardening path before untrusted
   exposure. Any admitted user has full application access (no roles in

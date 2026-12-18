@@ -1,14 +1,23 @@
 import type { ApiErrorBody } from "./types";
 
+/** One field-level failure from the canonical envelope's `errors` array. */
+export interface ApiFieldError {
+  field: string;
+  code: string;
+  detail: string;
+}
+
 /**
  * A failed API response carrying its HTTP status and decoded error envelope.
  *
- * Additive dual-read (DT5): code, detail and fields are derived from the
- * house {code, detail, fields?} envelope when the body carries one, so
- * existing constructions (status/body/message) keep working unchanged.
- * Client-side failures (timeout/network, status 0) pass an explicit code;
- * their detail holds that machine code while message stays the plain
- * operator sentence consumers display.
+ * Dual-read: the canonical RFC 9457 members (type/title/detail), Dossier's
+ * stable code, request_id and the field-error array are decoded when the
+ * body carries them, and the legacy shapes ({code, detail, fields?} or a
+ * bare message) keep working unchanged. `fields` is the legacy map: it is
+ * read when present and otherwise derived from `errors`. Client-side
+ * failures (timeout/network, status 0) pass an explicit code; their detail
+ * holds that machine code while message stays the plain operator sentence
+ * consumers display.
  */
 export class ApiError extends Error {
   status: number;
@@ -17,7 +26,15 @@ export class ApiError extends Error {
   code?: string;
   /** Raw envelope detail (or message) when present; the client-side code for status-0 failures. */
   detail?: string;
-  /** Per-field validation messages from the envelope, when present. */
+  /** RFC 9457 problem type URI (canonical envelope; defaults to about:blank server-side). */
+  type?: string;
+  /** RFC 9457 short human-readable summary from the canonical envelope. */
+  title?: string;
+  /** Request correlation id (canonical envelope), when the server bound one. */
+  requestId?: string;
+  /** Canonical field-level errors, when the envelope carries them. */
+  errors?: ApiFieldError[];
+  /** Legacy per-field validation messages (derived from errors when absent). */
   fields?: Record<string, string>;
   /**
    * Original failure behind a client-side (status 0) error: the fetch or
@@ -32,11 +49,29 @@ export class ApiError extends Error {
     this.body = body;
     if (body && typeof body === "object") {
       const record = body as Record<string, unknown>;
+      if (typeof record.type === "string" && record.type) this.type = record.type;
+      if (typeof record.title === "string" && record.title) this.title = record.title;
       if (typeof record.code === "string" && record.code) this.code = record.code;
       if (typeof record.detail === "string") this.detail = record.detail;
       else if (typeof record.message === "string") this.detail = record.message;
+      if (typeof record.request_id === "string" && record.request_id) {
+        this.requestId = record.request_id;
+      }
+      if (Array.isArray(record.errors)) {
+        const parsed = record.errors.filter(
+          (entry): entry is ApiFieldError =>
+            !!entry &&
+            typeof entry === "object" &&
+            typeof (entry as Record<string, unknown>).field === "string" &&
+            typeof (entry as Record<string, unknown>).code === "string" &&
+            typeof (entry as Record<string, unknown>).detail === "string",
+        );
+        if (parsed.length > 0) this.errors = parsed;
+      }
       if (record.fields && typeof record.fields === "object" && !Array.isArray(record.fields)) {
         this.fields = record.fields as Record<string, string>;
+      } else if (this.errors) {
+        this.fields = Object.fromEntries(this.errors.map((item) => [item.field, item.detail]));
       }
     }
     if (code !== undefined) {
@@ -105,6 +140,15 @@ export function operatorMessage(message: string): string {
 export function errorMessage(body: unknown, fallback: string): string {
   if (body && typeof body === "object") {
     const record = body as Partial<ApiErrorBody> & Record<string, unknown>;
+    // Canonical errors are authoritative; the legacy fields map is the
+    // fallback for responses from an older server.
+    if (Array.isArray(record.errors)) {
+      const messages = record.errors
+        .map((entry) => (entry && typeof entry === "object" ? entry.detail : undefined))
+        .filter((value): value is string => typeof value === "string" && value.length > 0)
+        .map((value) => operatorMessage(value));
+      if (messages.length > 0) return messages.join("; ");
+    }
     if (record.fields && typeof record.fields === "object") {
       const messages = Object.values(record.fields)
         .filter((value): value is string => typeof value === "string")
@@ -112,6 +156,7 @@ export function errorMessage(body: unknown, fallback: string): string {
       if (messages.length > 0) return messages.join("; ");
     }
     if (typeof record.detail === "string") return operatorMessage(record.detail);
+    if (typeof record.title === "string") return operatorMessage(record.title);
     if (typeof record.message === "string") return operatorMessage(record.message);
   }
   return fallback;

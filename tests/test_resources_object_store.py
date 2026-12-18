@@ -261,7 +261,7 @@ async def test_resource_file_and_thumb_served_from_the_store(
     unsatisfiable = await client.get(url, headers={"Range": f"bytes={len(body)}-"})
     assert unsatisfiable.status_code == 416
     assert unsatisfiable.headers["content-range"] == f"bytes */{len(body)}"
-    assert unsatisfiable.headers["content-type"] == "application/json"
+    assert unsatisfiable.headers["content-type"] == "application/problem+json"
     error = unsatisfiable.json()
     assert error["code"] == "RangeNotSatisfiable"
     assert error["detail"] == "requested byte range not satisfiable"

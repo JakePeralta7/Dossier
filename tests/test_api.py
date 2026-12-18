@@ -35,6 +35,11 @@ def assert_error(response: Response, status: int, code: str | None = None) -> Er
 
     assert response.status_code == status, response.text
     error = ErrorOut.model_validate(response.json())
+    # Canonical members are authoritative for every handled error.
+    assert error.type == "about:blank"
+    assert error.title
+    assert error.status == status
+    assert error.instance is not None
     if code is not None:
         assert error.code == code
     return error
@@ -87,6 +92,23 @@ async def test_show_routes(client: AsyncClient) -> None:
 
     missing = await client.get("/api/shows/01a251e0-0000-7000-8000-000000000000")
     assert missing.status_code == 404
+
+
+async def test_validation_errors_use_the_canonical_envelope(client: AsyncClient) -> None:
+    response = await client.post("/api/shows", json={}, headers={"X-Request-ID": "corr-validation"})
+
+    assert response.status_code == 422
+    assert response.headers["content-type"] == "application/problem+json"
+    body = response.json()
+    error = ErrorOut.model_validate(body)
+    assert error.code == "ValidationError"
+    assert error.title
+    assert error.status == 422
+    assert error.instance == "/api/shows"
+    assert error.request_id == "corr-validation"
+    # The legacy map stays additive while canonical errors are authoritative.
+    assert error.fields and error.errors
+    assert {item.field for item in error.errors} == set(error.fields)
 
 
 async def test_person_and_episode_routes(client: AsyncClient) -> None:

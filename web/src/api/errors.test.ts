@@ -157,3 +157,51 @@ describe("ApiError dual-read fields", () => {
     expect(error.cause).toBe(cause);
   });
 });
+
+describe("canonical problem envelope", () => {
+  const canonical = {
+    type: "about:blank",
+    title: "Unprocessable Entity",
+    status: 422,
+    detail: "request validation failed",
+    instance: "/api/shows",
+    code: "ValidationError",
+    request_id: "corr-123",
+    errors: [{ field: "name", code: "missing", detail: "Field required" }],
+  };
+
+  it("decodes the canonical members and derives the legacy fields map", () => {
+    const error = new ApiError(422, "Field required", canonical);
+    expect(error.type).toBe("about:blank");
+    expect(error.title).toBe("Unprocessable Entity");
+    expect(error.code).toBe("ValidationError");
+    expect(error.detail).toBe("request validation failed");
+    expect(error.requestId).toBe("corr-123");
+    expect(error.errors).toEqual([{ field: "name", code: "missing", detail: "Field required" }]);
+    expect(error.fields).toEqual({ name: "Field required" });
+  });
+
+  it("keeps reading the legacy fields map when there is no errors array", () => {
+    const error = new ApiError(422, "is required", {
+      code: "ValidationError",
+      detail: "request validation failed",
+      fields: { name: "is required" },
+    });
+    expect(error.errors).toBeUndefined();
+    expect(error.fields).toEqual({ name: "is required" });
+  });
+
+  it("prefers canonical field errors, then legacy fields, then detail and title", () => {
+    expect(errorMessage(canonical, "fallback")).toBe("Field required");
+    expect(
+      errorMessage({ detail: "request validation failed", fields: { name: "is required" } }, "f"),
+    ).toBe("is required");
+    expect(errorMessage({ detail: "job not found" }, "fallback")).toBe("job not found");
+    expect(errorMessage({ title: "Not Found" }, "fallback")).toBe("Not Found");
+  });
+
+  it("still accepts a bare legacy message and the fallback", () => {
+    expect(errorMessage({ message: "boom" }, "fallback")).toBe("boom");
+    expect(errorMessage("bare text", "fallback")).toBe("fallback");
+  });
+});

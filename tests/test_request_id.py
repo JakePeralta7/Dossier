@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import uuid
 from types import SimpleNamespace
@@ -156,7 +157,13 @@ async def test_id_echoed_on_pre_setup_gated_response(
     response = await client.get("/api/shows", headers={"X-Request-ID": "corr-gated"})
 
     assert response.status_code == 503
-    assert response.json()["code"] == "setup_required"
+    body = response.json()
+    assert body["code"] == "setup_required"
+    assert body["type"] == "about:blank"
+    assert body["title"] == "Service Unavailable"
+    assert body["status"] == 503
+    assert body["instance"] == "/api/shows"
+    assert body["request_id"] == "corr-gated"
     assert response.headers["x-request-id"] == "corr-gated"
 
 
@@ -167,7 +174,11 @@ async def test_id_echoed_on_trusted_host_rejection(client: AsyncClient) -> None:
     )
 
     assert response.status_code == 400
-    assert response.json()["code"] == "InvalidHost"
+    body = response.json()
+    assert body["code"] == "InvalidHost"
+    assert body["title"] == "Bad Request"
+    assert body["status"] == 400
+    assert body["request_id"] == "corr-host"
     assert response.headers["x-request-id"] == "corr-host"
 
 
@@ -175,7 +186,12 @@ async def test_id_echoed_on_404_error_response(client: AsyncClient) -> None:
     response = await client.get("/no-such-path", headers={"X-Request-ID": "corr-404"})
 
     assert response.status_code == 404
-    assert response.json()["code"] == "HTTPError"
+    body = response.json()
+    assert body["code"] == "HTTPError"
+    assert body["title"] == "Not Found"
+    assert body["status"] == 404
+    assert body["instance"] == "/no-such-path"
+    assert body["request_id"] == "corr-404"
     assert response.headers["x-request-id"] == "corr-404"
 
 
@@ -295,7 +311,15 @@ async def test_direct_asgi_unhandled_exception_500_carries_id_and_reraises() -> 
 
     assert messages[0]["status"] == 500
     assert _header_values(messages, b"x-request-id") == [b"corr-500"]
-    assert messages[1]["body"] == (b'{"code": "InternalError", "detail": "internal server error"}')
+    assert json.loads(messages[1]["body"]) == {
+        "type": "about:blank",
+        "title": "Internal Server Error",
+        "status": 500,
+        "detail": "internal server error",
+        "code": "InternalError",
+        "instance": "/",
+        "request_id": "corr-500",
+    }
     assert get_current_request_id() == ""
 
 

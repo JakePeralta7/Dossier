@@ -16,9 +16,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 
 from app.api.deps import UoWDep
+from app.api.errors import problem_response
 from app.api.schemas.auth import AuthSessionOut, AuthUserOut
 from app.api.schemas.errors import errors
 from app.config import settings
@@ -320,18 +321,16 @@ async def oidc_callback(
     try:
         response = await _complete_callback(request, uow, code=code, state=state, error=error)
     except AuthRouteError as exc:
-        response = JSONResponse(
-            status_code=exc.status_code,
-            content={"code": exc.code, "detail": exc.message},
+        response = problem_response(
+            request, status=exc.status_code, code=exc.code, detail=exc.message
         )
     except Exception as exc:  # noqa: BLE001 - fail closed with house envelope
         logger.warning("OIDC callback failed unexpectedly (%s)", type(exc).__name__)
-        response = JSONResponse(
-            status_code=503,
-            content={
-                "code": "auth_unavailable",
-                "detail": "authentication service is unavailable",
-            },
+        response = problem_response(
+            request,
+            status=503,
+            code="auth_unavailable",
+            detail="authentication service is unavailable",
         )
     _clear_state_cookie(response, request)
     return response
@@ -351,12 +350,11 @@ async def auth_logout(request: Request, uow: UoWDep) -> Response:
         await AuthService(uow).logout(raw_token)
     except Exception as exc:  # noqa: BLE001 - fail closed with house envelope
         logger.warning("logout failed (%s)", type(exc).__name__)
-        response: Response = JSONResponse(
-            status_code=503,
-            content={
-                "code": "auth_unavailable",
-                "detail": "authentication service is unavailable",
-            },
+        response: Response = problem_response(
+            request,
+            status=503,
+            code="auth_unavailable",
+            detail="authentication service is unavailable",
         )
     else:
         response = Response(status_code=204)
