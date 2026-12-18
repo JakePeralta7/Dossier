@@ -69,7 +69,7 @@ from app.services.paths import (
 )
 from app.storage import datasets_store
 from app.storage import exports_store as make_exports_store
-from app.storage.base import ObjectStore
+from app.storage.base import ObjectStore, read_stream, reading
 
 PROJECT_SCHEMA_VERSION = 19
 """The only .fcproj schema this build reads and writes (FilmCraft 0.21.1)."""
@@ -220,13 +220,8 @@ class EditProjectService(BaseService):
             streamed = await store.get_stream(export_marker_key(episode_id, revision, name))
         except StorageNotFoundError as exc:
             raise NotFoundError("export", name) from exc
-        try:
-            raw = await anyio.to_thread.run_sync(
-                partial(_read_limited, streamed.stream, _MAX_MARKER_BYTES)
-            )
-        finally:
-            with anyio.CancelScope(shield=True), suppress(Exception):
-                await anyio.to_thread.run_sync(streamed.stream.close)
+        async with reading(streamed) as stream:
+            raw = await anyio.to_thread.run_sync(partial(_read_limited, stream, _MAX_MARKER_BYTES))
         try:
             marker = json.loads(raw)
         except ValueError as exc:
@@ -277,11 +272,8 @@ class EditProjectService(BaseService):
             streamed = await store.get_stream(key)
         except StorageNotFoundError as exc:
             raise NotFoundError("edit revision", row.revision) from exc
-        try:
-            content = await anyio.to_thread.run_sync(partial(_read_all, streamed.stream))
-        finally:
-            with anyio.CancelScope(shield=True), suppress(Exception):
-                await anyio.to_thread.run_sync(streamed.stream.close)
+        async with reading(streamed) as stream:
+            content = await read_stream(stream)
         return _verify_bytes(content, row.sha256, row.revision)
 
     async def _workspace_prefix(self, episode_id: UUID) -> str:
@@ -474,15 +466,6 @@ def _verify_bytes(content: bytes, sha256: str, revision: int) -> bytes:
     if hashlib.sha256(content).hexdigest() != sha256:
         raise InvalidOperationError(f"edit revision {revision} does not match its recorded sha256")
     return content
-
-
-def _read_all(stream: BinaryIO) -> bytes:
-    """Drain a store stream (runs in a worker thread)."""
-
-    chunks: list[bytes] = []
-    while chunk := stream.read(1024 * 1024):
-        chunks.append(chunk)
-    return b"".join(chunks)
 
 
 # A sidecar marker is ~1 KiB of JSON; reading past this cap means the object

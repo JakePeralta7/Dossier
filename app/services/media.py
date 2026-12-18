@@ -14,15 +14,10 @@ from __future__ import annotations
 
 import json
 import mimetypes
-from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
-from functools import partial
 from pathlib import Path
-from typing import BinaryIO
 from uuid import UUID
-
-import anyio
 
 from app.config import settings
 from app.core.exceptions import InvalidOperationError, NotFoundError, StorageNotFoundError
@@ -38,7 +33,7 @@ from app.services.paths import (
 )
 from app.services.workcache import managed_source_key
 from app.storage import datasets_store
-from app.storage.base import ObjectStore
+from app.storage.base import ObjectStore, read_stream, reading
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,11 +154,8 @@ async def _read_flac_sidecar(
         streamed = await store.get_stream(audio_cache_sidecar_key(prefix, source_id))
     except StorageNotFoundError:
         return None
-    try:
-        raw = await anyio.to_thread.run_sync(partial(_read_all, streamed.stream))
-    finally:
-        with anyio.CancelScope(shield=True), suppress(Exception):
-            await anyio.to_thread.run_sync(streamed.stream.close)
+    async with reading(streamed) as stream:
+        raw = await read_stream(stream)
     try:
         payload = json.loads(raw)
     except ValueError:
@@ -181,13 +173,6 @@ async def _read_flac_sidecar(
     ):
         return None
     return {"sha256": sha256, "size_bytes": size}
-
-
-def _read_all(stream: BinaryIO) -> bytes:
-    chunks: list[bytes] = []
-    while chunk := stream.read(1024 * 1024):
-        chunks.append(chunk)
-    return b"".join(chunks)
 
 
 __all__ = ["MediaHandle", "MediaService"]

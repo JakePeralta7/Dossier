@@ -1,0 +1,118 @@
+"""The shared cancellation-safe object-read primitive (app.storage.base).
+
+DB-free: these tests drive the helpers with in-memory streams, so they run
+without the Postgres/Alembic conftest harness (--noconftest).
+"""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+import anyio
+import pytest
+
+from app.core.exceptions import StorageNotFoundError
+from app.storage.base import StreamedObject, get_bytes, get_text, read_stream, reading
+
+
+class RecordingStream(io.BytesIO):
+    """BytesIO that counts closes and can fail on close."""
+
+    def __init__(self, data: bytes = b"", *, close_error: Exception | None = None) -> None:
+        super().__init__(data)
+        self.close_calls = 0
+        self.close_error = close_error
+
+    def close(self) -> None:
+        self.close_calls += 1
+        # One-shot error: the interpreter's finalizer closes again, and a
+        # second raise would surface as an unraisable-exception warning.
+        error, self.close_error = self.close_error, None
+        if error is not None:
+            raise error
+        super().close()
+
+
+class OneObjectStore:
+    """Minimal store double: one object, served once per call."""
+
+    def __init__(self, stream: RecordingStream) -> None:
+        self._stream = stream
+
+    async def get_stream(self, key: str) -> StreamedObject:
+        return StreamedObject(stream=self._stream)
+
+
+class MissingObjectStore:
+    async def get_stream(self, key: str) -> StreamedObject:
+        raise StorageNotFoundError("missing object")
+
+
+async def test_get_bytes_reads_and_closes_once() -> None:
+    stream = RecordingStream(b"payload")
+    assert await get_bytes(OneObjectStore(stream), "k") == b"payload"
+    assert stream.close_calls == 1
+
+
+async def test_get_bytes_honours_limit() -> None:
+    stream = RecordingStream(b"abcdef")
+    assert await get_bytes(OneObjectStore(stream), "k", limit=4) == b"abcd"
+    assert stream.close_calls == 1
+
+
+async def test_get_bytes_propagates_storage_not_found() -> None:
+    with pytest.raises(StorageNotFoundError):
+        await get_bytes(MissingObjectStore(), "k")
+
+
+async def test_get_text_decodes_utf8() -> None:
+    stream = RecordingStream("h\u00e9".encode())
+    assert await get_text(OneObjectStore(stream), "k") == "h\u00e9"
+    assert stream.close_calls == 1
+
+
+async def test_read_stream_limit_truncates() -> None:
+    assert await read_stream(io.BytesIO(b"abcdef"), limit=4) == b"abcd"
+
+
+async def test_read_stream_without_limit_reads_all() -> None:
+    assert await read_stream(io.BytesIO(b"abcdef")) == b"abcdef"
+
+
+async def test_reading_closes_on_body_error_and_suppresses_close_error() -> None:
+    stream = RecordingStream(b"x", close_error=OSError("boom"))
+    with pytest.raises(RuntimeError, match="body"):
+        async with reading(StreamedObject(stream=stream)):
+            raise RuntimeError("body")
+    assert stream.close_calls == 1
+
+
+async def test_reading_closes_when_cancelled() -> None:
+    stream = RecordingStream(b"x")
+    with anyio.CancelScope() as scope:
+        async with reading(StreamedObject(stream=stream)):
+            scope.cancel()
+    assert stream.close_calls == 1
+
+
+MIGRATED = (
+    "app/services/labels.py",
+    "app/services/track_refs.py",
+    "app/services/voiceprints.py",
+    "app/services/media.py",
+    "app/services/edit_build.py",
+    "app/services/edit_projects.py",
+    "app/services/edit_exports.py",
+    "app/services/gc.py",
+)
+
+
+def test_no_local_stream_close_copies() -> None:
+    """Ratchet: the migrated modules keep no private read/close copy."""
+
+    for name in MIGRATED:
+        text = Path(name).read_text(encoding="utf-8")
+        assert "def _read_all(" not in text, name
+        assert "streamed.stream.close" not in text, name
+        assert "partial(_close_quietly" not in text, name

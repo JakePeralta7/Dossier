@@ -32,7 +32,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, BinaryIO, cast
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import anyio
@@ -105,7 +105,7 @@ from app.services.workcache import (
 )
 from app.storage import datasets_store
 from app.storage import resources_store as make_resources_store
-from app.storage.base import ObjectStore
+from app.storage.base import ObjectStore, read_stream, reading
 from app.storage.cache import WorkingSetCache
 
 Progress = Callable[[float, str], Awaitable[None]]
@@ -689,11 +689,8 @@ class EditBuildService(BaseService):
             raise InvalidOperationError(
                 "the captions transcript is not a readable SRT file"
             ) from exc
-        try:
-            data = await anyio.to_thread.run_sync(partial(_read_all, streamed.stream))
-        finally:
-            with anyio.CancelScope(shield=True), suppress(Exception):
-                await anyio.to_thread.run_sync(streamed.stream.close)
+        async with reading(streamed) as stream:
+            data = await read_stream(stream)
         if expected_sha256 and hashlib.sha256(data).hexdigest() != expected_sha256:
             raise InvalidOperationError(
                 "the captions transcript does not match its recorded sha256"
@@ -772,13 +769,6 @@ def _resource_candidates(
         elif rows:
             candidates.append(rows[0])
     return candidates
-
-
-def _read_all(stream: BinaryIO) -> bytes:
-    chunks: list[bytes] = []
-    while chunk := stream.read(1024 * 1024):
-        chunks.append(chunk)
-    return b"".join(chunks)
 
 
 def _resource_import(resource: SelectedResource) -> MediaImport:
