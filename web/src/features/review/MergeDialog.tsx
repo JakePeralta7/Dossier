@@ -4,6 +4,7 @@ import { User } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { QUERY_KEYS } from "../../api/query-keys";
+import { FaceThumb } from "./FaceThumb";
 import type { Subject } from "./types";
 
 export interface MergeDialogProps {
@@ -13,26 +14,6 @@ export interface MergeDialogProps {
   currentCluster: string;
   onOpenChange: (open: boolean) => void;
   onMerged: (intoCluster: string) => void;
-}
-
-function MiniFace({ trackId }: { trackId: string | null }) {
-  const [failed, setFailed] = useState(false);
-  if (!trackId || failed) {
-    return (
-      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-sm bg-bg-muted text-fg-subtle">
-        <User size={20} aria-hidden="true" />
-      </span>
-    );
-  }
-  return (
-    <img
-      src={api.faceThumbUrl(trackId)}
-      alt=""
-      loading="lazy"
-      className="h-12 w-12 shrink-0 rounded-sm object-cover"
-      onError={() => setFailed(true)}
-    />
-  );
 }
 
 /**
@@ -139,7 +120,14 @@ export function MergeDialog({
                       tabIndex={subject.cluster === (target || others[0]?.cluster) ? 0 : -1}
                       className="h-4 w-4 shrink-0 accent-accent-500"
                     />
-                    <MiniFace trackId={subject.faceTrackId} />
+                    <FaceThumb
+                      src={subject.faceTrackId ? api.faceThumbUrl(subject.faceTrackId) : null}
+                      alt=""
+                      loading="lazy"
+                      className="h-12 w-12 shrink-0 rounded-sm object-cover"
+                      fallbackClassName="flex h-12 w-12 shrink-0 items-center justify-center rounded-sm bg-bg-muted text-fg-subtle"
+                      fallback={<User size={20} aria-hidden="true" />}
+                    />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium text-fg">
                         {subject.personName

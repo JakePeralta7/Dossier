@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.core.plugin_registry import (
     PluginCatalog,
@@ -58,6 +58,9 @@ from app.core.plugin_registry import (
     ResourcePolicy,
     RetryPolicy,
 )
+
+if TYPE_CHECKING:
+    from app.services.task_catalog import TaskCatalog
 
 __all__ = [
     "PROVIDER_BACKEND_SETTINGS",
@@ -75,6 +78,7 @@ __all__ = [
     "get_task_spec",
     "provider_factory_class",
     "provider_provenance_errors",
+    "task_catalog",
     "validate_catalogs",
 ]
 
@@ -620,6 +624,14 @@ def get_task_spec(kind: str) -> PluginSpec | None:
     """
 
     return build_catalogs()["tasks"].try_get(kind)
+
+
+def task_catalog() -> TaskCatalog:
+    """The process task catalog used by services that are not given one."""
+
+    from app.queue.catalog import TASK_CATALOG
+
+    return TASK_CATALOG
 
 
 def freeze_catalogs() -> dict[str, PluginCatalog]:

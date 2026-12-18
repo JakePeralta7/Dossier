@@ -1,8 +1,8 @@
 import { ImageOff, User } from "lucide-react";
-import { useState } from "react";
 import { api } from "../../api/client";
 import { formatTimestamp } from "../../api/format";
 import type { FaceCluster, FaceTrack, Source } from "../../api/types";
+import { FaceThumb } from "./FaceThumb";
 import { faceClusterLabel, subjectHasFace } from "./review";
 import type { Subject } from "./types";
 
@@ -18,27 +18,6 @@ export interface FaceEvidenceProps {
 
 function quality(value: number): string {
   return Number.isFinite(value) ? value.toFixed(3) : "—";
-}
-
-/** A face thumbnail that swaps itself for an `ImageOff` placeholder on error. */
-function FaceThumb({ src, alt, iconSize = 20 }: { src: string; alt: string; iconSize?: number }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
-    return (
-      <span className="flex h-full w-full items-center justify-center bg-bg-muted text-fg-subtle">
-        <ImageOff size={iconSize} aria-hidden="true" />
-      </span>
-    );
-  }
-  return (
-    <img
-      src={src}
-      alt={alt}
-      loading="lazy"
-      className="h-full w-full object-cover"
-      onError={() => setFailed(true)}
-    />
-  );
 }
 
 /**
@@ -84,7 +63,8 @@ export function FaceEvidence({
             key={displayTrackId}
             src={api.faceThumbUrl(displayTrackId)}
             alt={`Face attached to ${who}`}
-            iconSize={28}
+            loading="lazy"
+            fallback={<ImageOff size={28} aria-hidden="true" />}
           />
         ) : (
           <div className="case-silhouette flex h-full w-full flex-col items-center justify-center gap-2 px-3">

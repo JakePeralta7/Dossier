@@ -100,7 +100,7 @@ from app.storage import (
 from app.storage import (
     resources_store as make_resources_store,
 )
-from app.storage.base import ObjectStore
+from app.storage.base import ObjectStore, reading
 from app.storage.cache import CacheRequest, WorkingSetCache
 
 Progress = Callable[[float, str], Awaitable[None]]
@@ -906,13 +906,10 @@ async def _delete_own_marker(store: ObjectStore, key: str, marker: bytes) -> Non
 
     with anyio.CancelScope(shield=True), suppress(Exception):
         streamed = await store.get_stream(key)
-        try:
+        async with reading(streamed) as stream:
             data = await anyio.to_thread.run_sync(
-                partial(_read_stream_bytes, streamed.stream, len(marker) + 1)
+                partial(_read_stream_bytes, stream, len(marker) + 1)
             )
-        finally:
-            with anyio.CancelScope(shield=True), suppress(Exception):
-                await anyio.to_thread.run_sync(streamed.stream.close)
         if data == marker:
             await store.delete(key)
 

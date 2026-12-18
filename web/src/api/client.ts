@@ -1,6 +1,7 @@
 import type { AnalysisJobKind } from "../core/jobKinds";
 import { getCsrfToken, setCsrfToken } from "./csrf";
 import { ApiError, errorMessage } from "./errors";
+import type { ApiPath } from "./paths";
 import type {
   AuthSession,
   AutoAssignFit,
@@ -100,7 +101,7 @@ function parseBodyText(text: string): unknown {
   }
 }
 
-async function request<T>(path: string, init: ClientRequestInit = {}): Promise<T> {
+async function request<T>(path: ApiPath, init: ClientRequestInit = {}): Promise<T> {
   const { timeout = API_FETCH_TIMEOUT_MS, signal: callerSignal, ...rest } = init;
   const controller = new AbortController();
   const abortFromCaller = () => controller.abort(callerSignal?.reason);
@@ -152,7 +153,7 @@ async function request<T>(path: string, init: ClientRequestInit = {}): Promise<T
         // disabled the token stays null and no header is sent.
         credentials: "same-origin",
         headers: {
-          Accept: "application/json",
+          Accept: "application/problem+json, application/json",
           ...rest.headers,
           ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
         },
@@ -191,7 +192,7 @@ async function request<T>(path: string, init: ClientRequestInit = {}): Promise<T
   }
 }
 
-function jsonRequest<T>(path: string, method: string, body: unknown): Promise<T> {
+function jsonRequest<T>(path: ApiPath, method: string, body: unknown): Promise<T> {
   return request<T>(path, {
     method,
     headers: { "Content-Type": "application/json" },
@@ -290,7 +291,12 @@ function isReadyBody(body: unknown): body is Ready {
   return typeof entries.database === "string" && typeof entries.valkey === "string";
 }
 
-function setupRequest<T>(path: string, token: string, body: unknown, timeout?: number): Promise<T> {
+function setupRequest<T>(
+  path: ApiPath,
+  token: string,
+  body: unknown,
+  timeout?: number,
+): Promise<T> {
   return request<T>(path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Setup-Token": token },
@@ -441,7 +447,8 @@ export const api = {
       signal,
     }),
 
-  mediaUrl: (episodeId: string, sourceId: string) => `/api/episodes/${episodeId}/media/${sourceId}`,
+  mediaUrl: (episodeId: string, sourceId: string): ApiPath =>
+    `/api/episodes/${episodeId}/media/${sourceId}`,
 
   listTracks: (episodeId: string, limit = 500, offset = 0, signal?: AbortSignal) =>
     request<Page<FaceTrack>>(`/api/episodes/${episodeId}/tracks?limit=${limit}&offset=${offset}`, {
@@ -514,7 +521,7 @@ export const api = {
     }
     return turns;
   },
-  faceThumbUrl: (trackId: string) => `/api/face-tracks/${trackId}/thumb`,
+  faceThumbUrl: (trackId: string): ApiPath => `/api/face-tracks/${trackId}/thumb`,
   listFaceClusters: (episodeId: string, signal?: AbortSignal) =>
     request<FaceClusters>(`/api/episodes/${episodeId}/face-clusters`, { signal }),
   assignFaceCluster: (episodeId: string, clusterKey: string, input: FaceClusterAssignInput) =>
@@ -570,7 +577,7 @@ export const api = {
     ),
   getTranscript: (episodeId: string, signal?: AbortSignal) =>
     request<Transcript>(`/api/episodes/${episodeId}/transcript`, { signal }),
-  captionsUrl: (episodeId: string) => `/api/episodes/${episodeId}/captions.srt`,
+  captionsUrl: (episodeId: string): ApiPath => `/api/episodes/${episodeId}/captions.srt`,
 
   listPeople: (showId: string, search = "", limit = 500, signal?: AbortSignal) => {
     const query = new URLSearchParams({ show_id: showId, limit: String(limit) });
@@ -701,9 +708,9 @@ export const api = {
     request<Resource>(`/api/shows/${showId}/resources/${resourceId}/restore`, {
       method: "POST",
     }),
-  resourceFileUrl: (showId: string, resourceId: string) =>
+  resourceFileUrl: (showId: string, resourceId: string): ApiPath =>
     `/api/shows/${showId}/resources/${resourceId}/file`,
-  resourceThumbUrl: (showId: string, resourceId: string) =>
+  resourceThumbUrl: (showId: string, resourceId: string): ApiPath =>
     `/api/shows/${showId}/resources/${resourceId}/thumb`,
 
   listJobs: (

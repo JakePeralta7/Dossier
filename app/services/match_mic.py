@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from app.config import settings
+from app.core.enums import SourceKind
 from app.core.exceptions import (
     ConflictError,
     InvalidOperationError,
@@ -117,7 +118,7 @@ class MatchMic:
             template_by_cluster[match.cluster] = person
 
         def _mic_sources(rows: Sequence[Source]) -> dict[str, Source]:
-            return {source.key: source for source in rows if source.kind == "mic"}
+            return {source.key: source for source in rows if source.kind == SourceKind.MIC}
 
         current_sources = _mic_sources(
             await self._uow.repo(SourceRepository).list_for_episode(episode_id)
@@ -260,7 +261,7 @@ class MatchMic:
             sources_by_key = {
                 source.key: source
                 for source in await self._uow.repo(SourceRepository).list_for_episode(episode_id)
-                if source.kind == "mic"
+                if source.kind == SourceKind.MIC
             }
             method = f"carryover:{template.id}"
             for name in names:

@@ -25,8 +25,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.core.exceptions import StorageNotFoundError
-from app.services.paths import model_key
 from app.storage.cache import WorkingSetCache
+from app.storage.keys import model_key
 
 if TYPE_CHECKING:
     from app.config import Settings

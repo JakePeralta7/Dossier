@@ -272,7 +272,9 @@ describe("api client F2 contract (fake fetch)", () => {
     expect(init.signal).toBeInstanceOf(AbortSignal);
     expect(init.signal).not.toBe(caller.signal);
     expect(init.signal?.aborted).toBe(false);
-    expect((init.headers as Record<string, string>).Accept).toBe("application/json");
+    expect((init.headers as Record<string, string>).Accept).toBe(
+      "application/problem+json, application/json",
+    );
   });
 
   it("resolves a 200 with an empty body as null without parsing", async () => {

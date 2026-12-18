@@ -33,7 +33,14 @@ from app.services.resources import ResourceService
 from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from app.services.stats import StatsService
+from app.services.stats_readmodel import AsdCoverageCache, StatsReadModel
 from app.services.tracks import TrackService
+from app.storage import datasets_store
+
+# HEAD-keyed ASD coverage cache shared by every StatsService in this
+# process: the read model is request-scoped, the cache is not. Moved
+# verbatim (same bound, same semantics) from app/services/stats.py.
+_ASD_COVERAGE_CACHE = AsdCoverageCache(max_entries=128)
 
 
 def get_settings() -> Settings:
@@ -103,8 +110,15 @@ def get_track_service(uow: UoWDep) -> TrackService:
     return TrackService(uow)
 
 
-def get_stats_service(uow: UoWDep) -> StatsService:
-    return StatsService(uow)
+def get_stats_service(uow: UoWDep, settings: SettingsDep) -> StatsService:
+    return StatsService(
+        uow,
+        read_model=StatsReadModel(
+            uow,
+            store=datasets_store(settings),
+            asd_coverage_cache=_ASD_COVERAGE_CACHE,
+        ),
+    )
 
 
 def get_match_service(uow: UoWDep) -> MatchService:

@@ -42,6 +42,7 @@ from app.core.settings_errors import (
     SettingsKeyMissingError,
     SettingsStoreError,
 )
+from app.core.settings_runtime import resolve_stored_secret
 from app.services.model_download import (
     ARTIFACTS,
     ModelDownloadError,
@@ -208,12 +209,7 @@ def _stored_secret(config: Settings, *, access: bool) -> str | None:
     """The stored S3 credential from the live PostgreSQL-backed Settings layer."""
 
     field = "s3_access_key" if access else "s3_secret_key"
-    value = getattr(config, field, None)
-    if value is None:
-        return None
-    raw = value.get_secret_value() if hasattr(value, "get_secret_value") else str(value)
-    text = raw.strip()
-    return text or None
+    return resolve_stored_secret(config, field).value or None
 
 
 def _effective_secret(config: Settings, submitted: str, *, access: bool) -> str:
@@ -703,11 +699,7 @@ async def _release_uow_read_phase(uow: UnitOfWork | None) -> None:
 
 def _stored_secret_error(config: Settings, *, access: bool) -> str | None:
     field = "s3_access_key" if access else "s3_secret_key"
-    errors = getattr(config, "_persisted_secret_errors", {}) or {}
-    keys: frozenset[str] = getattr(config, "_persisted_secret_keys", frozenset())
-    if field in keys and field in errors:
-        return str(errors[field])
-    return None
+    return resolve_stored_secret(config, field).error
 
 
 def _unreadable_secret_problem(code: str) -> SetupProblem:

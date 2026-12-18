@@ -36,12 +36,22 @@ forbidden_modules =
 # contract still fails on any direct import of a repository or the API.
 allow_indirect_imports = true
 
+[importlinter:contract:storage-is-infrastructure]
+name = Storage is infrastructure, not a consumer of the application layers
+type = forbidden
+source_modules =
+    app.storage
+forbidden_modules =
+    app.api
+    app.services
+
 [importlinter:contract:backends-are-pure]
-name = Detection and embedding backends stay infrastructure-free
+name = Detection, embedding and annotation backends stay infrastructure-free
 type = forbidden
 source_modules =
     app.detect
     app.embed
+    app.annotate
 forbidden_modules =
     app.api
     app.services

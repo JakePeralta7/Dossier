@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import io
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import BinaryIO, Protocol
+
+import anyio
 
 from app.core.exceptions import StorageError
 
@@ -239,6 +242,65 @@ class ObjectStore(Protocol):
         ...
 
 
+def _drain(stream: BinaryIO, limit: int | None) -> bytes:
+    """Read a whole stream (or at most ``limit`` bytes) in one worker call."""
+
+    chunks: list[bytes] = []
+    remaining = limit
+    while remaining is None or remaining > 0:
+        size = CHUNK_SIZE if remaining is None else min(CHUNK_SIZE, remaining)
+        chunk = stream.read(size)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        if remaining is not None:
+            remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+async def read_stream(stream: BinaryIO, *, limit: int | None = None) -> bytes:
+    """Drain ``stream`` on a worker thread; at most ``limit`` bytes when given."""
+
+    return await anyio.to_thread.run_sync(_drain, stream, limit)
+
+
+async def close_stream(stream: BinaryIO) -> None:
+    """Close a store stream on a worker thread, shielded from cancellation.
+
+    The shielded scope is the whole point: cancellation is delivered to the
+    surrounding await, and the close must still finish so no connection is
+    leaked. Close errors are dropped - a read error, if any, is the one the
+    caller sees.
+    """
+
+    with anyio.CancelScope(shield=True), suppress(Exception):
+        await anyio.to_thread.run_sync(stream.close)
+
+
+@asynccontextmanager
+async def reading(streamed: StreamedObject) -> AsyncIterator[BinaryIO]:
+    """Yield a streamed object's stream and always close it shielded."""
+
+    try:
+        yield streamed.stream
+    finally:
+        await close_stream(streamed.stream)
+
+
+async def get_bytes(store: ObjectStore, key: str, *, limit: int | None = None) -> bytes:
+    """Read one stored object as bytes, closing the stream cancellation-safely."""
+
+    streamed = await store.get_stream(key)
+    async with reading(streamed) as stream:
+        return await read_stream(stream, limit=limit)
+
+
+async def get_text(store: ObjectStore, key: str) -> str:
+    """Read one stored object as UTF-8 text (decode errors propagate)."""
+
+    return (await get_bytes(store, key)).decode("utf-8")
+
+
 __all__ = [
     "CHUNK_SIZE",
     "MultipartUploadEntry",
@@ -249,7 +311,12 @@ __all__ = [
     "StorageCapabilities",
     "StreamedObject",
     "as_utc",
+    "close_stream",
+    "get_bytes",
+    "get_text",
+    "read_stream",
     "read_up_to",
+    "reading",
     "stream_remaining",
     "validate_object_key",
 ]

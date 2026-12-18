@@ -47,8 +47,8 @@ from app.services.speaker_evidence import (
     ResolvedTurnRef,
     attribute_segments,
 )
-from app.services.track_refs import _get_store_bytes, _get_store_text, _is_number
-from app.storage.base import ObjectStore
+from app.services.track_refs import _is_number
+from app.storage.base import ObjectStore, get_bytes, get_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,7 +287,7 @@ class TrackReads:
         prefix = await resolve_workspace_prefix(self._store, episode, sources)
         key, _captions = _current_transcript_keys(prefix, episode)
         try:
-            text = await _get_store_text(self._store, key)
+            text = await get_text(self._store, key)
         except StorageNotFoundError as exc:
             raise NotFoundError("transcript", episode.id) from exc
         except UnicodeDecodeError as exc:
@@ -342,7 +342,7 @@ class TrackReads:
         prefix = await resolve_workspace_prefix(self._store, episode, sources)
         _transcript, key = _current_transcript_keys(prefix, episode)
         try:
-            return await _get_store_bytes(self._store, key)
+            return await get_bytes(self._store, key)
         except StorageNotFoundError as exc:
             raise NotFoundError("captions", episode_id) from exc
 

@@ -38,15 +38,11 @@ import json
 import logging
 import shutil
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 from uuid import UUID, uuid4
-
-import anyio
 
 from app import __version__
 from app.annotate.labels import (
@@ -86,7 +82,7 @@ from app.services.paths import (
     resolve_workspace_prefix,
 )
 from app.storage import datasets_store
-from app.storage.base import ObjectStore
+from app.storage.base import ObjectStore, get_bytes
 
 logger = logging.getLogger("dossier.labels")
 
@@ -256,13 +252,13 @@ async def load_current_labels(store: ObjectStore, workspace_prefix: str) -> Curr
     """
 
     try:
-        pointer = await _get_bytes(store, labels_current_key(workspace_prefix))
+        pointer = await get_bytes(store, labels_current_key(workspace_prefix))
     except StorageNotFoundError:
         return None
     generation = pointer.decode("utf-8", errors="replace").strip()
     if not generation or "/" in generation or "\\" in generation:
         raise InvalidOperationError("the labels pointer is malformed")
-    manifest_bytes = await _get_bytes(store, labels_manifest_key(workspace_prefix, generation))
+    manifest_bytes = await get_bytes(store, labels_manifest_key(workspace_prefix, generation))
     try:
         manifest = json.loads(manifest_bytes)
     except ValueError as exc:
@@ -274,34 +270,13 @@ async def load_current_labels(store: ObjectStore, workspace_prefix: str) -> Curr
         raise InvalidOperationError("the labels manifest has no file digests")
     files: dict[str, bytes] = {}
     for name in LABEL_FILES:
-        data = await _get_bytes(store, labels_file_key(workspace_prefix, generation, name))
+        data = await get_bytes(store, labels_file_key(workspace_prefix, generation, name))
         entry = entries.get(name)
         recorded = entry.get("sha256") if isinstance(entry, dict) else None
         if not isinstance(recorded, str) or hashlib.sha256(data).hexdigest() != recorded:
             raise InvalidOperationError(f"labels file {name} does not match its manifest digest")
         files[name] = data
     return CurrentLabels(generation=generation, manifest=manifest, files=files)
-
-
-async def _get_bytes(store: ObjectStore, key: str) -> bytes:
-    streamed = await store.get_stream(key)
-    try:
-        return await anyio.to_thread.run_sync(partial(_read_all, streamed.stream))
-    finally:
-        with anyio.CancelScope(shield=True):
-            await anyio.to_thread.run_sync(partial(_close_quietly, streamed.stream))
-
-
-def _read_all(stream: BinaryIO) -> bytes:
-    chunks: list[bytes] = []
-    while chunk := stream.read(1024 * 1024):
-        chunks.append(chunk)
-    return b"".join(chunks)
-
-
-def _close_quietly(stream: BinaryIO) -> None:
-    with suppress(Exception):
-        stream.close()
 
 
 def _write_files(

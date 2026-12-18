@@ -1,15 +1,20 @@
-"""Keep editor capability tokens out of server logs; correlate requests.
+"""Format and install Dossier's logs; correlate requests.
+
+The redaction policy itself lives in :mod:`app.core.log_redaction` (the
+fleet reference for XAPP-05): the capability-token query rule, credential
+shapes, the record filter and the scoped setup-token exemption. This module
+owns the JSON formatter, the handlers and the uvicorn installation, and
+re-exports the public redaction names (``REDACTED``, ``redact_token``,
+``redact_text``, ``RedactionFilter`` and its legacy ``TokenRedactionFilter``
+alias) for existing callers.
 
 The browser plays session media through ``<video>``/``<img>`` URLs, which cannot
 send a custom request header, so the session token also travels in the ``token``
 query parameter. Uvicorn's access log formats the full path including the query
 string, which would copy the capability into container logs for its whole
-lifetime. :class:`TokenRedactionFilter` rewrites the ``token`` value before the
+lifetime. :class:`RedactionFilter` rewrites the ``token`` value before the
 record is formatted; it is installed on the ``uvicorn.access`` logger when the
 application module loads (uvicorn configures logging before importing the app).
-
-Only the token filter is access-logger-only: application loggers never format
-request URLs, and the token is not otherwise logged.
 
 Request correlation (DT3, mirroring the gateway trace middleware):
 `request_id_var` carries the current request's `X-Request-ID` for the
@@ -42,7 +47,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import sys
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -51,9 +55,19 @@ from typing import Any
 from uvicorn.logging import AccessFormatter
 
 from app import __version__
+from app.core.log_redaction import (
+    REDACTED as REDACTED,
+)
+from app.core.log_redaction import (
+    RedactionFilter,
+    is_setup_token_emission,
+    redact_text,
+)
+from app.core.log_redaction import (
+    redact_token as redact_token,
+)
 
 ACCESS_LOGGER = "uvicorn.access"
-REDACTED = "[redacted]"
 
 #: Shared fleet log vocabulary: every JSON line carries `service` so a
 #: collector can route Dossier lines without parsing logger names.
@@ -70,47 +84,18 @@ def get_current_request_id() -> str:
     return request_id_var.get() or ""
 
 
-# ``?token=...`` or ``&token=...`` up to the next separator or whitespace. The
-# value is unpadded base64url, but match anything so a malformed token is
-# redacted too.
-_TOKEN_QUERY = re.compile(r"(?P<prefix>[?&]token=)[^&\s\"']*")
+#: Legacy alias: the token filter grew into the credential redactor.
+TokenRedactionFilter = RedactionFilter
 
-
-def redact_token(text: str) -> str:
-    """Replace every ``token`` query value in ``text`` with ``[redacted]``."""
-
-    return _TOKEN_QUERY.sub(lambda match: match.group("prefix") + REDACTED, text)
-
-
-class TokenRedactionFilter(logging.Filter):
-    """Redact token query values from access-log records before formatting.
-
-    Uvicorn passes the request path as one of the ``%s`` arguments; a record
-    can also carry a dict of arguments. The filter rewrites strings in place so
-    handlers (including third-party ones attached later) never see the token.
-    """
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.args, tuple):
-            record.args = tuple(
-                redact_token(arg) if isinstance(arg, str) else arg for arg in record.args
-            )
-        elif isinstance(record.args, dict):
-            record.args = {
-                key: redact_token(value) if isinstance(value, str) else value
-                for key, value in record.args.items()
-            }
-        if isinstance(record.msg, str):
-            record.msg = redact_token(record.msg)
-        return True
+_REDACTION_FILTER = RedactionFilter()
 
 
 def install_access_log_redaction() -> None:
     """Attach the filter to ``uvicorn.access`` exactly once."""
 
     logger = logging.getLogger(ACCESS_LOGGER)
-    if not any(isinstance(item, TokenRedactionFilter) for item in logger.filters):
-        logger.addFilter(TokenRedactionFilter())
+    if not any(isinstance(item, RedactionFilter) for item in logger.filters):
+        logger.addFilter(_REDACTION_FILTER)
 
 
 class RequestIdFilter(logging.Filter):
@@ -129,8 +114,6 @@ class RequestIdFilter(logging.Filter):
 
 
 _REQUEST_ID_FILTER = RequestIdFilter()
-
-_TOKEN_REDACTION_FILTER = TokenRedactionFilter()
 
 
 def _rfc3339_utc(epoch_seconds: float) -> str:
@@ -154,9 +137,10 @@ class JsonFormatter(logging.Formatter):
     stamped by `RequestIdFilter`, else the DT3 contextvar),
     `exception`/`stack` only with exc/stack info, and
     `status_code` only on records carrying one (uvicorn access).
-    Token query values are redacted from the message and exception text
-    here as well as by `TokenRedactionFilter`, so a handler using
-    this formatter standalone can never leak a session token.
+    Credentials are redacted from the message and exception text here as
+    well as by `RedactionFilter`, so a handler using this formatter
+    standalone can never leak a session token or secret. The one
+    `dossier.setup` setup-token emission stays readable for the operator.
     """
 
     def __init__(self, *, service: str = SERVICE_NAME, version: str | None = None) -> None:
@@ -171,7 +155,11 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "service": self._service,
             "version": self._version,
-            "message": redact_token(record.getMessage()),
+            "message": (
+                record.getMessage()
+                if is_setup_token_emission(record)
+                else redact_text(record.getMessage())
+            ),
         }
         request_id = getattr(record, "request_id", "") or request_id_var.get() or ""
         if request_id:
@@ -180,9 +168,9 @@ class JsonFormatter(logging.Formatter):
         if status_code is not None:
             payload["status_code"] = status_code
         if record.exc_info is not None and record.exc_info[0] is not None:
-            payload["exception"] = redact_token(self.formatException(record.exc_info))
+            payload["exception"] = redact_text(self.formatException(record.exc_info))
         if record.stack_info:
-            payload["stack"] = redact_token(record.stack_info)
+            payload["stack"] = redact_text(record.stack_info)
         return json.dumps(payload, ensure_ascii=False, default=str)
 
 
@@ -256,7 +244,7 @@ def _jsonify_handler(handler: logging.Handler) -> None:
         return
     if not isinstance(handler.formatter, JsonFormatter):
         handler.setFormatter(_JSON_FORMATTER)
-    for flt in (_REQUEST_ID_FILTER, _TOKEN_REDACTION_FILTER):
+    for flt in (_REQUEST_ID_FILTER, _REDACTION_FILTER):
         if flt not in handler.filters:
             handler.addFilter(flt)
 
@@ -282,7 +270,7 @@ def install_json_logging() -> logging.Handler:
         handler: logging.Handler = logging.StreamHandler(sys.stdout)
         handler.setFormatter(_JSON_FORMATTER)
         handler.addFilter(_REQUEST_ID_FILTER)
-        handler.addFilter(_TOKEN_REDACTION_FILTER)
+        handler.addFilter(_REDACTION_FILTER)
         _JSON_HANDLER = handler
     root = logging.getLogger()
     if _JSON_HANDLER not in root.handlers:

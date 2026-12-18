@@ -11,21 +11,9 @@ export const dashboardRoute: RouteFeature = {
     icon: LayoutDashboard,
     order: 10,
   },
-  capabilities: ["dashboard.read", "health.read"],
   loader: () =>
     import("../../pages/DashboardPage").then((module) => ({ default: module.DashboardPage })),
-  queryPreset: {
-    id: "dashboard-summary",
-    keyRoots: ["dashboard", "readyz"],
-    overrides: [{ query: "readyz", retry: false }],
-  },
-  a11y: {
-    headingLevel: 1,
-    focusOnMount: "heading",
-    keyboard: [],
-    motion: "none",
-    liveRegion: "polite",
-  },
+  a11y: { focusOnMount: "heading" },
   failure: {
     escapeLabel: "Back to shows",
     escapeTo: "/shows",

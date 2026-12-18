@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.datastructures import MutableHeaders
 from starlette.types import Message, Receive, Scope, Send
 
+from app.api.errors import PROBLEM_MEDIA_TYPE, problem_payload
 from app.core.exceptions import (
     StorageError,
     StorageRangeNotSatisfiableError,
@@ -69,12 +70,14 @@ class MediaFileResponse(FileResponse):
                 return
             headers = MutableHeaders(raw=list(held["headers"]))
             body = json.dumps(
-                {
-                    "code": "RangeNotSatisfiable",
-                    "detail": "requested byte range not satisfiable",
-                }
+                problem_payload(
+                    status=416,
+                    code="RangeNotSatisfiable",
+                    detail="requested byte range not satisfiable",
+                    instance=str(scope.get("path") or "/"),
+                )
             ).encode()
-            headers["content-type"] = "application/json"
+            headers["content-type"] = PROBLEM_MEDIA_TYPE
             headers["content-length"] = str(len(body))
             await send({"type": "http.response.start", "status": 416, "headers": headers.raw})
             await send({"type": "http.response.body", "body": body, "more_body": False})
@@ -148,7 +151,7 @@ async def store_file_response(
     try:
         byte_range = _requested_range(request, size_bytes, etag, last_modified)
     except _UnsatisfiableRange:
-        return _range_not_satisfiable(size_bytes, headers)
+        return _range_not_satisfiable(size_bytes, headers, instance=request.url.path)
 
     try:
         if byte_range is None:
@@ -159,7 +162,7 @@ async def store_file_response(
             streamed = await store.get_range(key, start, end)
             status = 206
     except StorageRangeNotSatisfiableError:
-        return _range_not_satisfiable(size_bytes, headers)
+        return _range_not_satisfiable(size_bytes, headers, instance=request.url.path)
 
     # Defense in depth behind the adapters' own validation: a store that
     # answers a range with the wrong slice (or a different total than the
@@ -214,17 +217,21 @@ def _store_headers(
     return headers
 
 
-def _range_not_satisfiable(size_bytes: int, headers: dict[str, str]) -> Response:
+def _range_not_satisfiable(
+    size_bytes: int, headers: dict[str, str], *, instance: str | None = None
+) -> Response:
     body = json.dumps(
-        {
-            "code": "RangeNotSatisfiable",
-            "detail": "requested byte range not satisfiable",
-        }
+        problem_payload(
+            status=416,
+            code="RangeNotSatisfiable",
+            detail="requested byte range not satisfiable",
+            instance=instance,
+        )
     ).encode()
     merged = {
         **headers,
         "Content-Range": f"bytes */{size_bytes}",
-        "Content-Type": "application/json",
+        "Content-Type": PROBLEM_MEDIA_TYPE,
         "Content-Length": str(len(body)),
     }
     return Response(content=body, status_code=416, headers=merged)

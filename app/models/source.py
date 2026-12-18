@@ -17,19 +17,25 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.enums import SourceKind
 from app.db.base import Base, UUIDPrimaryKeyMixin
+from app.db.types import SourceKindText
 from app.models.registry import register_model
 
 if TYPE_CHECKING:
     from app.models.episode import Episode
     from app.models.face_track import FaceTrack
 
+# The DB stays text + CHECK; the constraint text is derived from the enum so a
+# new SourceKind member cannot drift from the constraint silently.
+_SOURCE_KIND_CHECK = "kind IN (" + ",".join(f"'{kind.value}'" for kind in SourceKind) + ")"
+
 
 @register_model("source")
 class Source(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "source"
     __table_args__ = (
-        CheckConstraint("kind IN ('angle','mic','mixed')", name="ck_source_kind"),
+        CheckConstraint(_SOURCE_KIND_CHECK, name="ck_source_kind"),
         CheckConstraint(
             "stream_index IS NULL OR stream_index >= 0",
             name="ck_source_stream_index",
@@ -48,7 +54,7 @@ class Source(UUIDPrimaryKeyMixin, Base):
     episode_id: Mapped[UUID] = mapped_column(
         ForeignKey("episode.id", ondelete="CASCADE"), nullable=False
     )
-    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[SourceKind] = mapped_column(SourceKindText, nullable=False)
     key: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     path: Mapped[str] = mapped_column(Text, nullable=False)
     # Named audio stream inside a multi-track container. ``None`` means the

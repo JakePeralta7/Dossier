@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -35,6 +36,11 @@ def assert_error(response: Response, status: int, code: str | None = None) -> Er
 
     assert response.status_code == status, response.text
     error = ErrorOut.model_validate(response.json())
+    # Canonical members are authoritative for every handled error.
+    assert error.type == "about:blank"
+    assert error.title
+    assert error.status == status
+    assert error.instance is not None
     if code is not None:
         assert error.code == code
     return error
@@ -87,6 +93,23 @@ async def test_show_routes(client: AsyncClient) -> None:
 
     missing = await client.get("/api/shows/01a251e0-0000-7000-8000-000000000000")
     assert missing.status_code == 404
+
+
+async def test_validation_errors_use_the_canonical_envelope(client: AsyncClient) -> None:
+    response = await client.post("/api/shows", json={}, headers={"X-Request-ID": "corr-validation"})
+
+    assert response.status_code == 422
+    assert response.headers["content-type"] == "application/problem+json"
+    body = response.json()
+    error = ErrorOut.model_validate(body)
+    assert error.code == "ValidationError"
+    assert error.title
+    assert error.status == 422
+    assert error.instance == "/api/shows"
+    assert error.request_id == "corr-validation"
+    # The legacy map stays additive while canonical errors are authoritative.
+    assert error.fields and error.errors
+    assert {item.field for item in error.errors} == set(error.fields)
 
 
 async def test_person_and_episode_routes(client: AsyncClient) -> None:
@@ -373,6 +396,31 @@ def test_internal_error_handler_hides_details() -> None:
     assert response.status_code == 500
     assert response.json()["code"] == "InternalError"
     assert "secret detail" not in response.text
+
+
+def test_canonical_error_envelope_contract_table() -> None:
+    """The shared frontend/backend table validates against ErrorOut per status."""
+
+    table_path = (
+        Path(__file__).resolve().parents[1]
+        / "web"
+        / "src"
+        / "api"
+        / "error-envelopes.contract.json"
+    )
+    table = json.loads(table_path.read_text(encoding="utf-8"))
+    assert set(table) == {"400", "401", "403", "404", "409", "422"}
+
+    for status, body in table.items():
+        error = ErrorOut.model_validate(body)
+        assert error.status == int(status)
+        assert error.type == "about:blank"
+        assert error.title
+        assert error.instance
+        assert error.request_id
+        if error.fields:
+            assert error.errors
+            assert {item.field for item in error.errors} == set(error.fields)
 
 
 def test_error_responses_are_documented() -> None:

@@ -16,6 +16,7 @@ from uuid import UUID
 
 import anyio
 
+from app.core.enums import SourceKind
 from app.core.exceptions import (
     InvalidMediaError,
     InvalidOperationError,
@@ -108,7 +109,7 @@ class TrackDiarize:
         episode = await self._host._episode(episode_id)
         sources = await self._host._sources(episode.id)
         source_refs = [_SourceRef.of(source) for source in sources]
-        mics = [source for source in source_refs if source.kind == "mic"]
+        mics = [source for source in source_refs if source.kind == SourceKind.MIC]
         episode_key = episode.id
         turns: list[SpeakerTurnData] = []
         mic_truth: dict[str, list[tuple[float, float]]] | None = None
@@ -207,12 +208,15 @@ class TrackDiarize:
         audio = [
             source
             for source in sources
-            if source.kind in ("mic", "mixed") and (source.sample_rate or 0) > 0
+            if source.kind in (SourceKind.MIC, SourceKind.MIXED) and (source.sample_rate or 0) > 0
         ]
         if audio:
             # A mixed file is the complete soundtrack; prefer it over one mic.
-            return min(audio, key=lambda source: (0 if source.kind == "mixed" else 1, source.key))
-        angles = [source for source in sources if source.kind == "angle"]
+            return min(
+                audio,
+                key=lambda source: (0 if source.kind == SourceKind.MIXED else 1, source.key),
+            )
+        angles = [source for source in sources if source.kind == SourceKind.ANGLE]
         if angles:
             return min(angles, key=lambda source: source.key)
         if sources:
@@ -224,7 +228,7 @@ class TrackDiarize:
         if cluster.startswith("mic:"):
             key = cluster.removeprefix("mic:")
             for source in sources:
-                if source.kind == "mic" and source.key == key:
+                if source.kind == SourceKind.MIC and source.key == key:
                     return source
             return None
         return TrackDiarize._diarization_source(sources)

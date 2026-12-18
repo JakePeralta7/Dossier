@@ -6,8 +6,10 @@ import { describe, expect, it } from "vitest";
 import { renderWithQuery as render } from "../test/query";
 import { useRouteChrome } from "./useRouteChrome";
 
-function Chrome() {
-  useRouteChrome();
+type FocusPolicy = "heading" | "self" | "none";
+
+function Chrome({ focusOnMount = "heading" }: { focusOnMount?: FocusPolicy }) {
+  useRouteChrome(focusOnMount);
   return null;
 }
 
@@ -45,26 +47,28 @@ function DeferredHeading() {
   );
 }
 
-function renderApp(initial: string) {
+function renderApp(initial: string, focusOnMount: FocusPolicy = "heading") {
   render(
     <StrictMode>
       <MemoryRouter initialEntries={[initial]}>
-        <Chrome />
-        <Routes>
-          <Route path="/" element={<Page title="Dashboard" to="/shows" />} />
-          <Route path="/shows" element={<Page title="Shows" to="/" />} />
-          <Route
-            path="/blank"
-            element={
-              <>
-                <p>No heading here</p>
-                <Link to="/">Home</Link>
-              </>
-            }
-          />
-          <Route path="/async" element={<AsyncTitle />} />
-          <Route path="/deferred" element={<DeferredHeading />} />
-        </Routes>
+        <Chrome focusOnMount={focusOnMount} />
+        <main>
+          <Routes>
+            <Route path="/" element={<Page title="Dashboard" to="/shows" />} />
+            <Route path="/shows" element={<Page title="Shows" to="/" />} />
+            <Route
+              path="/blank"
+              element={
+                <>
+                  <p>No heading here</p>
+                  <Link to="/">Home</Link>
+                </>
+              }
+            />
+            <Route path="/async" element={<AsyncTitle />} />
+            <Route path="/deferred" element={<DeferredHeading />} />
+          </Routes>
+        </main>
       </MemoryRouter>
     </StrictMode>,
   );
@@ -113,5 +117,32 @@ describe("useRouteChrome", () => {
     expect(await screen.findByRole("heading", { name: "Deferred" })).toBeVisible();
     await waitFor(() => expect(document.title).toBe("Deferred · Dossier"));
     expect(screen.getByRole("heading", { name: "Deferred" })).toHaveFocus();
+  });
+
+  it("never moves focus when the route declares the none policy", async () => {
+    const user = userEvent.setup();
+    renderApp("/", "none");
+    await user.click(screen.getByRole("link", { name: "Continue" }));
+
+    await waitFor(() => expect(document.title).toBe("Shows · Dossier"));
+    expect(screen.getByRole("heading", { name: "Shows" })).not.toHaveFocus();
+    expect(screen.getByRole("main")).not.toHaveFocus();
+  });
+
+  it("focuses the main landmark when the route declares the self policy", async () => {
+    const user = userEvent.setup();
+    renderApp("/", "self");
+    await user.click(screen.getByRole("link", { name: "Continue" }));
+
+    await waitFor(() => expect(document.title).toBe("Shows · Dossier"));
+    expect(screen.getByRole("main")).toHaveFocus();
+    expect(screen.getByRole("heading", { name: "Shows" })).not.toHaveFocus();
+  });
+
+  it("does not steal focus on first mount under the self policy", () => {
+    renderApp("/", "self");
+    expect(document.title).toBe("Dashboard · Dossier");
+    expect(screen.getByRole("main")).not.toHaveFocus();
+    expect(screen.getByRole("heading", { name: "Dashboard" })).not.toHaveFocus();
   });
 });

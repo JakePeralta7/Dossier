@@ -19,7 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
 from app.config import PERSISTED_FIELDS, PERSISTED_SECRET_FIELDS, Settings, settings
-from app.core.settings_crypto import decrypt_secret, derive_fernet_key, encrypt_secret
+from app.core.settings_crypto import derive_fernet_key, encrypt_secret
 from app.core.settings_errors import (
     SettingsStoreError,
     SettingsStoreUnavailableError,
@@ -28,10 +28,11 @@ from app.core.settings_legacy import gather_legacy_sources
 from app.core.settings_runtime import (
     PersistedSnapshot,
     apply_snapshot_to_settings,
+    assemble_snapshot,
+    coerce_marker,
     filter_valid_legacy_values,
     remember_snapshot,
     serialize_persisted_values,
-    validate_persisted_values,
 )
 
 logger = logging.getLogger("dossier.settings")
@@ -111,32 +112,11 @@ def _read_snapshot_from_connection(connection: Any, cfg: Settings) -> PersistedS
         for item in _json_rows(row[6])
         if "key" in item
     }
-    normalized = validate_persisted_values(
-        {name: value for name, value in raw_values.items() if name in PERSISTED_FIELDS},
-        base=cfg,
-    )
-    secret_keys: set[str] = set()
-    secrets: dict[str, str] = {}
-    secret_errors: dict[str, str] = {}
-    for key, ciphertext in raw_secrets.items():
-        if key not in PERSISTED_SECRET_FIELDS:
-            continue
-        secret_keys.add(key)
-        try:
-            plaintext = decrypt_secret(cfg.settings_key, ciphertext)
-        except SettingsStoreError as exc:
-            secret_errors[key] = exc.code
-            continue
-        if not plaintext:
-            secret_errors[key] = "settings_secret_unreadable"
-            continue
-        secrets[key] = plaintext
-    return PersistedSnapshot(
+    return assemble_snapshot(
+        cfg,
+        values=raw_values,
+        secrets=raw_secrets,
         revision=int(row[0]),
-        values=normalized,
-        secrets=secrets,
-        secret_keys=frozenset(secret_keys),
-        secret_errors=secret_errors,
         setup_completed_at=row[1],
         legacy_imported_at=row[2],
         updated_at=row[3],
@@ -156,18 +136,6 @@ def read_snapshot_sync(config: Settings | None = None) -> PersistedSnapshot:
         raise SettingsStoreUnavailableError() from None
     finally:
         engine.dispose()
-
-
-def _coerce_marker(value: Any) -> datetime | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
 
 
 def _import_legacy_sync_if_needed(cfg: Settings) -> None:
@@ -249,7 +217,7 @@ def _import_legacy_sync_if_needed(cfg: Settings) -> None:
                     ),
                     {"key": name, "ciphertext": ciphertext},
                 )
-            marker = _coerce_marker(sources.setup_completed_at)
+            marker = coerce_marker(sources.setup_completed_at)
             if marker is not None and state_row[1] is None:
                 connection.execute(
                     text(

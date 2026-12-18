@@ -11,6 +11,7 @@ from app.models.season import Season
 from app.models.show import Show
 from app.repositories.season import SeasonRepository
 from app.services.base import BaseService
+from app.services.season_dtos import SeasonDTO, season_dto
 
 
 def _trimmed_name(name: str) -> str:
@@ -32,9 +33,10 @@ class SeasonService(BaseService):
             raise ConflictError(f"season {trimmed!r} already exists on this show") from exc
         return season, 0
 
-    async def list_for_show(self, show_id: UUID) -> list[tuple[Season, int]]:
+    async def list_for_show(self, show_id: UUID) -> list[SeasonDTO]:
         await self._uow.repository(Show).require(show_id)
-        return await self._uow.repo(SeasonRepository).list_for_show(show_id)
+        rows = await self._uow.repo(SeasonRepository).list_for_show(show_id)
+        return [season_dto(season, count) for season, count in rows]
 
     async def rename(self, show_id: UUID, season_id: UUID, name: str) -> tuple[Season, int]:
         trimmed = _trimmed_name(name)

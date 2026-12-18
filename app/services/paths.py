@@ -24,6 +24,7 @@ from app.media.bundle import SPEC_NAME
 from app.models.episode import Episode
 from app.models.source import Source
 from app.storage.base import validate_object_key
+from app.storage.keys import MODELS_KEY_PREFIX, model_key, object_key
 
 if TYPE_CHECKING:
     from app.storage.base import ObjectStore
@@ -155,13 +156,6 @@ async def resolve_workspace_prefix(
             if await store.head(f"{candidate}/{SPEC_NAME}") is not None:
                 return candidate
     raise InvalidOperationError("the episode has no workspace; re-ingest it to create one")
-
-
-def object_key(prefix: str, *parts: str) -> str:
-    """Join a workspace prefix and suffix parts into one validated key."""
-
-    segments = [prefix, *[part.strip("/") for part in parts if part.strip("/")]]
-    return validate_object_key("/".join(segments))
 
 
 def revision_key(prefix: str, revision: int) -> str:
@@ -336,7 +330,6 @@ def qc_current_key(prefix: str, revision: int, label: str | None) -> str:
 # ``voice/`` subtrees). The bucket is shared, so every root owns exactly one
 # top-level prefix (resources keys carry none - they start with a show id).
 
-MODELS_KEY_PREFIX = "models"
 RUNS_KEY_PREFIX = "runs"
 """Every models-/runs-root object key starts here (the bucket is shared)."""
 
@@ -346,12 +339,6 @@ RUNS_KEY_PREFIX = "runs"
 NON_RESOURCE_KEY_PREFIXES: frozenset[str] = frozenset(
     {DATASETS_KEY_PREFIX, EXPORTS_KEY_PREFIX, MODELS_KEY_PREFIX, RUNS_KEY_PREFIX}
 )
-
-
-def model_key(relative_path: str) -> str:
-    """One model artifact: ``models/<models_dir-relative path>``."""
-
-    return object_key(MODELS_KEY_PREFIX, relative_path)
 
 
 def run_key(relative_path: str) -> str:

@@ -40,10 +40,10 @@ from app.services.jobs_validation import RERUN_SUCCEEDED_KINDS as RERUN_SUCCEEDE
 from app.services.jobs_validation import RETRYABLE_STATUSES as RETRYABLE_STATUSES
 from app.services.jobs_validation import TERMINAL_STATUSES as TERMINAL_STATUSES
 from app.services.jobs_validation import _now as _now
-from app.services.jobs_validation import _registered_task as _registered_task
 from app.services.jobs_validation import _validate_task_params as _validate_task_params
 from app.services.jobs_validation import input_hash as input_hash
 from app.services.jobs_validation import is_chain_root as is_chain_root
+from app.services.task_catalog import TaskCatalog, TaskSpecView, default_task_catalog
 
 logger = logging.getLogger("dossier.jobs")
 
@@ -51,11 +51,25 @@ logger = logging.getLogger("dossier.jobs")
 class JobService(BaseService):
     """Create, list, cancel and transition job rows."""
 
-    def __init__(self, uow: UnitOfWork) -> None:
+    def __init__(self, uow: UnitOfWork, *, task_catalog: TaskCatalog | None = None) -> None:
         super().__init__(uow)
+        self._catalog: TaskCatalog = (
+            task_catalog if task_catalog is not None else default_task_catalog()
+        )
         self._chain = JobsChain(self)
         self._reconcile = JobsReconcile(self)
         self._routing = JobsRouting(self)
+
+    def task_spec(self, kind: str) -> TaskSpecView:
+        return self._catalog.get(kind)
+
+    def try_task_spec(self, kind: str) -> TaskSpecView | None:
+        return self._catalog.try_get(kind)
+
+    def queue_for_kind(self, kind: str) -> str:
+        """queue_for using this service's catalog (static queue_for keeps the process one)."""
+
+        return JobsRouting.queue_for(kind, _settings=settings, catalog=self._catalog)
 
     async def create(
         self,
@@ -77,7 +91,7 @@ class JobService(BaseService):
         not the stale ``succeeded`` row.
         """
 
-        spec = _registered_task(kind)  # validate before touching the database
+        spec = self.task_spec(kind)  # validate before touching the database
         config = _validate_task_params(
             kind,
             spec,

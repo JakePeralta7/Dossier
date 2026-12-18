@@ -28,6 +28,7 @@ from app.api.schemas.common import Page
 from app.api.schemas.errors import errors
 from app.api.schemas.resources import ResourceOut, ResourceUpdate
 from app.media.storage import UploadItem
+from app.services.resource_dtos import resource_dto
 from app.services.resources import ResourceFile
 
 router = APIRouter(tags=["resources"])
@@ -59,7 +60,7 @@ async def list_resources(
         offset=offset,
     )
     return Page(
-        items=[ResourceOut.from_row(row) for row in result.items],
+        items=[ResourceOut.from_dto(resource_dto(row)) for row in result.items],
         total=result.total,
         limit=limit,
         offset=offset,
@@ -90,7 +91,7 @@ async def create_resource(
         )
     finally:
         await file.close()
-    return ResourceOut.from_row(row)
+    return ResourceOut.from_dto(resource_dto(row))
 
 
 @router.patch(
@@ -105,7 +106,7 @@ async def update_resource(
     service: ResourceServiceDep,
 ) -> ResourceOut:
     row = await service.update(show_id, resource_id, name=payload.name, details=payload.metadata)
-    return ResourceOut.from_row(row)
+    return ResourceOut.from_dto(resource_dto(row))
 
 
 @router.post(
@@ -130,7 +131,7 @@ async def replace_resource(
         )
     finally:
         await file.close()
-    return ResourceOut.from_row(row)
+    return ResourceOut.from_dto(resource_dto(row))
 
 
 @router.post(
@@ -143,7 +144,7 @@ async def archive_resource(
     resource_id: UUID,
     service: ResourceServiceDep,
 ) -> ResourceOut:
-    return ResourceOut.from_row(await service.archive(show_id, resource_id))
+    return ResourceOut.from_dto(resource_dto(await service.archive(show_id, resource_id)))
 
 
 @router.post(
@@ -156,7 +157,7 @@ async def restore_resource(
     resource_id: UUID,
     service: ResourceServiceDep,
 ) -> ResourceOut:
-    return ResourceOut.from_row(await service.restore(show_id, resource_id))
+    return ResourceOut.from_dto(resource_dto(await service.restore(show_id, resource_id)))
 
 
 @router.get(

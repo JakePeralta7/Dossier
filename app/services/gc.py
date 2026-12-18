@@ -47,7 +47,6 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -72,7 +71,7 @@ from app.services.paths import (
     is_generation_id,
     resolve_workspace_prefix,
 )
-from app.storage.base import MultipartUploadEntry, ObjectEntry, ObjectHead, ObjectStore
+from app.storage.base import MultipartUploadEntry, ObjectEntry, ObjectHead, ObjectStore, reading
 
 logger = logging.getLogger("dossier.gc")
 
@@ -567,11 +566,8 @@ async def _read_object_bytes(store: ObjectStore, key: str) -> bytes:
     """Read one small reference object (manifest/marker) fully."""
 
     streamed = await store.get_stream(key)
-    try:
-        return await anyio.to_thread.run_sync(partial(_read_stream_capped, streamed.stream))
-    finally:
-        with anyio.CancelScope(shield=True), suppress(Exception):
-            await anyio.to_thread.run_sync(streamed.stream.close)
+    async with reading(streamed) as stream:
+        return await anyio.to_thread.run_sync(partial(_read_stream_capped, stream))
 
 
 def _is_aged(entry: ObjectEntry, cutoff: datetime) -> bool:

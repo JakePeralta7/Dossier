@@ -20,7 +20,7 @@ from uuid import UUID
 
 from app.core.exceptions import InvalidOperationError
 from app.models.job import Job
-from app.queue.registry import TASK_REGISTRY, TaskSpec
+from app.services.task_catalog import TaskSpecView
 
 if TYPE_CHECKING:
     pass
@@ -105,25 +105,6 @@ _ANALYSIS_STAGE_MAP: dict[str, tuple[bool, float]] = {
     kind: (best_effort, segment_end) for kind, best_effort, segment_end in ANALYSIS_STAGES
 }
 _MAX_MESSAGE = 4000
-
-
-def _ensure_tasks() -> None:
-    """Import the task modules for their registration side effects."""
-
-    import app.queue.tasks  # noqa: F401  (populate TASK_REGISTRY)
-
-
-def _registered_task(kind: str) -> TaskSpec:
-    """Resolve a task kind, importing the task modules on first use.
-
-    The API imports ``app.queue.tasks`` at startup; a service-only caller (a CLI
-    or the smoke script) must not see an empty registry just because nothing
-    imported the handlers yet. The import is local to avoid an import cycle
-    (tasks import this module).
-    """
-
-    _ensure_tasks()
-    return TASK_REGISTRY.get(kind)
 
 
 def input_hash(episode_id: UUID | None, kind: str, config: Mapping[str, Any]) -> str:
@@ -220,7 +201,7 @@ def _describe_annotation(annotation: Any) -> str:
 
 def _validate_task_params(
     kind: str,
-    spec: TaskSpec,
+    spec: TaskSpecView,
     params: Mapping[str, Any],
     *,
     episode_id: UUID | None,

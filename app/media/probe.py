@@ -28,7 +28,6 @@ timeout's equivalent). ``av.open`` also gets the same IO timeout.
 
 from __future__ import annotations
 
-import re
 import threading
 from collections.abc import Mapping
 from contextlib import suppress
@@ -38,6 +37,8 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 
 import anyio
+
+from app.core.redact import redact_reason
 
 # ``AV_DISPOSITION_ATTACHED_PIC``: cover art that looks like a video stream.
 _ATTACHED_PIC = 0x400
@@ -234,7 +235,7 @@ def _probe_with_pyav(source: Path | str, timeout_s: float) -> ProbeResult:
         raise
     except Exception as exc:
         raise MediaError(
-            f"could not read {_display_name(source)}: {_error_reason(exc, source)}"
+            f"could not read {_display_name(source)}: {redact_reason(exc, source)}"
         ) from (None if is_url else exc)
     try:
         return _describe(source, container)
@@ -242,7 +243,7 @@ def _probe_with_pyav(source: Path | str, timeout_s: float) -> ProbeResult:
         raise
     except Exception as exc:
         raise MediaError(
-            f"could not read {_display_name(source)}: {_error_reason(exc, source)}"
+            f"could not read {_display_name(source)}: {redact_reason(exc, source)}"
         ) from (None if is_url else exc)
     finally:
         with suppress(Exception):
@@ -508,31 +509,6 @@ def _float_value(value: Any) -> float:
         return float(value)  # Fraction
     except TypeError, ValueError, OverflowError:
         return 0.0
-
-
-def _error_reason(exc: BaseException, source: Path | str) -> str:
-    """The exception's short reason, without the host path it may carry."""
-
-    strerror = getattr(exc, "strerror", None)
-    if isinstance(strerror, str) and strerror.strip():
-        return strerror.strip().split("?", 1)[0].strip() or "invalid media data"
-    message = str(exc).strip()
-    candidates: set[str] = set()
-    if isinstance(source, Path):
-        candidates = {str(source), source.as_posix()}
-    elif isinstance(source, str) and source:
-        # A URL source: strip the full URL (and its query) so a presigned
-        # URL's signature is unrecoverable from the reason.
-        candidates = {source}
-        parts = urlsplit(source)
-        if parts.query:
-            candidates.add("?" + parts.query)
-            candidates.add(parts._replace(query="", fragment="").geturl())
-    for candidate in sorted(candidates, key=len, reverse=True):
-        message = message.replace(candidate, "")
-    message = message.split("?", 1)[0]
-    message = re.sub(r"\s+", " ", message).strip(" :'\"")
-    return message or "invalid media data"
 
 
 # ---------------------------------------------------------------------------
