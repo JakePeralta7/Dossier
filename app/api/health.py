@@ -14,19 +14,22 @@ is authenticated, and importing this module opens no connections.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from collections.abc import Awaitable, Callable
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import text
 
 from app.api.deps import UoWDep
 from app.config import settings
 from app.db.session import engine
+from app.services.health import (
+    DependencyState,
+    HealthProbes,
+    database_probe,
+    valkey_probe,
+)
 from app.services.settings_store import SettingsStoreService
 from app.storage import resolve_s3_config
 
@@ -34,11 +37,6 @@ logger = logging.getLogger("dossier.health")
 
 router = APIRouter(tags=["health"])
 
-DependencyState = Literal["ok", "unavailable", "not_configured"]
-
-# Total bound for one /readyz dependency evaluation. The Valkey socket
-# timeouts (2s each, below) are nested inside this bound.
-_READY_TIMEOUT_SECONDS = 2.0
 _NO_STORE_HEADERS = {"Cache-Control": "no-store"}
 
 
@@ -98,69 +96,29 @@ class ReadyzS3NotConfiguredOut(BaseModel):
 
 
 async def _check_database() -> DependencyState:
-    try:
-        async with engine.connect() as connection:
-            await connection.execute(text("SELECT 1"))
-    except asyncio.CancelledError:
-        raise
-    except Exception:  # noqa: BLE001 - readiness reports, it never raises
-        logger.warning("readiness: Postgres check failed", exc_info=True)
-        return "unavailable"
-    return "ok"
+    """Default Postgres leg. Kept module-level: tests/test_request_id.py patches it."""
+    return await database_probe(engine)
 
 
 async def _check_valkey() -> DependencyState:
-    from redis.asyncio import Redis
+    """Default Valkey leg. Kept module-level: tests/test_request_id.py patches it."""
+    return await valkey_probe(settings.valkey_url)
 
-    client: Redis | None = None
-    try:
-        client = Redis.from_url(
-            settings.valkey_url,
-            socket_connect_timeout=2,
-            socket_timeout=2,
-        )
-        await client.ping()
-    except asyncio.CancelledError:
-        raise
-    except Exception:  # noqa: BLE001 - readiness reports, it never raises
-        logger.warning("readiness: Valkey check failed", exc_info=True)
-        return "unavailable"
-    finally:
-        if client is not None:
-            await client.aclose()
-    return "ok"
+
+# The provider lives here, not in app.api.deps: this module imports UoWDep
+# from app.api.deps, so deps importing the probes from here at module scope
+# would be circular (and a lazy import there would be worse).
+def get_health_probes() -> HealthProbes:
+    """Resolve the default probes at request time so a monkeypatch still applies."""
+    return HealthProbes(database=_check_database, valkey=_check_valkey)
+
+
+HealthProbesDep = Annotated[HealthProbes, Depends(get_health_probes)]
 
 
 @router.get("/health", response_model=HealthOut)
 async def health() -> HealthOut:
     return HealthOut()
-
-
-async def _safe_leg(
-    check: Callable[[], Awaitable[DependencyState]],
-) -> DependencyState:
-    """Run one leg: any exception becomes ``unavailable``, never a raise.
-
-    ``CancelledError`` is re-raised untouched so a cancelled request (or
-    the total-bound timeout) propagates into the leg instead of being
-    swallowed as a leg result.
-    """
-
-    try:
-        return await check()
-    except asyncio.CancelledError:
-        raise
-    except Exception:  # noqa: BLE001 - readiness reports, it never raises
-        logger.warning("readiness leg failed", exc_info=True)
-        return "unavailable"
-
-
-def _task_result(task: asyncio.Task[DependencyState]) -> DependencyState:
-    """A finished leg's state, or ``unavailable`` if it did not finish cleanly."""
-
-    if task.done() and not task.cancelled() and task.exception() is None:
-        return task.result()
-    return "unavailable"
 
 
 def _settings_store_unavailable() -> JSONResponse:
@@ -183,37 +141,18 @@ def _settings_store_unavailable() -> JSONResponse:
     )
 
 
-async def _dependency_checks() -> JSONResponse:
+async def _dependency_checks(probes: HealthProbes) -> JSONResponse:
     """The Postgres+Valkey probe shared by ``/readyz`` once setup completes.
 
-    Total bound: ``asyncio.wait_for`` at ``_READY_TIMEOUT_SECONDS`` over
-    ``asyncio.gather`` of both legs (each running as its own task via
-    :func:`_safe_leg`). On timeout the pending leg degrades to
+    The injected :class:`~app.services.health.HealthProbes` owns the total
+    bound over both legs. On timeout the pending leg degrades to
     ``unavailable`` while a leg that already finished keeps its result;
     the endpoint itself never raises for leg failures. Request
     cancellation propagates into both legs and is re-raised after they
     have been cancelled and awaited, so no leg is left detached.
     """
 
-    database_task = asyncio.create_task(_safe_leg(_check_database))
-    valkey_task = asyncio.create_task(_safe_leg(_check_valkey))
-    try:
-        database, valkey = await asyncio.wait_for(
-            asyncio.gather(database_task, valkey_task),
-            timeout=_READY_TIMEOUT_SECONDS,
-        )
-    except TimeoutError:
-        logger.warning("readiness checks timed out after %ss", _READY_TIMEOUT_SECONDS)
-        database_task.cancel()
-        valkey_task.cancel()
-        await asyncio.gather(database_task, valkey_task, return_exceptions=True)
-        database = _task_result(database_task)
-        valkey = _task_result(valkey_task)
-    except asyncio.CancelledError:
-        database_task.cancel()
-        valkey_task.cancel()
-        await asyncio.gather(database_task, valkey_task, return_exceptions=True)
-        raise
+    database, valkey = await probes.check_dependencies()
     checks = ReadyChecks(database=database, valkey=valkey)
     ready_now = database == "ok" and valkey == "ok"
     payload = ReadyOut(status="ok" if ready_now else "degraded", checks=checks)
@@ -242,7 +181,7 @@ async def _dependency_checks() -> JSONResponse:
     },
     include_in_schema=True,
 )
-async def readyz(uow: UoWDep) -> JSONResponse:
+async def readyz(uow: UoWDep, probes: HealthProbesDep) -> JSONResponse:
     """Setup-aware readiness.
 
     Until first-run setup completes this answers 503 with the canonical
@@ -284,4 +223,4 @@ async def readyz(uow: UoWDep) -> JSONResponse:
             content=ReadyzS3NotConfiguredOut().model_dump(),
             headers=_NO_STORE_HEADERS,
         )
-    return await _dependency_checks()
+    return await _dependency_checks(probes)

@@ -26,12 +26,14 @@ from sqlalchemy.pool import NullPool
 from starlette.websockets import WebSocketDisconnect
 
 from app.api import health as health_module
+from app.api.health import get_health_probes
 from app.api.setup import reset_setup_token_attempts
 from app.config import Settings, settings
 from app.core.settings_crypto import decrypt_secret, encrypt_secret
 from app.core.settings_runtime import reset_runtime_settings_state
 from app.main import app
 from app.services import setup as setup_service
+from app.services.health import HealthProbes
 from app.services.model_download import ARTIFACTS, ModelDownloadError
 from app.storage import ObjectHead, resolve_s3_config
 from tests.conftest import TEST_DATABASE_URL, _seed_baseline_settings_row
@@ -1167,17 +1169,17 @@ async def test_pre_setup_gating_allowlist(client: AsyncClient, config_dir: Path)
 async def test_readyz_ok_after_completion(
     client: AsyncClient,
     config_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def ok() -> health_module.DependencyState:
         return "ok"
 
-    monkeypatch.setattr(health_module, "_check_database", ok)
-    monkeypatch.setattr(health_module, "_check_valkey", ok)
+    app.dependency_overrides[get_health_probes] = lambda: HealthProbes(database=ok, valkey=ok)
+    try:
+        await _complete(client, config_dir, force=True)
 
-    await _complete(client, config_dir, force=True)
-
-    readyz = await client.get("/readyz")
+        readyz = await client.get("/readyz")
+    finally:
+        app.dependency_overrides.pop(get_health_probes, None)
     assert readyz.status_code == 200
     assert readyz.headers["cache-control"] == "no-store"
     assert readyz.json() == {
@@ -1189,21 +1191,23 @@ async def test_readyz_ok_after_completion(
 async def test_readyz_complete_but_blank_s3_endpoint_is_503_secret_free(
     client: AsyncClient,
     config_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def must_not_probe() -> health_module.DependencyState:
         raise AssertionError("/readyz must not probe dependencies when S3 is unconfigured")
 
-    monkeypatch.setattr(health_module, "_check_database", must_not_probe)
-    monkeypatch.setattr(health_module, "_check_valkey", must_not_probe)
+    app.dependency_overrides[get_health_probes] = lambda: HealthProbes(
+        database=must_not_probe, valkey=must_not_probe
+    )
+    try:
+        await _complete(client, config_dir, force=True)
 
-    await _complete(client, config_dir, force=True)
+        # Marker-present-but-blank-endpoint: setup reads complete, but the live
+        # S3 config is not configured, so readiness must not report ready.
+        _set_setting_value("s3_endpoint_url", "")
 
-    # Marker-present-but-blank-endpoint: setup reads complete, but the live
-    # S3 config is not configured, so readiness must not report ready.
-    _set_setting_value("s3_endpoint_url", "")
-
-    response = await client.get("/readyz")
+        response = await client.get("/readyz")
+    finally:
+        app.dependency_overrides.pop(get_health_probes, None)
 
     assert response.status_code == 503, response.text
     assert response.headers["cache-control"] == "no-store"
