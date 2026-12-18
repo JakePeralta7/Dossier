@@ -4,6 +4,7 @@ import { type KeyboardEvent, useId, useRef, useState } from "react";
 import { api } from "../../api/client";
 import { formatDuration } from "../../api/format";
 import { useDelayedLoading } from "../../components/useDelayedLoading";
+import { FaceThumb } from "./FaceThumb";
 import { draftStatusFor, matchMethodLabel, matchStrengthLabel, subjectMicLabel } from "./review";
 import { persistShortcuts, readShortcutsEnabled } from "./shortcuts";
 import type { Subject } from "./types";
@@ -56,25 +57,6 @@ function isBlockedTarget(target: EventTarget | null, queue: HTMLElement | null):
 /** Persisted file status; draft edits belong to the sheet, not the queue. */
 function statusFor(subject: Subject) {
   return draftStatusFor(subject, subject.personId ?? "", false);
-}
-
-function FaceThumb({ trackId, label }: { trackId: string; label: string }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
-    return (
-      <span className="case-silhouette flex h-full w-full items-center justify-center">
-        <User size={22} aria-hidden="true" />
-      </span>
-    );
-  }
-  return (
-    <img
-      src={api.faceThumbUrl(trackId)}
-      alt={`Face exhibit for ${label}`}
-      className="h-full w-full object-cover"
-      onError={() => setFailed(true)}
-    />
-  );
 }
 
 /**
@@ -214,8 +196,10 @@ export function SubjectQueue({
                   {subject.faceTrackId ? (
                     <FaceThumb
                       key={subject.faceTrackId}
-                      trackId={subject.faceTrackId}
-                      label={subject.code}
+                      src={api.faceThumbUrl(subject.faceTrackId)}
+                      alt={`Face exhibit for ${subject.code}`}
+                      fallbackClassName="case-silhouette flex h-full w-full items-center justify-center"
+                      fallback={<User size={22} aria-hidden="true" />}
                     />
                   ) : (
                     <span className="case-silhouette flex h-full w-full items-center justify-center">

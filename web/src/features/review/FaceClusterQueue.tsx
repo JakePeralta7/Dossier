@@ -1,9 +1,9 @@
 import { Badge, Button, Spinner } from "@ui";
 import { ScanFace } from "lucide-react";
-import { useState } from "react";
 import { api } from "../../api/client";
 import type { FaceCluster, SeedProposal } from "../../api/types";
 import { useDelayedLoading } from "../../components/useDelayedLoading";
+import { FaceThumb } from "./FaceThumb";
 import {
   faceAssignmentMethodLabel,
   faceClusterLabel,
@@ -23,25 +23,6 @@ export interface FaceClusterQueueProps {
   onEnrolSeed?: (personId: string, clusterKey: string) => void;
   /** Clusters are still fetching: delayed spinner, never the empty line. */
   loading?: boolean;
-}
-
-function RepThumb({ trackId, label }: { trackId: string; label: string }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
-    return (
-      <span className="flex h-full w-full items-center justify-center bg-bg-muted text-fg-subtle">
-        <ScanFace size={22} aria-hidden="true" />
-      </span>
-    );
-  }
-  return (
-    <img
-      src={api.faceThumbUrl(trackId)}
-      alt={`Representative face for ${label}`}
-      className="h-full w-full object-cover"
-      onError={() => setFailed(true)}
-    />
-  );
 }
 
 function countLabel(count: number, singular: string, plural: string): string {
@@ -118,7 +99,11 @@ export function FaceClusterQueue({
                 className="case-queue-item focus-ring flex min-w-60 shrink-0 items-center gap-3 p-2 text-left lg:w-full lg:min-w-0"
               >
                 <span className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-sm border border-border bg-bg-muted">
-                  <RepThumb trackId={cluster.representative_track_id} label={label} />
+                  <FaceThumb
+                    src={api.faceThumbUrl(cluster.representative_track_id)}
+                    alt={`Representative face for ${label}`}
+                    fallback={<ScanFace size={22} aria-hidden="true" />}
+                  />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="case-meta block">{label}</span>
