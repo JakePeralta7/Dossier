@@ -31,8 +31,9 @@ from app.core.settings_errors import (
     SettingsValidationError,
 )
 from app.core.settings_registry import SETTING_FIELDS, etag_for_revision
-from app.core.settings_runtime import resolve_stored_secret, serialize_persisted_values
+from app.core.settings_runtime import serialize_persisted_values
 from app.services.base import BaseService
+from app.services.s3_draft import merge_s3_draft
 from app.services.settings_store import SettingsStoreService
 
 logger = logging.getLogger("dossier.settings")
@@ -319,50 +320,35 @@ class SettingsService(BaseService):
         store = self._store()
         snapshot = await store.refresh_live(cfg, ensure_legacy=False, force=True)
 
-        def resolve_text(posted: str | None, stored: Any, default: str = "") -> str:
-            if posted is not None:
-                return posted.strip()
-            text = str(stored if stored is not None else default)
-            return text.strip()
-
-        def resolve_secret(name: str, posted: str | None) -> str:
-            if posted is not None and posted.strip():
-                return posted.strip()
-            # Blank/omitted: use the stored secret; fail closed if it cannot
-            # be decrypted, mirroring setup completion error semantics.
-            state = resolve_stored_secret(
-                cfg,
-                name,
-                secret_keys=snapshot.secret_keys,
-                secret_errors=snapshot.secret_errors,
-            )
-            if state.error == "settings_key_missing":
-                raise SettingsKeyMissingError()
-            if state.error:
-                raise SettingsStoreError("stored secret cannot be decrypted", code=state.error)
-            return state.value
-
-        merged_endpoint = resolve_text(endpoint_url, cfg.s3_endpoint_url)
-        merged_bucket = resolve_text(bucket, cfg.s3_bucket)
-        merged_region = resolve_text(region, cfg.s3_region, "us-east-1") or "us-east-1"
-        merged_style = (
-            addressing_style
-            if addressing_style is not None
-            else str(cfg.s3_addressing_style or "path")
+        draft = merge_s3_draft(
+            cfg,
+            endpoint_url=endpoint_url,
+            bucket=bucket,
+            region=region,
+            addressing_style=addressing_style,
+            access_key=access_key,
+            secret_key=secret_key,
+            secret_keys=snapshot.secret_keys,
+            secret_errors=snapshot.secret_errors,
         )
-        merged_access = resolve_secret("s3_access_key", access_key)
-        merged_secret = resolve_secret("s3_secret_key", secret_key)
+        # Blank/omitted secrets fail closed when the stored one cannot be
+        # decrypted, mirroring setup completion error semantics.
+        for code in (draft.access_key_error, draft.secret_key_error):
+            if code == "settings_key_missing":
+                raise SettingsKeyMissingError()
+            if code:
+                raise SettingsStoreError("stored secret cannot be decrypted", code=code)
 
         from app.services import setup as setup_service
 
         error_code = await anyio.to_thread.run_sync(
             lambda: setup_service.probe_s3_bucket(
-                endpoint_url=merged_endpoint,
-                bucket=merged_bucket,
-                region=merged_region,
-                addressing_style=merged_style,
-                access_key=merged_access,
-                secret_key=merged_secret,
+                endpoint_url=draft.endpoint_url,
+                bucket=draft.bucket,
+                region=draft.region,
+                addressing_style=draft.addressing_style,
+                access_key=draft.access_key,
+                secret_key=draft.secret_key,
             )
         )
         return {"ok": error_code is None, "error_code": error_code}
