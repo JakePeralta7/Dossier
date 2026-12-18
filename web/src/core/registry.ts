@@ -38,15 +38,12 @@ export interface WidgetA11yContract {
   liveRegion: "polite" | "assertive" | "none";
 }
 
-/**
- * Declared per-route accessibility contract. Task 9 declares the contract and
- * pins it in registry contract tests; feature suites continue to enforce the
- * underlying behavior (h1 heading, shell focus, Wrapped stepper keyboard,
- * review shortcuts, reduced motion and live regions).
- */
-export interface RouteA11yContract extends WidgetA11yContract {
-  /** Focus destination after a client-side route change. */
-  focusOnMount: "heading" | "self" | "none";
+/** Focus destination after a client-side route change (consumed by useRouteChrome). */
+export type RouteFocusOnMount = "heading" | "self" | "none";
+
+/** Declared per-route accessibility contract, consumed by the shell chrome hook. */
+export interface RouteA11yContract {
+  focusOnMount: RouteFocusOnMount;
 }
 
 /**
@@ -116,38 +113,6 @@ export function pollWhileActive(preset: PollWhileActivePreset, active: boolean):
   return active ? preset.intervalMs : preset.idleIntervalMs;
 }
 
-/** Feature-local query option override declared on a route (defaults stay in query-client.ts). */
-export interface QueryOverride {
-  /** Stable description of the query affected (e.g. "setup.status"). */
-  query: string;
-  retry?: boolean;
-  staleTime?: number;
-}
-
-/** Declared polling behavior for a route's queries (metadata for the hooks). */
-export interface QueryPollPreset {
-  intervalMs: number;
-  /** Idle cadence once the active condition clears (`false` = stop polling). */
-  idleIntervalMs?: number | false;
-  /** Query-key prefix or query name being polled. */
-  target: string;
-  /** Optional human description of the active condition. */
-  condition?: string;
-}
-
-/**
- * Per-route query preset/override metadata. Query-key prefixes remain owned by
- * api/query-keys.ts and client defaults by api/query-client.ts; descriptors only
- * declare what their feature reads/overrides.
- */
-export interface QueryPreset {
-  id: string;
-  /** Top-level QUERY_KEYS prefixes read by this feature. */
-  keyRoots: readonly string[];
-  poll?: QueryPollPreset;
-  overrides?: readonly QueryOverride[];
-}
-
 /** Optional per-route copy/target for the generalized route error boundary. */
 export interface RouteFailureMeta {
   message?: string;
@@ -167,9 +132,7 @@ export interface RouteFeature {
   nav?: RouteNavMeta;
   /** Active nav section id for detail routes that have no nav entry of their own. */
   navSection?: string;
-  capabilities: readonly string[];
   loader: RouteLoader;
-  queryPreset: QueryPreset;
   a11y: RouteA11yContract;
   failure?: RouteFailureMeta;
 }
@@ -225,6 +188,14 @@ export function matchRouteFeature(
     }
   }
   return best;
+}
+
+/** Declared focus policy for a pathname; unmatched paths keep the historical heading focus. */
+export function focusOnMountFor(
+  features: readonly RouteFeature[],
+  pathname: string,
+): RouteFocusOnMount {
+  return matchRouteFeature(features, pathname)?.a11y.focusOnMount ?? "heading";
 }
 
 /** Primary nav descriptors in rendered order (ascending nav.order). */

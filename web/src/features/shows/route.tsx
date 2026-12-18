@@ -12,17 +12,6 @@ export const showsRoute: RouteFeature = {
     order: 20,
     paletteParent: "Shows",
   },
-  capabilities: ["shows.read", "shows.create"],
   loader: () => import("../../pages/ShowsPage").then((module) => ({ default: module.ShowsPage })),
-  queryPreset: {
-    id: "shows-list",
-    keyRoots: ["shows"],
-  },
-  a11y: {
-    headingLevel: 1,
-    focusOnMount: "heading",
-    keyboard: [],
-    motion: "none",
-    liveRegion: "none",
-  },
+  a11y: { focusOnMount: "heading" },
 };

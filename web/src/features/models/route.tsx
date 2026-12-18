@@ -12,17 +12,6 @@ export const modelsRoute: RouteFeature = {
     order: 40,
     paletteParent: "Models",
   },
-  capabilities: ["models.read", "models.train"],
   loader: () => import("../../pages/ModelsPage").then((module) => ({ default: module.ModelsPage })),
-  queryPreset: {
-    id: "models-runs",
-    keyRoots: ["models"],
-  },
-  a11y: {
-    headingLevel: 1,
-    focusOnMount: "heading",
-    keyboard: ["model-card-disclosure"],
-    motion: "none",
-    liveRegion: "polite",
-  },
+  a11y: { focusOnMount: "heading" },
 };
