@@ -19,7 +19,7 @@ import re
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +33,8 @@ from app.config import (
     Settings,
     settings,
 )
-from app.core.settings_errors import SettingsValidationError
+from app.core.settings_crypto import decrypt_secret
+from app.core.settings_errors import SettingsStoreError, SettingsValidationError
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +52,15 @@ class PersistedSnapshot:
     @property
     def setup_complete(self) -> bool:
         return self.setup_completed_at is not None
+
+
+@dataclass(frozen=True, slots=True)
+class StoredSecret:
+    """One resolved persisted secret: live text, stored presence, coded error."""
+
+    value: str = ""
+    present: bool = False
+    error: str | None = None
 
 
 _cache_lock = threading.RLock()
@@ -229,6 +239,133 @@ def validate_persisted_values(
     return _validated_subset(values, base_values=base_values, base=base)
 
 
+def coerce_marker(value: Any) -> datetime | None:
+    """Tolerant read-side marker parser: UTC datetime, or ``None`` when unusable.
+
+    Accepts ``datetime`` instances and ISO-8601 strings (``Z`` or offset,
+    naive means UTC); absent, blank, malformed or non-string values normalize
+    to ``None`` (treated as not set) instead of leaking a raw stored value.
+    """
+
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def require_marker(value: Any) -> datetime:
+    """Strict write-side marker parser: raises a field-keyed validation error."""
+
+    marker = coerce_marker(value)
+    if marker is None:
+        raise SettingsValidationError({"setup_completed_at": "invalid value"})
+    return marker
+
+
+def resolve_stored_secret(
+    config: Settings,
+    name: str,
+    *,
+    explicit: frozenset[str] | None = None,
+    secret_keys: frozenset[str] | None = None,
+    secret_errors: Mapping[str, str] | None = None,
+) -> StoredSecret:
+    """Resolve one stored secret without I/O, logging or raising.
+
+    ``secret_keys``/``secret_errors`` default to the live persisted snapshot's
+    private markers on ``config`` (callers may pass a snapshot's instead).
+    Explicit init fields, when considered, always win: a live value is present
+    and never carries a stored error. A persisted key marks presence even when
+    its plaintext is blank (fail closed), and its coded error is surfaced so
+    callers can map it; unknown keys never carry an error.
+    """
+
+    raw = getattr(config, name, None)
+    getter = getattr(raw, "get_secret_value", None)
+    if callable(getter):
+        value = str(getter()).strip()
+    elif raw is None:
+        value = ""
+    else:
+        value = str(raw).strip()
+    keys: frozenset[str] = (
+        secret_keys
+        if secret_keys is not None
+        else frozenset(getattr(config, "_persisted_secret_keys", frozenset()))
+    )
+    errors: Mapping[str, str] = (
+        secret_errors
+        if secret_errors is not None
+        else (getattr(config, "_persisted_secret_errors", {}) or {})
+    )
+    if explicit is not None and name in explicit:
+        return StoredSecret(value=value, present=bool(value), error=None)
+    return StoredSecret(
+        value=value,
+        present=bool(value) or name in keys,
+        error=errors.get(name) if name in keys else None,
+    )
+
+
+def assemble_snapshot(
+    config: Settings,
+    *,
+    values: Mapping[str, Any],
+    secrets: Mapping[str, str],
+    revision: int = 0,
+    setup_completed_at: Any = None,
+    legacy_imported_at: Any = None,
+    updated_at: Any = None,
+    updated_by: str | None = None,
+) -> PersistedSnapshot:
+    """Build one validated snapshot from raw store rows (sync and async readers).
+
+    Values are filtered to persisted fields and normalized through the complete
+    ``Settings`` model; known secrets are decrypted and their failures coded
+    (a secret key is recorded even when unreadable, never its material);
+    unknown secret keys are ignored. Read markers are parsed tolerantly so a
+    malformed stored marker reads as not set instead of leaking through raw.
+    """
+
+    filtered = {name: value for name, value in values.items() if name in PERSISTED_FIELDS}
+    normalized = validate_persisted_values(filtered, base=config)
+    secret_keys: set[str] = set()
+    plaintexts: dict[str, str] = {}
+    secret_errors: dict[str, str] = {}
+    for key, ciphertext in secrets.items():
+        if key not in PERSISTED_SECRET_FIELDS:
+            continue
+        secret_keys.add(key)
+        try:
+            plaintext = decrypt_secret(config.settings_key, ciphertext)
+        except SettingsStoreError as exc:
+            secret_errors[key] = exc.code
+            continue
+        if not plaintext:
+            secret_errors[key] = "settings_secret_unreadable"
+            continue
+        plaintexts[key] = plaintext
+    return PersistedSnapshot(
+        revision=int(revision),
+        values=normalized,
+        secrets=plaintexts,
+        secret_keys=frozenset(secret_keys),
+        secret_errors=secret_errors,
+        setup_completed_at=coerce_marker(setup_completed_at),
+        legacy_imported_at=coerce_marker(legacy_imported_at),
+        updated_at=coerce_marker(updated_at),
+        updated_by=updated_by,
+    )
+
+
 def filter_valid_legacy_values(
     candidates: Mapping[str, Any],
     *,
@@ -361,7 +498,10 @@ def reset_runtime_settings_state() -> None:
 
 __all__ = [
     "PersistedSnapshot",
+    "StoredSecret",
     "apply_snapshot_to_settings",
+    "assemble_snapshot",
+    "coerce_marker",
     "build_effective_settings",
     "cache_identity",
     "cache_is_initialized_for",
@@ -370,7 +510,9 @@ __all__ = [
     "legacy_import_attempted",
     "mark_legacy_import_attempted",
     "remember_snapshot",
+    "require_marker",
     "reset_runtime_settings_state",
+    "resolve_stored_secret",
     "serialize_persisted_values",
     "validate_persisted_values",
 ]

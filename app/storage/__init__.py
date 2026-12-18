@@ -69,14 +69,6 @@ class ResolvedS3Config:
         )
 
 
-def _secret_text(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, SecretStr):
-        return value.get_secret_value().strip()
-    return str(value).strip()
-
-
 def resolve_s3_config(config: Settings) -> ResolvedS3Config:
     """Resolve effective S3 config from explicit init kwargs + PostgreSQL.
 
@@ -95,7 +87,7 @@ def resolve_s3_config(config: Settings) -> ResolvedS3Config:
         "s3_access_key",
         "s3_secret_key",
     }
-    from app.core.settings_runtime import cache_is_initialized_for
+    from app.core.settings_runtime import cache_is_initialized_for, resolve_stored_secret
 
     if not cache_is_initialized_for(config) and not s3_fields <= explicit:
         from app.core.settings_sync import refresh_runtime_settings_sync
@@ -110,16 +102,9 @@ def resolve_s3_config(config: Settings) -> ResolvedS3Config:
     region = str(pick("s3_region", "us-east-1") or "").strip() or "us-east-1"
     addressing_style = str(pick("s3_addressing_style", "path") or "").strip().lower() or "path"
 
-    secret_errors: dict[str, str] = dict(getattr(config, "_persisted_secret_errors", {}) or {})
-    persisted_keys: frozenset[str] = getattr(config, "_persisted_secret_keys", frozenset())
-
     def resolve_secret(field: str) -> tuple[SecretStr | None, bool, str | None]:
-        value = _secret_text(pick(field, ""))
-        if field in explicit:
-            return (SecretStr(value) if value else None, bool(value), None)
-        present = bool(value) or field in persisted_keys
-        error = secret_errors.get(field)
-        return (SecretStr(value) if value else None, present, error)
+        state = resolve_stored_secret(config, field, explicit=explicit)
+        return (SecretStr(state.value) if state.value else None, state.present, state.error)
 
     access_key, access_present, access_error = resolve_secret("s3_access_key")
     secret_key, secret_present, secret_error = resolve_secret("s3_secret_key")
