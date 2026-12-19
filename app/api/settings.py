@@ -18,7 +18,7 @@ from typing import Annotated
 from fastapi import APIRouter, Header, Request, Response
 from fastapi.responses import JSONResponse
 
-from app.api.deps import UoWDep
+from app.api.deps import RuntimeSettingsDep, UoWDep
 from app.api.errors import problem_response
 from app.api.schemas.errors import errors
 from app.api.schemas.settings import (
@@ -199,11 +199,12 @@ async def get_settings(
     request: Request,
     response: Response,
     uow: UoWDep,
+    runtime: RuntimeSettingsDep,
 ) -> SettingsOut | JSONResponse:
     """Return grouped metadata, non-secret values, revision and ETag."""
 
     try:
-        service = SettingsService(uow)
+        service = SettingsService(uow, config=runtime.effective())
         view = await service.get_view()
         facts = service.bootstrap_facts()
     except SettingsStoreError as exc:

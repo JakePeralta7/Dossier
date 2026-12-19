@@ -34,6 +34,7 @@ from app.core.logging import (
     install_json_logging,
     install_request_id_filter,
 )
+from app.core.settings_runtime import current_runtime_settings
 from app.db.session import engine
 from app.queue import tasks as _tasks  # noqa: F401  (populate TASK_REGISTRY)
 from app.services.settings_store import initialize_settings_store
@@ -104,6 +105,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:  # noqa: BLE001 - fail startup, never serve defaults
         logger.error("settings store initialization failed (%s)", type(exc).__name__)
         raise RuntimeError("settings store initialization failed") from None
+    # Per-app runtime view (bootstrap layer + latest versioned snapshot); the
+    # middleware republishes it per request and readers get it request-scoped.
+    app.state.settings_runtime = current_runtime_settings(settings)
     _log_auth_configuration()
     # First boot: mint the per-boot setup token in memory when setup is
     # incomplete (logged once as ``setup_token=<token>`` for host-side

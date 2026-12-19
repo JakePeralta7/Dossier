@@ -14,6 +14,7 @@ from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, settings
+from app.core.settings_runtime import RuntimeSettings, current_runtime_settings
 from app.db.session import SessionFactory
 from app.queue.client import JobQueue
 from app.repositories.unit_of_work import UnitOfWork
@@ -48,6 +49,23 @@ def get_settings() -> Settings:
 
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+
+def get_runtime_settings(request: Request) -> RuntimeSettings:
+    """The request-scoped settings snapshot published by the middleware.
+
+    Falls back to the latest process snapshot for callers outside a request
+    (direct service construction, scripts, unit tests), which preserves the
+    pre-existing behavior.
+    """
+
+    runtime = getattr(request.state, "settings_runtime", None)
+    if isinstance(runtime, RuntimeSettings):
+        return runtime
+    return current_runtime_settings()
+
+
+RuntimeSettingsDep = Annotated[RuntimeSettings, Depends(get_runtime_settings)]
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:

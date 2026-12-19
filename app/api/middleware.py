@@ -36,7 +36,10 @@ Four layers, outermost first (see ``app.main``):
 Before gating API/WS requests the middleware refreshes the persisted
 PostgreSQL settings snapshot (setup marker, S3, OIDC config and encrypted
 secrets) through the request unit of work, so completing setup or changing
-OIDC settings opens/locks the gates without a restart. An unreadable store
+OIDC settings opens/locks the gates without a restart. The applied revision is
+published as one immutable ``RuntimeSettings`` view in the request scope
+state (and on ``app.state``), so handlers read a consistent snapshot instead
+of re-reading the mutable singleton. An unreadable store
 or undecryptable OIDC secret fails closed as 503 instead of falling open or
 silently disabling auth. ``/health`` is the one exemption: it is a pure
 liveness probe and never waits on the settings store (only its Host is
@@ -60,6 +63,14 @@ from app.api.errors import PROBLEM_MEDIA_TYPE, problem_payload
 from app.config import settings
 from app.core.auth import CSRF_HEADER, SESSION_COOKIE, constant_time_equals
 from app.core.logging import install_json_logging, request_id_var
+from app.core.settings_runtime import (
+    PersistedSnapshot,
+    RuntimeSettings,
+    bootstrap_identity,
+    bootstrap_settings,
+    cached_snapshot_for,
+    explicit_runtime_values,
+)
 from app.services.auth import AuthService, ResolvedSession
 from app.services.settings_store import SettingsStoreService
 from app.services.setup import parse_host_header
@@ -254,6 +265,37 @@ async def _run_with_uow(scope: dict[str, Any], callback: Any) -> Any:
     return await callback(produced)
 
 
+def publish_runtime_settings(scope: dict[str, Any], snapshot: PersistedSnapshot) -> RuntimeSettings:
+    """Expose one versioned settings snapshot to this request and its app.
+
+    The request-scoped copy lives in the ASGI scope state (read through
+    :func:`app.api.deps.get_runtime_settings`); the app-scoped copy lives on
+    ``app.state`` so two app instances in one process never cross-publish.
+    Bootstrap settings are built once per app and reused.
+    """
+
+    app = scope.get("app")
+    app_state = getattr(app, "state", None)
+    identity = bootstrap_identity(settings)
+    cached = getattr(app_state, "bootstrap_settings", None)
+    if cached is None or cached[0] != identity:
+        cached = (identity, bootstrap_settings(settings))
+        if app_state is not None:
+            app_state.bootstrap_settings = cached
+    bootstrap = cached[1]
+    runtime = RuntimeSettings(
+        bootstrap=bootstrap,
+        snapshot=snapshot,
+        explicit=explicit_runtime_values(settings),
+    )
+    state = _scope_state(scope)
+    state["settings_runtime"] = runtime
+    state["settings_revision"] = runtime.revision
+    if app_state is not None:
+        app_state.settings_runtime = runtime
+    return runtime
+
+
 async def _refresh_live_settings(scope: dict[str, Any]) -> bool:
     """Refresh the PostgreSQL settings snapshot; False means unavailable."""
 
@@ -261,13 +303,16 @@ async def _refresh_live_settings(scope: dict[str, Any]) -> bool:
     if state.get("settings_refreshed"):
         return True
     try:
-        await _run_with_uow(
+        snapshot = await _run_with_uow(
             scope,
             lambda uow: SettingsStoreService(uow).refresh_live(ensure_legacy=True),
         )
     except Exception as exc:  # noqa: BLE001 - fail closed, log type only
         logger.warning("settings store refresh failed (%s)", type(exc).__name__)
         return False
+    if not isinstance(snapshot, PersistedSnapshot):
+        snapshot = cached_snapshot_for(settings) or PersistedSnapshot()
+    publish_runtime_settings(scope, snapshot)
     state["settings_refreshed"] = True
     return True
 
@@ -648,4 +693,5 @@ __all__ = [
     "RequestIdMiddleware",
     "SetupGateMiddleware",
     "TrustedHostMiddleware",
+    "publish_runtime_settings",
 ]
