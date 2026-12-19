@@ -92,6 +92,17 @@ os.environ["DOSSIER_CONFIG_DIR"] = str(_TEST_CONFIG_DIR)
 TEST_SETTINGS_KEY = "test-settings-key-0123456789abcdef0123456789abcdef"
 os.environ.setdefault("DOSSIER_SETTINGS_KEY", TEST_SETTINGS_KEY)
 
+# Data roots. The shipped Settings defaults are Compose volume mounts
+# (`/data/...`); a bare host - the GitHub runner included - may have no
+# writable `/data`, so every test writes under temp instead. Training reads
+# these two roots from the environment (not the persisted Settings layer), so
+# they are set here; the persisted Settings roots are isolated per test by the
+# '_isolated_data_roots' fixture below.
+_TEST_DATA_DIR = Path(tempfile.gettempdir()) / "dossier-test-data"
+_TEST_DATA_DIR.mkdir(parents=True, exist_ok=True)
+os.environ["DOSSIER_RUNS_DIR"] = str(_TEST_DATA_DIR / "runs")
+os.environ["DOSSIER_TRAINING_SCRATCH_DIR"] = str(_TEST_DATA_DIR / "training-scratch")
+
 
 def alembic_config(url: str) -> Config:
     config = Config(str(ROOT / "alembic.ini"))
@@ -137,6 +148,31 @@ def _seed_baseline_settings_row(url: str, *, setup_complete: bool, legacy_import
 def migrated_database() -> None:
     command.upgrade(alembic_config(TEST_DATABASE_URL), "head")
     _seed_baseline_settings_row(TEST_DATABASE_URL, setup_complete=True, legacy_imported=True)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_data_roots(
+    _reset_runtime_settings_state: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Point the live Settings data roots at this test's tmp directory.
+
+    Code under test that falls back to a Settings default must never touch the
+    host's `/data` volume mounts. A test that pins a specific root still
+    monkeypatches it itself and wins until its own teardown.
+    """
+
+    from app.config import settings
+
+    for name in (
+        "datasets_dir",
+        "models_dir",
+        "exports_dir",
+        "resources_dir",
+        "storage_cache_dir",
+    ):
+        monkeypatch.setattr(settings, name, tmp_path / name)
 
 
 @pytest.fixture(autouse=True)

@@ -483,9 +483,18 @@ async def test_a_cancelled_run_leaves_no_outputs_or_temp_audio(
             transcriber_factory=factory_for(BlockingTranscriber()),
         ).transcribe(episode.id)
     )
-    try:
+
+    async def wait_for_entered() -> None:
+        # Bounded: if the service fails before reaching the transcriber, spin
+        # no longer - surface its exception (or a clear timeout) instead.
         while not entered.is_set():
+            if task.done():
+                task.result()
+                raise AssertionError("the run finished before the transcriber started")
             await asyncio.sleep(0.01)
+
+    try:
+        await asyncio.wait_for(wait_for_entered(), timeout=30)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
