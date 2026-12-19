@@ -101,6 +101,28 @@ def test_decode_missing_file() -> None:
         decode_audio(Path("definitely-not-here.wav"))
 
 
+def test_decode_open_failure_redacts_path_and_query(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"not media")
+
+    def failing_open(*_args: object, **_kwargs: object) -> object:
+        raise OSError(f"cannot open {source}: invalid data?X-Amz-Signature=signedsecret")
+
+    monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=failing_open))
+
+    with pytest.raises(MediaError) as caught:
+        decode_audio(source)
+
+    message = str(caught.value)
+    assert "could not decode audio from clip.mp4" in message
+    assert str(tmp_path) not in message
+    assert "signedsecret" not in message
+
+
 def test_decode_no_audio_stream_raises(tmp_path: Path) -> None:
     require_ffmpeg()
     source = make_video(tmp_path / "silent.mp4", audio=False, duration=1.0)

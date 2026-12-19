@@ -10,7 +10,6 @@ lazily inside the decode helpers, so import-light callers stay light.
 
 from __future__ import annotations
 
-import re
 import time
 import wave
 from contextlib import suppress
@@ -22,6 +21,7 @@ from typing import Any
 import anyio
 import numpy as np
 
+from app.core.redact import redact_reason
 from app.media.probe import MediaError, probe
 
 DEFAULT_SAMPLE_RATE = 16_000
@@ -52,19 +52,6 @@ def _check_deadline(deadline: float | None, action: str) -> None:
         raise MediaError(f"timed out {action}")
 
 
-def _failure_reason(exc: BaseException, path: Path) -> str:
-    """The exception's short reason, without the host path it may carry."""
-
-    strerror = getattr(exc, "strerror", None)
-    if isinstance(strerror, str) and strerror.strip():
-        return strerror.strip()
-    message = str(exc).strip()
-    for candidate in {str(path), path.as_posix()}:
-        message = message.replace(candidate, "")
-    message = re.sub(r"\s+", " ", message).strip(" :'\"")
-    return message or "invalid media data"
-
-
 def _open_container(path: Path, timeout_s: float) -> Any:
     """Open an input container with PyAV; fall back to a plain open if needed."""
 
@@ -87,7 +74,7 @@ def _open_input(path: Path, timeout_s: float, prefix: str) -> Any:
     except MediaError:
         raise
     except Exception as exc:
-        raise MediaError(f"{prefix}: {_failure_reason(exc, path)}") from exc
+        raise MediaError(f"{prefix}: {redact_reason(exc, path)}") from exc
 
 
 def _select_audio_stream(container: Any, stream_index: int | None) -> tuple[Any | None, str | None]:
@@ -200,10 +187,10 @@ def _decode_stream(
     except MediaError:
         raise
     except Exception as exc:
-        raise MediaError(f"{prefix}: {_failure_reason(exc, media_path)}") from exc
+        raise MediaError(f"{prefix}: {redact_reason(exc, media_path)}") from exc
     failure = decode_error or demux_error
     if decoded_frames == 0 and failure is not None:
-        raise MediaError(f"{prefix}: {_failure_reason(failure, media_path)}") from failure
+        raise MediaError(f"{prefix}: {redact_reason(failure, media_path)}") from failure
     if not chunks:
         return np.zeros(0, dtype=np.float32)
     return np.concatenate(chunks).astype(np.float32, copy=False)
@@ -335,19 +322,17 @@ def _extract_selected(
             for index in streams:
                 failure = stream_errors.get(index, demux_error)
                 if decoded_frames[index] == 0 and failure is not None:
-                    raise MediaError(
-                        f"{prefix}: {_failure_reason(failure, media_path)}"
-                    ) from failure
+                    raise MediaError(f"{prefix}: {redact_reason(failure, media_path)}") from failure
             for encoder in encoders.values():
                 encoder.flush()
         except MediaError:
             raise
         except Exception as exc:
-            raise MediaError(f"{prefix}: {_failure_reason(exc, media_path)}") from exc
+            raise MediaError(f"{prefix}: {redact_reason(exc, media_path)}") from exc
     except MediaError:
         raise
     except Exception as exc:
-        raise MediaError(f"{prefix}: {_failure_reason(exc, media_path)}") from exc
+        raise MediaError(f"{prefix}: {redact_reason(exc, media_path)}") from exc
     finally:
         for encoder in encoders.values():
             encoder.close()

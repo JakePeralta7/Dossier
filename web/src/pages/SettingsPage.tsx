@@ -29,8 +29,9 @@ import type {
   SettingsView,
   SetupStatus,
 } from "../api/types";
+import { S3ConnectionForm } from "../components/S3ConnectionForm";
 import { ModelArtifacts } from "./ModelArtifacts";
-import { errorText, s3ErrorText, settingInputId } from "./settingsShared";
+import { errorText, settingInputId } from "./settingsShared";
 
 type DraftValue = string | boolean;
 
@@ -290,92 +291,6 @@ function Control(props: ControlProps) {
   );
 }
 
-// ------------------------------------------------------------ S3 probe
-
-function S3TestConnection({
-  getDraft,
-  getSecret,
-}: {
-  getDraft: (key: string) => DraftValue | undefined;
-  getSecret: (key: string) => SecretDraft;
-}) {
-  const [ok, setOk] = useState<boolean | null>(null);
-  const [errorCode, setErrorCode] = useState<string | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
-  const testMut = useMutation({
-    mutationFn: (input: SettingsS3TestInput) => api.testS3Settings(input),
-  });
-
-  const run = async () => {
-    setOk(null);
-    setErrorCode(null);
-    setFailure(null);
-    const text = (key: string): string | undefined => {
-      const value = getDraft(key);
-      return typeof value === "string" && value.trim() ? value.trim() : undefined;
-    };
-    const input: SettingsS3TestInput = {
-      s3_endpoint_url: text("s3_endpoint_url"),
-      s3_bucket: text("s3_bucket"),
-      s3_region: text("s3_region"),
-      s3_addressing_style: text("s3_addressing_style") as "path" | "virtual" | "auto" | undefined,
-    };
-    const access = getSecret("s3_access_key");
-    if (access.action === "replace" && access.value.trim()) {
-      input.s3_access_key = access.value;
-    }
-    const secret = getSecret("s3_secret_key");
-    if (secret.action === "replace" && secret.value.trim()) {
-      input.s3_secret_key = secret.value;
-    }
-    try {
-      const result = await testMut.mutateAsync(input);
-      setOk(result.ok);
-      setErrorCode(result.error_code ?? null);
-    } catch (err) {
-      setFailure(errorText(err, "The connection test could not run."));
-    }
-  };
-
-  return (
-    <div className="space-y-2 border-t border-border pt-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h4 className="text-sm font-medium text-fg">Test connection</h4>
-          <p className="text-xs text-fg-faint">
-            Probes the values above (stored secrets are used when the secret fields are blank).
-            Nothing is saved.
-          </p>
-        </div>
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => void run()}
-          loading={testMut.isPending}
-          disabled={testMut.isPending}
-        >
-          Test connection
-        </Button>
-      </div>
-      {ok === true ? (
-        <Alert variant="success" role="status">
-          Connection succeeded: the bucket answered a read-only check.
-        </Alert>
-      ) : null}
-      {ok === false ? (
-        <Alert variant="error" role="alert">
-          {s3ErrorText(errorCode)}
-        </Alert>
-      ) : null}
-      {failure ? (
-        <Alert variant="error" role="alert">
-          {failure}
-        </Alert>
-      ) : null}
-    </div>
-  );
-}
-
 // ------------------------------------------------------- read-only facts
 
 function FactTable({ rows }: { rows: Array<{ label: string; value: string }> }) {
@@ -497,6 +412,31 @@ export function SettingsPage() {
   const setSecretValue = (key: string, value: SecretDraft) => {
     setSecrets((current) => ({ ...current, [key]: value }));
     clearNotices();
+  };
+
+  // The draft S3 probe shared with the setup wizard's form: current draft
+  // values plus any secret the operator typed (stored secrets stay blank and
+  // are merged server-side). Nothing is persisted.
+  const testS3Draft = () => {
+    const text = (key: string): string | undefined => {
+      const value = draft[key];
+      return typeof value === "string" && value.trim() ? value.trim() : undefined;
+    };
+    const input: SettingsS3TestInput = {
+      s3_endpoint_url: text("s3_endpoint_url"),
+      s3_bucket: text("s3_bucket"),
+      s3_region: text("s3_region"),
+      s3_addressing_style: text("s3_addressing_style") as "path" | "virtual" | "auto" | undefined,
+    };
+    const access = secrets.s3_access_key ?? KEEP_SECRET;
+    if (access.action === "replace" && access.value.trim()) {
+      input.s3_access_key = access.value;
+    }
+    const secret = secrets.s3_secret_key ?? KEEP_SECRET;
+    if (secret.action === "replace" && secret.value.trim()) {
+      input.s3_secret_key = secret.value;
+    }
+    return api.testS3Settings(input);
   };
 
   const reset = () => {
@@ -720,10 +660,7 @@ export function SettingsPage() {
                       ))}
                       {group.id === "s3" ? (
                         <>
-                          <S3TestConnection
-                            getDraft={(key) => draft[key]}
-                            getSecret={(key) => secrets[key] ?? KEEP_SECRET}
-                          />
+                          <S3ConnectionForm probe={testS3Draft} />
                           {s3Query.data ? (
                             <ModelArtifacts status={s3Query.data} onStatus={setS3Status} />
                           ) : s3Query.error ? (
