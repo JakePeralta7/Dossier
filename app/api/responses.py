@@ -12,10 +12,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
-from contextlib import suppress
 from datetime import UTC, datetime
 from email.utils import format_datetime, parsedate_to_datetime
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
 
@@ -30,6 +28,7 @@ from app.core.exceptions import (
     StorageError,
     StorageRangeNotSatisfiableError,
 )
+from app.storage.base import close_stream
 
 if TYPE_CHECKING:
     from app.storage.base import ObjectStore
@@ -175,8 +174,7 @@ async def store_file_response(
             streamed.size_bytes is not None and streamed.size_bytes != range_end - range_start + 1
         )
     if mismatch:
-        with anyio.CancelScope(shield=True):
-            await anyio.to_thread.run_sync(partial(_close_quietly, streamed.stream))
+        await close_stream(streamed.stream)
         raise StorageError("object storage operation failed")
 
     if byte_range is None:
@@ -311,19 +309,12 @@ def _if_range_matches(value: str, etag: str | None, last_modified: datetime | No
 async def _stream_chunks(stream: BinaryIO) -> AsyncIterator[bytes]:
     try:
         while True:
-            chunk = await anyio.to_thread.run_sync(partial(stream.read, _STREAM_CHUNK_BYTES))
+            chunk = await anyio.to_thread.run_sync(stream.read, _STREAM_CHUNK_BYTES)
             if not chunk:
                 break
             yield chunk
     finally:
-        with anyio.CancelScope(shield=True):
-            await anyio.to_thread.run_sync(partial(_close_quietly, stream))
-
-
-def _close_quietly(stream: BinaryIO) -> None:
-    # A broken stream is already gone; closing must never mask the response.
-    with suppress(Exception):
-        stream.close()
+        await close_stream(stream)
 
 
 def drop_range(request: Request) -> None:
