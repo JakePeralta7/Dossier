@@ -664,6 +664,8 @@ async def test_refresh_speaker_resolution_swallows_failures(
     async def failing_resolve(self: TrackService, episode_id: UUID) -> Any:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(TrackService, "resolve_speaker_turns", failing_resolve)
+    from app.services.track_resolution import TrackResolution
+
+    monkeypatch.setattr(TrackResolution, "resolve_speaker_turns", failing_resolve)
     # Must not raise: the tail boundary keeps prior materialised rows.
     await TrackService(uow, store=FakeObjectStore()).refresh_speaker_resolution(episode.id)

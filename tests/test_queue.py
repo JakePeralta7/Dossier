@@ -2980,14 +2980,16 @@ async def test_create_analysis_chain_concurrent_creators_converge(
     maker = async_sessionmaker(engine, expire_on_commit=False)
     entered = asyncio.Event()
     release = asyncio.Event()
-    original_stage_row = JobService._stage_row_for
+    from app.services.jobs_chain import JobsChain
 
-    async def pausing_stage_row(self: JobService, root: Job, kind: str) -> Job:
+    original_stage_row = JobsChain._stage_row_for
+
+    async def pausing_stage_row(self: JobsChain, root: Job, kind: str) -> Job:
         entered.set()
         await release.wait()
         return await original_stage_row(self, root, kind)
 
-    monkeypatch.setattr(JobService, "_stage_row_for", pausing_stage_row)
+    monkeypatch.setattr(JobsChain, "_stage_row_for", pausing_stage_row)
     queue_a, queue_b = FakeJobQueue(), FakeJobQueue()
     episode_id: UUID | None = None
     show_id: UUID | None = None

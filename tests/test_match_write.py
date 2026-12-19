@@ -8,21 +8,28 @@ call-site message; anything else propagates unchanged.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.core.exceptions import ConflictError
+from app.repositories.unit_of_work import UnitOfWork
+from app.services.match_reads import MatchReads
 from app.services.match_write import MatchWrite
+from app.storage.base import ObjectStore
 
 _MESSAGE = "face cluster 'c1' was updated concurrently; retry the operation"
 
 
 def _write() -> MatchWrite:
-    # The wrapper never touches the host's collaborators, so inert stand-ins
-    # for _uow/_store suffice to construct the real MatchWrite.
-    host = SimpleNamespace(_uow=None, _store=None)
-    return MatchWrite(host)  # type: ignore[arg-type]
+    # The wrapper never touches its collaborators, so inert stand-ins suffice
+    # to construct the real MatchWrite.
+    return MatchWrite(
+        cast(UnitOfWork, object()),
+        store=cast(ObjectStore, object()),
+        reads=cast(MatchReads, object()),
+    )
 
 
 def _dbapi_error(sqlstate: str | None) -> DBAPIError:

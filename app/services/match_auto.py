@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 from uuid import UUID
 
 from app.core.exceptions import (
@@ -23,6 +23,7 @@ from app.repositories.track import (
     FaceIdentityMatchRepository,
     SpeakerTurnRepository,
 )
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.face_scoring import (
     ASD_CORROBORATION_FLOOR,
     asd_vote_counts,
@@ -41,18 +42,17 @@ from app.services.match_dtos import (
     AutoAssignRun,
     FaceClusterOverview,
 )
-from app.services.match_face import _samples_by_camera
+from app.services.match_face import MatchFace, _samples_by_camera
+from app.services.match_reads import MatchReads
 from app.services.match_reads import (
     missing_evidence as missing_evidence,
 )
-from app.services.match_write import _face_assignment_snapshot
+from app.services.match_seats import MatchSeats
+from app.services.match_write import MatchWrite, _face_assignment_snapshot
 from app.services.thresholds import (
     record_auto_assign_calibration,
     resolve_auto_assign_thresholds,
 )
-
-if TYPE_CHECKING:
-    from app.services.matches import MatchService
 
 logger = logging.getLogger("dossier.matches")
 
@@ -60,9 +60,20 @@ logger = logging.getLogger("dossier.matches")
 class MatchAuto:
     """Stage collaborator of MatchService."""
 
-    def __init__(self, host: MatchService) -> None:
-        self._host = host
-        self._uow = host._uow
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        reads: MatchReads,
+        write: MatchWrite,
+        seats: MatchSeats,
+        face: MatchFace,
+    ) -> None:
+        self._uow = uow
+        self._reads = reads
+        self._write = write
+        self._seats = seats
+        self._face = face
 
     async def fit_auto_assign_thresholds(self, episode_id: UUID) -> AutoAssignFit:
         """Fit floor+margin on labelled clusters and store them on the model.
@@ -81,10 +92,12 @@ class MatchAuto:
         the ``match_floor`` keys the clustering bars read are untouched.
         """
 
-        episode = await self._host.require_episode(episode_id)
-        grouping = await self._host._face_grouping(episode)
-        persons = await self._host._enrolled_centroids(episode.show_id)
-        overviews = [self._host._cluster_overview(grouping, group) for _k, group in grouping.groups]
+        episode = await self._reads.require_episode(episode_id)
+        grouping = await self._reads._face_grouping(episode)
+        persons = await self._face._enrolled_centroids(episode.show_id)
+        overviews = [
+            self._reads._cluster_overview(grouping, group) for _k, group in grouping.groups
+        ]
         group_by_key = dict(grouping.groups)
 
         def _operator_confirmed(ov: FaceClusterOverview) -> bool:
@@ -149,7 +162,7 @@ class MatchAuto:
                 impostors.append(score)
                 worst_impostor = max(worst_impostor, score)
             impostor_max_by_key[overview.key] = worst_impostor
-            representative = self._host._representative(group)
+            representative = self._reads._representative(group)
             rep_embedding = representative.embedding
             remaining = []
             for row in await prints.list_for_person(overview.person_id):
@@ -167,7 +180,7 @@ class MatchAuto:
                 for row in remaining:
                     source_key: str | None = None
                     for other_key in person_clusters[overview.person_id]:
-                        other_rep = self._host._representative(group_by_key[other_key]).embedding
+                        other_rep = self._reads._representative(group_by_key[other_key]).embedding
                         other_sim = cosine(row.embedding, other_rep)
                         if other_sim is not None and other_sim >= 0.999:
                             source_key = other_key
@@ -276,17 +289,17 @@ class MatchAuto:
 
         assignments = self._uow.repo(FaceIdentityMatchRepository)
         async with (
-            self._host._write.conflict_on_retryable(
+            self._write.conflict_on_retryable(
                 "face clusters were updated concurrently; retry the operation"
             ),
             self._uow.transaction(),
         ):
-            episode = await self._host._lock_episode(episode_id)
-            grouping = await self._host._face_grouping(episode)
+            episode = await self._write._lock_episode(episode_id)
+            grouping = await self._reads._face_grouping(episode)
             gate = await resolve_auto_assign_thresholds(self._uow, None)
-            persons = await self._host._enrolled_centroids(episode.show_id)
+            persons = await self._face._enrolled_centroids(episode.show_id)
             turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
-            mic_by_person = await self._host._mic_cluster_by_person(episode_id)
+            mic_by_person = await self._face._mic_cluster_by_person(episode_id)
             turn_tuples = [
                 (
                     turn.cluster,
@@ -304,7 +317,7 @@ class MatchAuto:
             baseline = _samples_by_camera(all_tracks)
             results: list[AutoAssignResultRow] = []
             for key, group in grouping.groups:
-                overview = self._host._cluster_overview(grouping, group)
+                overview = self._reads._cluster_overview(grouping, group)
                 if overview.mixed:
                     results.append(
                         AutoAssignResultRow(
@@ -418,12 +431,12 @@ class MatchAuto:
                     row.person_id = best.person_id
                     row.confirmed = True
                 await self._uow.session.flush()
-                await self._host._record_event(
+                await self._write._record_event(
                     episode_id=episode_id,
                     cluster=key,
                     action="face_confirm",
                     person_id=best.person_id,
-                    face_track_id=self._host._representative(group).id,
+                    face_track_id=self._reads._representative(group).id,
                     payload={
                         "before": before,
                         "after": {
@@ -455,8 +468,8 @@ class MatchAuto:
                         reason="score and margin clear the fitted bar",
                     )
                 )
-            refreshed = await self._host._face_grouping(episode)
-            await self._host._apply_derived_seats(episode, refreshed)
+            refreshed = await self._reads._face_grouping(episode)
+            await self._seats._apply_derived_seats(episode, refreshed)
             result = AutoAssignRun(
                 enabled=gate.enabled,
                 floor=gate.floor,
@@ -466,5 +479,5 @@ class MatchAuto:
             )
 
         if any(row.route == "auto_assigned" for row in result.results):
-            await self._host._refresh_speaker_resolution(episode_id)
+            await self._write._refresh_speaker_resolution(episode_id)
         return result

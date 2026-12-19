@@ -11,9 +11,9 @@ loader stays in app.services.match_reads (live ORM rows, see there).
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import UUID
 
 import numpy as np
@@ -39,11 +39,12 @@ from app.repositories.track import (
     PersonMatchRepository,
     SpeakerTurnRepository,
 )
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.face_clusters import (
     FaceClusterTrack,
 )
 from app.services.identity import face_provenance_accepted
-from app.services.match_reads import _FaceGrouping
+from app.services.match_reads import MatchReads, _FaceGrouping
 from app.services.match_reads import (
     missing_evidence as missing_evidence,
 )
@@ -51,20 +52,33 @@ from app.services.paths import resolve_workspace_prefix
 from app.services.voiceprints import (
     load_voiceprint_entries_from_store,
 )
-
-if TYPE_CHECKING:
-    from app.services.matches import MatchService
+from app.storage.base import ObjectStore
 
 logger = logging.getLogger("dossier.matches")
+
+# A stored Faceprint this close (cosine) to a new sample is the same face; the
+# higher-quality vector wins. Not configurable: the dedupe rule is a property of
+# the data model, not an operator preference.
+FACE_PRINT_DEDUPE_COSINE = 0.90
 
 
 class MatchWrite:
     """Stage collaborator of MatchService."""
 
-    def __init__(self, host: MatchService) -> None:
-        self._host = host
-        self._uow = host._uow
-        self._store = host._store
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        store: ObjectStore,
+        reads: MatchReads,
+        audit_recomputer: Callable[[UUID], Awaitable[None]] | None = None,
+        resolution_recomputer: Callable[[UUID], Awaitable[None]] | None = None,
+    ) -> None:
+        self._uow = uow
+        self._store = store
+        self._reads = reads
+        self._audit_recomputer = audit_recomputer
+        self._resolution_recomputer = resolution_recomputer
 
     @asynccontextmanager
     async def conflict_on_retryable(self, message: str) -> AsyncIterator[None]:
@@ -85,10 +99,10 @@ class MatchWrite:
         # the next diarize or wired confirmation. A failure here must
         # not fail the confirmation that already committed: log it and
         # let the next trigger recompute idempotently.
-        if self._host._audit_recomputer is None:
+        if self._audit_recomputer is None:
             return
         try:
-            await self._host._audit_recomputer(episode_id)
+            await self._audit_recomputer(episode_id)
         except Exception:
             logger.exception("speaker audit recompute failed for episode %s", episode_id)
 
@@ -98,16 +112,16 @@ class MatchWrite:
         # face-voice/ASD steps). Same boundary as the audit hook: a
         # failure logs and leaves the previous materialised attribution
         # in place for the next trigger to recompute idempotently.
-        if self._host._resolution_recomputer is None:
+        if self._resolution_recomputer is None:
             return
         try:
-            await self._host._resolution_recomputer(episode_id)
+            await self._resolution_recomputer(episode_id)
         except Exception:
             logger.exception("speaker resolution recompute failed for episode %s", episode_id)
 
     async def _refresh_attribution(self, episode_id: UUID) -> None:
-        await self._host._refresh_speaker_audit(episode_id)
-        await self._host._refresh_speaker_resolution(episode_id)
+        await self._refresh_speaker_audit(episode_id)
+        await self._refresh_speaker_resolution(episode_id)
 
     def _group_by_key(self, grouping: _FaceGrouping, key: str) -> tuple[FaceClusterTrack, ...]:
         for group_key, group in grouping.groups:
@@ -191,7 +205,7 @@ class MatchWrite:
             if similarity > best_similarity:
                 best = row
                 best_similarity = similarity
-        if best is not None and best_similarity >= self._host._face_print_dedupe_cosine:
+        if best is not None and best_similarity >= FACE_PRINT_DEDUPE_COSINE:
             if quality > float(best.quality):
                 best.embedding = vector.tolist()
                 best.quality = quality
@@ -244,7 +258,7 @@ class MatchWrite:
             raise InvalidOperationError(f"cluster {cluster!r} has no speaker turns in this episode")
 
     async def _voiceprint_entries(self, episode_id: UUID) -> list[dict[str, Any]]:
-        episode = await self._host.require_episode(episode_id)
+        episode = await self._reads.require_episode(episode_id)
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
         prefix = await resolve_workspace_prefix(self._store, episode, sources)
         entries = await load_voiceprint_entries_from_store(self._store, prefix)

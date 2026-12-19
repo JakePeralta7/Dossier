@@ -14,7 +14,7 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import UUID
 
 import numpy as np
@@ -41,6 +41,7 @@ from app.repositories.track import (
     FaceTrackRepository,
     SpeakerTurnRepository,
 )
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.paths import (
     analysis_key,
 )
@@ -69,6 +70,7 @@ from app.services.track_faces import _face_sampling
 from app.services.track_faces_math import (
     _NormalisedDetection as _NormalisedDetection,
 )
+from app.services.track_reads import TrackReads
 from app.services.track_refs import (
     ASD_FPS,
     ASD_TIME_EPSILON,
@@ -85,10 +87,8 @@ from app.services.track_voice_math import (
 from app.services.workcache import (
     pinned_source_paths,
 )
-from app.storage.base import get_text
-
-if TYPE_CHECKING:
-    from app.services.tracks import TrackService
+from app.storage.base import ObjectStore, get_text
+from app.storage.cache import WorkingSetCache
 
 logger = logging.getLogger("dossier.tracks")
 
@@ -98,12 +98,35 @@ Progress = Callable[[float, str], Awaitable[None]]
 class TrackAsd:
     """Active-speaker stage: score scopes, gated-union publish, fusion, backfill."""
 
-    def __init__(self, host: TrackService) -> None:
-        self._host = host
-        self._uow = host._uow
-        self._store = host._store
-        self._cache = host._cache
-        self._datasets_dir = host._datasets_dir
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        store: ObjectStore,
+        cache: WorkingSetCache,
+        datasets_dir: Path,
+        reads: TrackReads,
+        workspace_ref: Callable[[Episode, Sequence[Source]], Awaitable[tuple[Path, str]]],
+        make_asd_scorer: Callable[
+            [dict[UUID, Callable[[Sequence[FaceTrackData]], Iterable[ClusterChunk]]]],
+            ActiveSpeakerDetector,
+        ],
+        probe_async: Callable[..., Any],
+        make_track_cluster_provider: Callable[..., Any],
+        decode_audio_async: Callable[..., Any],
+        write_analysis: Callable[..., Awaitable[None]],
+    ) -> None:
+        self._uow = uow
+        self._store = store
+        self._cache = cache
+        self._datasets_dir = datasets_dir
+        self._reads = reads
+        self._workspace_ref = workspace_ref
+        self._make_asd_scorer = make_asd_scorer
+        self._probe_async = probe_async
+        self._make_track_cluster_provider = make_track_cluster_provider
+        self._decode_audio_async = decode_audio_async
+        self._write_analysis = write_analysis
 
     async def _record_asd_failure(
         self,
@@ -134,8 +157,8 @@ class TrackAsd:
             await self._uow.session.refresh(episode)
             for source in sources:
                 await self._uow.session.refresh(source)
-            root, prefix = await self._host._workspace_ref(episode, sources)
-            await self._host._write_analysis(
+            root, prefix = await self._workspace_ref(episode, sources)
+            await self._write_analysis(
                 "asd.json",
                 {
                     "error": {"type": error_type, "message": message},
@@ -325,7 +348,7 @@ class TrackAsd:
         )
 
         async def write_partial() -> None:
-            await self._host._write_analysis(
+            await self._write_analysis(
                 partial_filename,
                 {
                     "fingerprint": fingerprint,
@@ -352,9 +375,9 @@ class TrackAsd:
             sampling_every_s, _ = _face_sampling(episode_duration_s)
             for source in scored_angles:
                 path = paths[source.id]
-                info = await self._host._probe_async(path)
+                info = await self._probe_async(path)
                 source_fps = info.video.fps if info.video is not None else 0.0
-                providers[source.id] = self._host._make_track_cluster_provider(
+                providers[source.id] = self._make_track_cluster_provider(
                     path,
                     fps=ASD_FPS,
                     source_fps=source_fps,
@@ -405,12 +428,10 @@ class TrackAsd:
                 if not pending:
                     continue
                 if scorer is None:
-                    scorer = self._host._make_asd_scorer(providers)
+                    scorer = self._make_asd_scorer(providers)
                 # Decode the angle's audio once for its pending tracks: an
                 # angle whose tracks all resumed needs no decode at all.
-                samples = await self._host._decode_audio_async(
-                    path, sample_rate=DEFAULT_SAMPLE_RATE
-                )
+                samples = await self._decode_audio_async(path, sample_rate=DEFAULT_SAMPLE_RATE)
                 pending_scores: dict[UUID, list[float]] = {track.id: [] for track, _data in pending}
                 by_identity: dict[int, _TrackRef] = {id(data): track for track, data in pending}
                 finished_ids: set[UUID] = set()
@@ -553,10 +574,10 @@ class TrackAsd:
                 f"unknown ASD scope {scope!r}; expected 'program', 'others' or 'all'"
             )
         report = progress or _noop_progress
-        episode = await self._host._episode(episode_id)
-        sources = await self._host._sources(episode.id)
+        episode = await self._reads._episode(episode_id)
+        sources = await self._reads._sources(episode.id)
         tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode.id)
-        root, prefix = await self._host._workspace_ref(episode, sources)
+        root, prefix = await self._workspace_ref(episode, sources)
         angles = sorted(
             (_SourceRef.of(source) for source in sources if source.kind == "angle"),
             key=lambda source: source.key,
@@ -572,13 +593,13 @@ class TrackAsd:
                 return []
             async with self._uow.transaction():
                 await self._uow.repo(EpisodeRepository).lock(episode_key)
-                await self._host._write_analysis(
+                await self._write_analysis(
                     "asd.json",
                     {"scores": [], "tracks": []},
                     root=root,
                     workspace_prefix=prefix,
                 )
-                await self._host._fuse_asd(episode_key, program_id=None, tracks=[], frames={})
+                await self._fuse_asd(episode_key, program_id=None, tracks=[], frames={})
             for stale_partial in _ASD_PARTIAL_FILENAMES.values():
                 with suppress(Exception):
                     await self._store.delete(analysis_key(prefix, stale_partial))
@@ -606,7 +627,7 @@ class TrackAsd:
         partial_filename = _ASD_PARTIAL_FILENAMES[scope]
 
         try:
-            done, done_scores, frames_by_track = await self._host._score_asd_scope(
+            done, done_scores, frames_by_track = await self._score_asd_scope(
                 episode_duration_s=episode.duration_s,
                 root=root,
                 prefix=prefix,
@@ -929,11 +950,9 @@ class TrackAsd:
             payload = _asd_payload(str(angles[0].id), fingerprint, frame_entries, entries)
             if preserved_error is not None:
                 payload = {"error": preserved_error, **payload}
-            await self._host._write_analysis(
-                "asd.json", payload, root=root, workspace_prefix=prefix
-            )
+            await self._write_analysis("asd.json", payload, root=root, workspace_prefix=prefix)
             if fuse_frames is not None:
-                await self._host._fuse_asd(
+                await self._fuse_asd(
                     episode_id,
                     program_id=program_id,
                     tracks=fuse_tracks or [],
@@ -1002,8 +1021,8 @@ class TrackAsd:
         number of turns linked to a face track.
         """
 
-        episode = await self._host._episode(episode_id)
-        sources = await self._host._sources(episode.id)
+        episode = await self._reads._episode(episode_id)
+        sources = await self._reads._sources(episode.id)
         angles = sorted(
             (source for source in sources if source.kind == "angle"),
             key=lambda source: source.key,
@@ -1011,7 +1030,7 @@ class TrackAsd:
         if not angles:
             raise InvalidOperationError("the episode has no angle sources to backfill")
         program = next((source for source in angles if source.role == "program"), angles[0])
-        root, prefix = await self._host._workspace_ref(episode, sources)
+        root, prefix = await self._workspace_ref(episode, sources)
         tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode.id)
         program_tracks = [_TrackRef.of(track) for track in tracks if track.source_id == program.id]
         episode_key = episode.id
@@ -1030,7 +1049,7 @@ class TrackAsd:
         frames, origins = _program_frame_scores(
             payload, program_id=program.id, tracks=program_tracks
         )
-        return await self._host._fuse_asd(
+        return await self._fuse_asd(
             episode_key,
             program_id=program.id,
             tracks=program_tracks,

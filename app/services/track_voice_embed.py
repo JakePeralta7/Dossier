@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, cast
+from pathlib import Path
+from typing import Any, cast
 from uuid import UUID
 
 import anyio
@@ -29,9 +30,12 @@ from app.core.protocols import (
 from app.media.audio import (
     DEFAULT_SAMPLE_RATE,
 )
+from app.models.episode import Episode
+from app.models.source import Source
 from app.repositories.track import (
     SpeakerTurnRepository,
 )
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.track_asd_math import (
     ASD_SCORER_CODE_VERSION as ASD_SCORER_CODE_VERSION,
 )
@@ -44,9 +48,11 @@ from app.services.track_asd_math import (
 from app.services.track_asd_math import (
     _smooth_asd_scores as _smooth_asd_scores,
 )
+from app.services.track_audio import TrackAudio
 from app.services.track_faces_math import (
     _NormalisedDetection as _NormalisedDetection,
 )
+from app.services.track_reads import TrackReads
 from app.services.track_refs import (
     _noop_progress,
     _SourceRef,
@@ -67,9 +73,8 @@ from app.services.track_voice_math import (
 from app.services.workcache import (
     pinned_source_path,
 )
-
-if TYPE_CHECKING:
-    from app.services.tracks import TrackService
+from app.storage.base import ObjectStore
+from app.storage.cache import WorkingSetCache
 
 logger = logging.getLogger("dossier.tracks")
 
@@ -79,12 +84,30 @@ Progress = Callable[[float, str], Awaitable[None]]
 class TrackVoiceEmbed:
     """Voice-embedding stage: per-cluster windows, crosstalk gate, pooled centroids."""
 
-    def __init__(self, host: TrackService) -> None:
-        self._host = host
-        self._uow = host._uow
-        self._store = host._store
-        self._cache = host._cache
-        self._datasets_dir = host._datasets_dir
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        store: ObjectStore,
+        cache: WorkingSetCache,
+        reads: TrackReads,
+        audio: TrackAudio,
+        workspace_ref: Callable[[Episode, Sequence[Source]], Awaitable[tuple[Path, str]]],
+        make_voice_embedder: Callable[[], Any],
+        decode_audio: Callable[..., Any],
+        write_analysis: Callable[..., Awaitable[None]],
+        source_for_cluster: Callable[[Sequence[_SourceRef], str], _SourceRef | None],
+    ) -> None:
+        self._uow = uow
+        self._store = store
+        self._cache = cache
+        self._reads = reads
+        self._audio = audio
+        self._workspace_ref = workspace_ref
+        self._make_voice_embedder = make_voice_embedder
+        self._decode_audio = decode_audio
+        self._write_analysis = write_analysis
+        self._source_for_cluster = source_for_cluster
 
     async def embed_voices(
         self, episode_id: UUID, progress: Progress | None = None
@@ -121,8 +144,8 @@ class TrackVoiceEmbed:
         """
 
         report = progress or _noop_progress
-        episode = await self._host._episode(episode_id)
-        sources = await self._host._sources(episode.id)
+        episode = await self._reads._episode(episode_id)
+        sources = await self._reads._sources(episode.id)
         turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
         source_refs = [_SourceRef.of(source) for source in sources]
         turn_data = [
@@ -135,20 +158,20 @@ class TrackVoiceEmbed:
             )
             for turn in turns
         ]
-        root, prefix = await self._host._workspace_ref(episode, sources)
+        root, prefix = await self._workspace_ref(episode, sources)
         entries: list[dict[str, Any]] = []
         await self._uow.end_read_transaction()
         if not turn_data:
-            await self._host._write_analysis(
+            await self._write_analysis(
                 "voiceprints.json", entries, root=root, workspace_prefix=prefix
             )
             await report(1.0, "no speaker turns to embed")
             return entries
 
-        await self._host._ensure_audio_caches(
+        await self._audio._ensure_audio_caches(
             root, source_refs, workspace_prefix=prefix, digest_sources=source_refs
         )
-        embedder = self._host._make_voice_embedder()
+        embedder = self._make_voice_embedder()
         dimension = int(getattr(embedder, "dimension", 0) or 0)
         errors = embedder_dimension_errors("voice", dimension)
         if errors:
@@ -176,11 +199,11 @@ class TrackVoiceEmbed:
                     source.id,
                     digest_sources=source_refs,
                 ) as master:
-                    path, stream_index = await self._host._audio_input(
+                    path, stream_index = await self._audio._audio_input(
                         root, source, workspace_prefix=prefix, master_path=master
                     )
                     loaded = await anyio.to_thread.run_sync(
-                        partial(self._host._decode_audio, stream_index=stream_index), path
+                        partial(self._decode_audio, stream_index=stream_index), path
                     )
             except (OSError, ValueError) as exc:
                 logger.warning("cannot decode audio for cluster %s: %s", cluster, exc)
@@ -199,7 +222,7 @@ class TrackVoiceEmbed:
             # source's samples for the call either way).
             owning_mics: dict[UUID, _SourceRef] = {}
             for cluster in grouped:
-                owner = self._host._source_for_cluster(source_refs, cluster)
+                owner = self._source_for_cluster(source_refs, cluster)
                 if owner is not None and owner.id in mic_source_ids:
                     owning_mics[owner.id] = owner
             for owner in sorted(owning_mics.values(), key=lambda ref: ref.key):
@@ -207,7 +230,7 @@ class TrackVoiceEmbed:
 
         total = max(1, len(grouped))
         for index, (cluster, cluster_turns) in enumerate(sorted(grouped.items())):
-            source = self._host._source_for_cluster(source_refs, cluster)
+            source = self._source_for_cluster(source_refs, cluster)
             if source is None:
                 logger.warning("no audio source for cluster %s", cluster)
                 continue
@@ -304,7 +327,5 @@ class TrackVoiceEmbed:
             )
 
         entries.sort(key=lambda entry: str(entry["cluster"]))
-        await self._host._write_analysis(
-            "voiceprints.json", entries, root=root, workspace_prefix=prefix
-        )
+        await self._write_analysis("voiceprints.json", entries, root=root, workspace_prefix=prefix)
         return entries

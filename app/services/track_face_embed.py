@@ -11,7 +11,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any
 from uuid import UUID
 
 import anyio
@@ -23,11 +23,13 @@ from app.core.exceptions import (
     InvalidOperationError,
 )
 from app.core.protocols import (
+    FaceDetector,
     Frame,
 )
 from app.repositories.track import (
     FaceTrackRepository,
 )
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.track_asd_math import (
     ASD_SCORER_CODE_VERSION as ASD_SCORER_CODE_VERSION,
 )
@@ -49,6 +51,7 @@ from app.services.track_faces_math import (
 from app.services.track_faces_math import (
     _NormalisedDetection as _NormalisedDetection,
 )
+from app.services.track_reads import TrackReads
 from app.services.track_refs import (
     _noop_progress,
     _SourceRef,
@@ -63,9 +66,8 @@ from app.services.track_voice_math import (
 from app.services.workcache import (
     pinned_source_paths,
 )
-
-if TYPE_CHECKING:
-    from app.services.tracks import TrackService
+from app.storage.base import ObjectStore
+from app.storage.cache import WorkingSetCache
 
 logger = logging.getLogger("dossier.tracks")
 
@@ -75,12 +77,28 @@ Progress = Callable[[float, str], Awaitable[None]]
 class TrackFaceEmbed:
     """Face-embedding stage: quality-gated crops pooled into track embeddings."""
 
-    def __init__(self, host: TrackService) -> None:
-        self._host = host
-        self._uow = host._uow
-        self._store = host._store
-        self._cache = host._cache
-        self._datasets_dir = host._datasets_dir
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        store: ObjectStore,
+        cache: WorkingSetCache,
+        reads: TrackReads,
+        make_face_embedder: Callable[[], Any],
+        make_detector: Callable[[], FaceDetector],
+        read_frame: Callable[..., Any],
+        face_crop: Callable[..., Any],
+        laplacian_variance: Callable[..., Any],
+    ) -> None:
+        self._uow = uow
+        self._store = store
+        self._cache = cache
+        self._reads = reads
+        self._make_face_embedder = make_face_embedder
+        self._make_detector = make_detector
+        self._read_frame = read_frame
+        self._face_crop = face_crop
+        self._laplacian_variance = laplacian_variance
 
     async def embed_faces(self, episode_id: UUID, progress: Progress | None = None) -> list[UUID]:
         """Populate ``face_track.embedding`` from quality-gated crops.
@@ -106,20 +124,20 @@ class TrackFaceEmbed:
                 "face identity is not enabled; set DOSSIER_FACE_EMBED_BACKEND "
                 "and DOSSIER_FACE_EMBED_MODEL_PATH to use embed_faces"
             )
-        episode = await self._host._episode(episode_id)
-        sources = await self._host._sources(episode.id)
+        episode = await self._reads._episode(episode_id)
+        sources = await self._reads._sources(episode.id)
         tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode.id)
         source_refs = [_SourceRef.of(source) for source in sources]
         track_refs = [_TrackRef.of(track) for track in tracks]
         await self._uow.end_read_transaction()
-        embedder = self._host._make_face_embedder()
+        embedder = self._make_face_embedder()
         dimension = int(getattr(embedder, "dimension", 0) or 0)
         errors = embedder_dimension_errors("face", dimension)
         if errors:
             raise InvalidOperationError("; ".join(errors))
         if not track_refs:
             return []
-        detector = self._host._make_detector()
+        detector = self._make_detector()
         total = max(1, len(track_refs))
 
         updates: list[tuple[UUID, list[float], str, int]] = []
@@ -139,7 +157,7 @@ class TrackFaceEmbed:
                 detected = 0
                 for timestamp_s in timestamps:
                     image = await anyio.to_thread.run_sync(
-                        partial(self._host._read_frame, path, timestamp_s)
+                        partial(self._read_frame, path, timestamp_s)
                     )
                     if image is None:
                         continue
@@ -155,11 +173,9 @@ class TrackFaceEmbed:
                     best = _best_detection(detections, track, image)
                     if best is None or best.score < settings.face_score_floor:
                         continue
-                    crop = await anyio.to_thread.run_sync(
-                        partial(self._host._face_crop, image, best)
-                    )
+                    crop = await anyio.to_thread.run_sync(partial(self._face_crop, image, best))
                     variance = await anyio.to_thread.run_sync(
-                        partial(self._host._laplacian_variance, crop)
+                        partial(self._laplacian_variance, crop)
                     )
                     if variance < settings.face_blur_min_variance:
                         continue

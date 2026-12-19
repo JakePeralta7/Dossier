@@ -12,23 +12,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Any
 from uuid import UUID
 
 from app.config import settings
 from app.models.episode import Episode
-from app.models.face_track import FaceTrack
-from app.models.faceprint import Faceprint
-from app.models.match_event import MatchEvent
 from app.models.person_match import PersonMatch
-from app.models.seat import Seat
-from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
-from app.services.face_clusters import (
-    FaceClusterTrack,
-)
 from app.services.labels import LabelExportResult, LabelService, Progress
 from app.services.match_auto import MatchAuto
 from app.services.match_dtos import (
@@ -37,8 +28,6 @@ from app.services.match_dtos import (
     CarryoverConfirmResult,
     CarryoverPreview,
     CarryoverSelection,
-    DerivedSeat,
-    DerivedSeatRemoved,
     DeriveSeatsResult,
     EnrollExemplarResult,
     FaceClusterOverview,
@@ -51,27 +40,16 @@ from app.services.match_dtos import (
 from app.services.match_enroll import MatchEnroll
 from app.services.match_face import MatchFace
 from app.services.match_mic import MatchMic
-from app.services.match_reads import MatchReads, _FaceGrouping
+from app.services.match_reads import MatchReads
 from app.services.match_reads import (
     missing_evidence as missing_evidence,
 )
 from app.services.match_seats import MatchSeats
-from app.services.match_write import MatchWrite
+from app.services.match_write import FACE_PRINT_DEDUPE_COSINE, MatchWrite
 from app.storage import datasets_store
 from app.storage.base import ObjectStore
 
 logger = logging.getLogger("dossier.matches")
-
-# A stored Faceprint this close (cosine) to a new sample is the same face; the
-# higher-quality vector wins. Not configurable: the dedupe rule is a property of
-# the data model, not an operator preference.
-FACE_PRINT_DEDUPE_COSINE = 0.90
-
-# Seat-cascade episode enumeration: page size mirrors the repository
-# default; the cap (100 pages = 10,000 episodes) bounds the loop
-# provably and fails loudly instead of truncating the desired set.
-_SHOW_EPISODE_PAGE_SIZE = 100
-_SHOW_EPISODE_MAX_PAGES = 100
 
 
 class MatchService(BaseService):
@@ -92,39 +70,25 @@ class MatchService(BaseService):
         self._datasets_dir = Path(settings.datasets_dir if datasets_dir is None else datasets_dir)
         self._store = datasets_store(settings, injected=store)
         self._reads = MatchReads(uow)
-        self._write = MatchWrite(self)
-        self._mic = MatchMic(self)
-        self._face = MatchFace(self)
-        self._auto = MatchAuto(self)
-        self._seats = MatchSeats(self)
+        self._write = MatchWrite(
+            uow,
+            store=self._store,
+            reads=self._reads,
+            audit_recomputer=audit_recomputer,
+            resolution_recomputer=resolution_recomputer,
+        )
+        self._seats = MatchSeats(uow, reads=self._reads, write=self._write)
+        self._face = MatchFace(uow, reads=self._reads, write=self._write, seats=self._seats)
+        self._mic = MatchMic(uow, reads=self._reads, write=self._write)
+        self._auto = MatchAuto(
+            uow, reads=self._reads, write=self._write, seats=self._seats, face=self._face
+        )
         self._enroll_stage = MatchEnroll(
             uow,
             reads=self._reads,
             require_known_cluster=self._write._require_known_cluster,
             voiceprint_entries=self._write._voiceprint_entries,
         )
-
-    # -- patched-constant seams -------------------------------------------
-    @property
-    def _face_print_dedupe_cosine(self) -> float:
-        return FACE_PRINT_DEDUPE_COSINE
-
-    @property
-    def _show_episode_page_size(self) -> int:
-        return _SHOW_EPISODE_PAGE_SIZE
-
-    @property
-    def _show_episode_max_pages(self) -> int:
-        return _SHOW_EPISODE_MAX_PAGES
-
-    async def _refresh_speaker_audit(self, episode_id: UUID) -> None:
-        return await self._write._refresh_speaker_audit(episode_id)
-
-    async def _refresh_speaker_resolution(self, episode_id: UUID) -> None:
-        return await self._write._refresh_speaker_resolution(episode_id)
-
-    async def _refresh_attribution(self, episode_id: UUID) -> None:
-        return await self._write._refresh_attribution(episode_id)
 
     async def require_episode(self, episode_id: UUID) -> Episode:
         return await self._reads.require_episode(episode_id)
@@ -202,35 +166,14 @@ class MatchService(BaseService):
     ) -> EnrollExemplarResult:
         return await self._face.enrol_face_exemplar(episode_id, cluster_key, person_id=person_id)
 
-    async def _mic_cluster_by_person(self, episode_id: UUID) -> dict[UUID, str]:
-        return await self._face._mic_cluster_by_person(episode_id)
-
     async def seed_proposals(self, episode_id: UUID) -> list[SeedProposal]:
         return await self._face.seed_proposals(episode_id)
-
-    async def _enrolled_centroids(
-        self, show_id: UUID
-    ) -> dict[UUID, tuple[str, tuple[float, ...] | None]]:
-        return await self._face._enrolled_centroids(show_id)
 
     async def fit_auto_assign_thresholds(self, episode_id: UUID) -> AutoAssignFit:
         return await self._auto.fit_auto_assign_thresholds(episode_id)
 
     async def auto_assign_faces(self, episode_id: UUID) -> AutoAssignRun:
         return await self._auto.auto_assign_faces(episode_id)
-
-    def _desired_seats_from_grouping(
-        self, grouping: _FaceGrouping
-    ) -> dict[tuple[UUID, str], tuple[float, float, float, int]]:
-        return self._seats._desired_seats_from_grouping(grouping)
-
-    async def _all_show_episodes(self, show_id: UUID) -> list[Episode]:
-        return await self._seats._all_show_episodes(show_id)
-
-    async def _apply_derived_seats(
-        self, episode: Episode, grouping: _FaceGrouping
-    ) -> tuple[tuple[DerivedSeat, ...], tuple[DerivedSeatRemoved, ...]]:
-        return await self._seats._apply_derived_seats(episode, grouping)
 
     async def derive_seats(self, episode_id: UUID) -> DeriveSeatsResult:
         return await self._seats.derive_seats(episode_id)
@@ -249,41 +192,6 @@ class MatchService(BaseService):
         self, episode_id: UUID, face_track_id: UUID, excluded: bool
     ) -> FaceClustersOverview:
         return await self._face.set_face_track_excluded(episode_id, face_track_id, excluded)
-
-    def _group_by_key(self, grouping: _FaceGrouping, key: str) -> tuple[FaceClusterTrack, ...]:
-        return self._write._group_by_key(grouping, key)
-
-    @staticmethod
-    def _group_containing(grouping: _FaceGrouping, track_id: UUID) -> tuple[FaceClusterTrack, ...]:
-        return MatchWrite._group_containing(grouping, track_id)
-
-    @staticmethod
-    def _representative(group: tuple[FaceClusterTrack, ...]) -> FaceClusterTrack:
-        return MatchReads._representative(group)
-
-    def _cluster_overview(
-        self,
-        grouping: _FaceGrouping,
-        group: tuple[FaceClusterTrack, ...],
-    ) -> FaceClusterOverview:
-        return self._reads._cluster_overview(grouping, group)
-
-    def _face_overview(self, grouping: _FaceGrouping) -> FaceClustersOverview:
-        return self._reads._face_overview(grouping)
-
-    async def _face_grouping(self, episode: Episode) -> _FaceGrouping:
-        return await self._reads._face_grouping(episode)
-
-    def _face_suggestions(
-        self,
-        groups: tuple[tuple[str, tuple[FaceClusterTrack, ...]], ...],
-        seats: list[Seat],
-        turns: list[SpeakerTurn],
-        people_names: dict[UUID, str],
-        *,
-        t_min: float,
-    ) -> tuple[FaceClusterSuggestion, ...]:
-        return self._reads._face_suggestions(groups, seats, turns, people_names, t_min=t_min)
 
     async def enroll(
         self,
@@ -308,46 +216,6 @@ class MatchService(BaseService):
         await self.require_cleared(episode_id)
         service = LabelService(self._uow, store=self._store)
         return await service.export(episode_id, progress=progress)
-
-    async def _lock_episode(self, episode_id: UUID) -> Episode:
-        return await self._write._lock_episode(episode_id)
-
-    async def _carryover_template(self, episode: Episode) -> Episode | None:
-        return await self._write._carryover_template(episode)
-
-    async def _sync_faceprint(
-        self, *, person_id: UUID, episode_id: UUID, track: FaceTrack
-    ) -> Faceprint | None:
-        return await self._write._sync_faceprint(
-            person_id=person_id, episode_id=episode_id, track=track
-        )
-
-    async def _record_event(
-        self,
-        *,
-        episode_id: UUID,
-        cluster: str,
-        action: str,
-        person_id: UUID | None = None,
-        face_track_id: UUID | None = None,
-        from_cluster: str | None = None,
-        payload: dict[str, Any] | None = None,
-    ) -> MatchEvent:
-        return await self._write._record_event(
-            episode_id=episode_id,
-            cluster=cluster,
-            action=action,
-            person_id=person_id,
-            face_track_id=face_track_id,
-            from_cluster=from_cluster,
-            payload=payload,
-        )
-
-    async def _require_known_cluster(self, episode_id: UUID, cluster: str) -> None:
-        return await self._write._require_known_cluster(episode_id, cluster)
-
-    async def _voiceprint_entries(self, episode_id: UUID) -> list[dict[str, Any]]:
-        return await self._write._voiceprint_entries(episode_id)
 
 
 __all__ = [

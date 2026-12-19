@@ -8,18 +8,21 @@ owns construction and delegates here. The logger keeps the
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, cast
+from typing import Any, BinaryIO, cast
 from uuid import UUID
 
 import anyio
 import numpy as np
 from sqlalchemy.exc import IntegrityError
 
+from app.models.episode import Episode
 from app.models.source import Source
 from app.repositories.episode import SourceRepository
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.paths import (
     analysis_key,
     audio_cache_file,
@@ -37,10 +40,11 @@ from app.services.track_asd_math import (
 from app.services.track_asd_math import (
     _smooth_asd_scores as _smooth_asd_scores,
 )
-from app.services.track_audio import _file_size
+from app.services.track_audio import TrackAudio, _file_size
 from app.services.track_faces_math import (
     _NormalisedDetection as _NormalisedDetection,
 )
+from app.services.track_reads import TrackReads
 from app.services.track_refs import (
     _SourceRef,
 )
@@ -50,9 +54,7 @@ from app.services.track_voice_math import (
 from app.services.track_voice_math import (
     _window_dbfs as _window_dbfs,
 )
-
-if TYPE_CHECKING:
-    from app.services.tracks import TrackService
+from app.storage.base import ObjectStore
 
 logger = logging.getLogger("dossier.tracks")
 
@@ -84,12 +86,22 @@ def _write_wav(target: Path, samples: np.ndarray, rate: int) -> None:
 class TrackProgramMix:
     """Program-mix stage: synthesize and register the mixed program source."""
 
-    def __init__(self, host: TrackService) -> None:
-        self._host = host
-        self._uow = host._uow
-        self._store = host._store
-        self._cache = host._cache
-        self._datasets_dir = host._datasets_dir
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        store: ObjectStore,
+        reads: TrackReads,
+        audio: TrackAudio,
+        workspace_ref: Callable[[Episode, Sequence[Source]], Awaitable[tuple[Path, str]]],
+        decode_audio: Callable[..., Any],
+    ) -> None:
+        self._uow = uow
+        self._store = store
+        self._reads = reads
+        self._audio = audio
+        self._workspace_ref = workspace_ref
+        self._decode_audio = decode_audio
 
     async def ensure_program_mix(self, episode_id: UUID) -> Source | None:
         """Create the synthesized program mix when the bundle has none.
@@ -103,8 +115,8 @@ class TrackProgramMix:
         or there are fewer than two microphones.
         """
 
-        episode = await self._host._episode(episode_id)
-        sources = await self._host._sources(episode.id)
+        episode = await self._reads._episode(episode_id)
+        sources = await self._reads._sources(episode.id)
         existing_mix = next((source for source in sources if source.kind == "mixed"), None)
         if existing_mix is not None:
             # The row is written only after a successful PUT, but an object can
@@ -112,7 +124,7 @@ class TrackProgramMix:
             # an older build writing it under the wrong prefix). A missing
             # object must not strand the episode on a source that cannot be
             # read: drop the row and synthesize it again.
-            root, prefix = await self._host._workspace_ref(episode, sources)
+            root, prefix = await self._workspace_ref(episode, sources)
             object_key = analysis_key(prefix, "audio/program-mix.wav")
             if await self._store.head(object_key) is not None:
                 return None
@@ -123,15 +135,15 @@ class TrackProgramMix:
             async with self._uow.transaction():
                 await self._uow.session.delete(existing_mix)
                 await self._uow.session.flush()
-            sources = await self._host._sources(episode.id)
+            sources = await self._reads._sources(episode.id)
         microphones = [source for source in sources if source.kind == "mic"]
         if len(microphones) < 2:
             return None
-        root, prefix = await self._host._workspace_ref(episode, sources)
+        root, prefix = await self._workspace_ref(episode, sources)
         await self._uow.end_read_transaction()
         refs = [_SourceRef.of(source) for source in sources]
         mic_refs = [_SourceRef.of(source) for source in microphones]
-        await self._host._ensure_audio_caches(
+        await self._audio._ensure_audio_caches(
             root, mic_refs, workspace_prefix=prefix, digest_sources=refs
         )
 
@@ -142,7 +154,7 @@ class TrackProgramMix:
             if not cached.is_file():
                 continue
             samples = await anyio.to_thread.run_sync(
-                partial(self._host._decode_audio, cached, sample_rate=rate)
+                partial(self._decode_audio, cached, sample_rate=rate)
             )
             if samples.size == 0:
                 continue
@@ -186,6 +198,6 @@ class TrackProgramMix:
         except IntegrityError:
             # A concurrent analysis/transcription won the insert; its row is
             # the same artifact.
-            existing = await self._host._sources(episode.id)
+            existing = await self._reads._sources(episode.id)
             return next((source for source in existing if source.kind == "mixed"), None)
         return row

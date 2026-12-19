@@ -117,7 +117,13 @@ Progress = Callable[[float, str], Awaitable[None]]
 
 
 class TrackService(BaseService):
-    """Detect and cluster faces, diarize, embed voices and score active speakers."""
+    """Detect and cluster faces, diarize, embed voices and score active speakers.
+
+    The private one-line delegators kept here are deprecated compatibility
+    shims for existing callers (mostly tests): new code uses the owning part
+    (self._faces, self._audit, self._audio, ...) directly. They are removed
+    once those callers migrate (expiry: next OOP-07 slice).
+    """
 
     def __init__(
         self,
@@ -136,15 +142,86 @@ class TrackService(BaseService):
         self._store = datasets_store(settings, injected=store)
         self._cache = working_set_cache(self._store, cache)
         self._reads = TrackReads(uow, store=self._store)
-        self._faces = TrackFaces(self)
-        self._diarize = TrackDiarize(self)
-        self._audit = TrackAudit(self)
-        self._program_mix = TrackProgramMix(self)
-        self._voice_embed = TrackVoiceEmbed(self)
-        self._asd = TrackAsd(self)
-        self._face_embed = TrackFaceEmbed(self)
-        self._resolution = TrackResolution(uow, reads=self._reads, store=self._store)
         self._audio = TrackAudio(store=self._store, cache=self._cache)
+        self._faces = TrackFaces(
+            uow,
+            store=self._store,
+            cache=self._cache,
+            reads=self._reads,
+            workspace_ref=self._workspace_ref,
+            make_detector=lambda: self._make_detector(),
+            sample_frames=lambda *args, **kwargs: sample_frames_async(*args, **kwargs),
+            write_thumbnail=lambda *args, **kwargs: write_thumbnail_async(*args, **kwargs),
+        )
+        self._resolution = TrackResolution(uow, reads=self._reads, store=self._store)
+        self._audit = TrackAudit(
+            uow,
+            store=self._store,
+            cache=self._cache,
+            reads=self._reads,
+            audio=self._audio,
+            workspace_ref=self._workspace_ref,
+            decode_audio=lambda *args, **kwargs: decode_audio(*args, **kwargs),
+            audit_min_detected_speech_s=lambda: AUDIT_MIN_DETECTED_SPEECH_S,
+        )
+        self._diarize = TrackDiarize(
+            uow,
+            store=self._store,
+            cache=self._cache,
+            reads=self._reads,
+            audio=self._audio,
+            workspace_ref=self._workspace_ref,
+            make_diarizer=lambda: self._make_diarizer(),
+            decode_audio=lambda *args, **kwargs: decode_audio(*args, **kwargs),
+            audit=self._audit,
+            resolution=self._resolution,
+        )
+        self._program_mix = TrackProgramMix(
+            uow,
+            store=self._store,
+            reads=self._reads,
+            audio=self._audio,
+            workspace_ref=self._workspace_ref,
+            decode_audio=lambda *args, **kwargs: decode_audio(*args, **kwargs),
+        )
+        self._voice_embed = TrackVoiceEmbed(
+            uow,
+            store=self._store,
+            cache=self._cache,
+            reads=self._reads,
+            audio=self._audio,
+            workspace_ref=self._workspace_ref,
+            make_voice_embedder=lambda: self._make_voice_embedder(),
+            decode_audio=lambda *args, **kwargs: decode_audio(*args, **kwargs),
+            write_analysis=self._write_analysis,
+            source_for_cluster=TrackDiarize._source_for_cluster,
+        )
+        self._asd = TrackAsd(
+            uow,
+            store=self._store,
+            cache=self._cache,
+            datasets_dir=self._datasets_dir,
+            reads=self._reads,
+            workspace_ref=self._workspace_ref,
+            make_asd_scorer=lambda providers: self._make_asd_scorer(providers),
+            probe_async=lambda *args, **kwargs: probe_async(*args, **kwargs),
+            make_track_cluster_provider=lambda *args, **kwargs: make_track_cluster_provider(
+                *args, **kwargs
+            ),
+            decode_audio_async=lambda *args, **kwargs: decode_audio_async(*args, **kwargs),
+            write_analysis=self._write_analysis,
+        )
+        self._face_embed = TrackFaceEmbed(
+            uow,
+            store=self._store,
+            cache=self._cache,
+            reads=self._reads,
+            make_face_embedder=lambda: self._make_face_embedder(),
+            make_detector=lambda: self._make_detector(),
+            read_frame=lambda *args, **kwargs: _read_frame(*args, **kwargs),
+            face_crop=lambda *args, **kwargs: _face_crop(*args, **kwargs),
+            laplacian_variance=lambda *args, **kwargs: laplacian_variance(*args, **kwargs),
+        )
 
     # -- patched-global seams ----------------------------------------------
     # Tests monkeypatch module-level names in this module with string
@@ -473,23 +550,7 @@ class TrackService(BaseService):
     # ------------------------------------------------------------------ speaker resolution
 
     async def refresh_speaker_resolution(self, episode_id: UUID) -> None:
-        """Best-effort re-resolution after an attribution-changing stage.
-
-        Voice embeddings, ASD scores and face assignments all change what
-        the resolution precedence chain would decide, and diarize runs
-        *before* embed_voices/detect_asd in the analyze pipeline --
-        without this tail the materialised attribution goes stale the
-        moment a later stage lands. Same boundary as the speaker audit:
-        a failure is logged and swallowed (prior materialised rows stay
-        in place) because the stage that already committed must not fail
-        for a downstream recompute. Re-resolution is idempotent and
-        never touches manual evidence rows.
-        """
-
-        try:
-            await self.resolve_speaker_turns(episode_id)
-        except Exception:
-            logger.exception("speaker resolution refresh failed for episode %s", episode_id)
+        return await self._resolution.refresh_speaker_resolution(episode_id)
 
     async def resolve_speaker_turns(self, episode_id: UUID) -> SpeakerResolutionOutcome:
         return await self._resolution.resolve_speaker_turns(episode_id=episode_id)

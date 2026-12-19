@@ -7,14 +7,20 @@ from __future__ import annotations
 
 import inspect
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from app.models.job import Job
 from app.repositories.job import JobRepository
+from app.repositories.unit_of_work import UnitOfWork
 
 if TYPE_CHECKING:
     from app.queue.client import JobQueue
+    from app.services.jobs_chain import JobsChain
+    from app.services.jobs_routing import JobsRouting
+    from app.services.task_catalog import TaskCatalog
 
 
 from app.services.jobs_validation import (
@@ -25,18 +31,26 @@ from app.services.jobs_validation import (
     is_chain_root,
 )
 
-if TYPE_CHECKING:
-    from app.services.jobs import JobService
-
 logger = logging.getLogger("dossier.jobs")
 
 
 class JobsReconcile:
     """Stage collaborator of JobService."""
 
-    def __init__(self, host: JobService) -> None:
-        self._host = host
-        self._uow = host._uow
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        chain: JobsChain,
+        routing: JobsRouting,
+        catalog: TaskCatalog,
+        mark_failed: Callable[[UUID, str], Awaitable[bool]],
+    ) -> None:
+        self._uow = uow
+        self._chain = chain
+        self._routing = routing
+        self._catalog = catalog
+        self._mark_failed = mark_failed
 
     async def reconcile_jobs(
         self,
@@ -79,7 +93,7 @@ class JobsReconcile:
                 # repair below would resurrect a phantom arq job (or fail a
                 # healthy running root). The pump owns roots instead.
                 try:
-                    await self._host._pump_chain_root(job, queue, counts)
+                    await self._chain._pump_chain_root(job, queue, counts)
                 except Exception:  # noqa: BLE001 - one bad chain must not stop the sweep
                     logger.warning(
                         "chain pump failed for root %s; next sweep retries",
@@ -93,11 +107,11 @@ class JobsReconcile:
                 if root is not None and is_chain_root(root) and root.status in TERMINAL_STATUSES:
                     # Stage of a terminal root (cancel raced child creation):
                     # cancel the child row instead of running proscribed work.
-                    counts["chain_cancelled"] += await self._host._cancel_chain_children(
+                    counts["chain_cancelled"] += await self._chain._cancel_chain_children(
                         root_id, queue
                     )
                     continue
-            queue_name = self._host.queue_for_kind(job.kind)
+            queue_name = self._routing.queue_for_kind(job.kind)
             if job.status == "queued":
                 anchor = job.enqueued_at or job.created_at
                 if (clock - anchor).total_seconds() < stale_after_s:
@@ -107,12 +121,12 @@ class JobsReconcile:
                 if state in LIVE_ARQ_STATUSES and state != "in_progress":
                     counts["skipped"] += 1
                     continue
-                missing = self._host._missing_required_params(job)
+                missing = self._missing_required_params(job)
                 if missing:
                     # The row does not store task params, so re-enqueueing
                     # would only make the worker fail on a TypeError.
                     counts["queued_failed"] += 1
-                    await self._host.mark_failed(
+                    await self._mark_failed(
                         job.id,
                         "reconciler: cannot reconstruct parameters for "
                         f"{job.kind}: {', '.join(missing)}",
@@ -123,10 +137,10 @@ class JobsReconcile:
                     # holds this id: the in-progress key is stranded.
                     await queue.discard(job_id=job.id, queue=queue_name)
                 try:
-                    updated = await self._host.enqueue(job, queue)
+                    updated = await self._routing.enqueue(job, queue)
                 except Exception as exc:  # noqa: BLE001 - a bad row must not stop the sweep
                     counts["queued_failed"] += 1
-                    await self._host.mark_failed(job.id, f"reconciler: could not re-enqueue: {exc}")
+                    await self._mark_failed(job.id, f"reconciler: could not re-enqueue: {exc}")
                     continue
                 if updated.status == "queued":
                     counts["reenqueued"] += 1
@@ -136,7 +150,7 @@ class JobsReconcile:
             elif job.status == "running":
                 state = await queue.status(job_id=job.id, queue=queue_name)
                 if state in ("not_found", "complete"):
-                    if await self._host.mark_failed(job.id, "reconciler: no live arq job"):
+                    if await self._mark_failed(job.id, "reconciler: no live arq job"):
                         counts["running_failed"] += 1
                     else:
                         counts["skipped"] += 1
@@ -153,9 +167,9 @@ class JobsReconcile:
                     ongoing = await queue.queue_ongoing(queue_name)
                     if ongoing is not None and ongoing != 0:
                         continue
-                    missing = self._host._missing_required_params(job)
+                    missing = self._missing_required_params(job)
                     if missing:
-                        if await self._host.mark_failed(
+                        if await self._mark_failed(
                             job.id,
                             "reconciler: cannot reconstruct parameters for "
                             f"{job.kind}: {', '.join(missing)}",
@@ -181,12 +195,10 @@ class JobsReconcile:
                     fresh = await jobs.require(job.id)
                     await self._uow.session.refresh(fresh)
                     try:
-                        updated = await self._host.enqueue(fresh, queue)
+                        updated = await self._routing.enqueue(fresh, queue)
                     except Exception as exc:  # noqa: BLE001 - a bad row must not stop the sweep
                         counts["queued_failed"] += 1
-                        await self._host.mark_failed(
-                            job.id, f"reconciler: could not re-enqueue: {exc}"
-                        )
+                        await self._mark_failed(job.id, f"reconciler: could not re-enqueue: {exc}")
                         continue
                     if updated.status == "queued":
                         counts["reenqueued"] += 1
@@ -203,14 +215,14 @@ class JobsReconcile:
         job the worker would reject with a ``TypeError`` on every attempt.
         """
 
-        spec = self._host.try_task_spec(job.kind)
+        spec = self._catalog.try_get(job.kind)
         if spec is None:
             return []
         try:
             parameters = inspect.signature(spec.func).parameters
         except TypeError, ValueError:  # pragma: no cover - builtins have no signature
             return []
-        supplied = self._host.enqueue_kwargs(job)
+        supplied = self._routing.enqueue_kwargs(job)
         missing: list[str] = []
         for name, parameter in parameters.items():
             if name == "ctx":
