@@ -6,13 +6,20 @@ without the Postgres/Alembic conftest harness (--noconftest).
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
 
 import anyio
 import pytest
 
 from app.core.exceptions import StorageNotFoundError
+from app.services.edit_bundle_zip import ZipEntry, zip_archive
+from app.services.track_audio import TrackAudio
+from app.services.track_audit import TrackAudit
 from app.storage.base import StreamedObject, get_bytes, get_text, read_stream, reading
 
 
@@ -96,6 +103,49 @@ async def test_reading_closes_when_cancelled() -> None:
     assert stream.close_calls == 1
 
 
+async def test_track_audit_mic_truth_cache_closes_stream() -> None:
+    payload = {"fingerprint": "fp", "intervals": [[0.0, 1.0]]}
+    stream = RecordingStream(json.dumps(payload).encode())
+    audit = TrackAudit(
+        SimpleNamespace(_uow=None, _store=OneObjectStore(stream), _cache=None, _datasets_dir=None)
+    )
+
+    assert await audit._read_mic_truth_cache("prefix", uuid4(), "fp") == [(0.0, 1.0)]
+    assert stream.close_calls == 1
+
+
+async def test_track_audio_download_flac_closes_stream_and_verifies(tmp_path: Path) -> None:
+    body = b"flac-bytes"
+    digest = hashlib.sha256(body).hexdigest()
+
+    matching = RecordingStream(body)
+    local = tmp_path / "matching.flac"
+    audio = TrackAudio(store=OneObjectStore(matching), cache=None)  # type: ignore[arg-type]
+    assert await audio._download_flac("prefix", uuid4(), local, digest) is True
+    assert local.read_bytes() == body
+    assert matching.close_calls == 1
+
+    mismatched = RecordingStream(body)
+    corrupt = tmp_path / "mismatched.flac"
+    audio = TrackAudio(store=OneObjectStore(mismatched), cache=None)  # type: ignore[arg-type]
+    assert await audio._download_flac("prefix", uuid4(), corrupt, "0" * 64) is False
+    assert not corrupt.exists()
+    assert mismatched.close_calls == 1
+
+
+async def test_edit_bundle_zip_closes_entry_stream_when_consumer_closes() -> None:
+    stream = RecordingStream(b"abcd")
+    entry = ZipEntry(path="a.bin", size_bytes=4, store=OneObjectStore(stream), key="k")
+    generator = zip_archive("p.fcproj", b"{}", [entry])
+
+    # project local header, project bytes, descriptor, entry header, entry bytes
+    for _ in range(5):
+        await generator.__anext__()
+    await generator.aclose()
+
+    assert stream.close_calls == 1
+
+
 MIGRATED = (
     "app/services/labels.py",
     "app/services/track_refs.py",
@@ -105,6 +155,9 @@ MIGRATED = (
     "app/services/edit_projects.py",
     "app/services/edit_exports.py",
     "app/services/gc.py",
+    "app/services/edit_bundle_zip.py",
+    "app/services/track_audio.py",
+    "app/services/track_audit.py",
 )
 
 
@@ -116,3 +169,11 @@ def test_no_local_stream_close_copies() -> None:
         assert "def _read_all(" not in text, name
         assert "streamed.stream.close" not in text, name
         assert "partial(_close_quietly" not in text, name
+
+
+def test_track_audit_reads_mic_truth_cache_through_get_text() -> None:
+    """Ratchet: the audit cache read goes through the shared helper, not a raw handle."""
+
+    text = Path("app/services/track_audit.py").read_text(encoding="utf-8")
+    assert "handle.stream.read(" not in text
+    assert "get_text(" in text
