@@ -27,8 +27,10 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.pool import NullPool
+
+from app.db.engine import create_sync_engine
 
 logger = logging.getLogger("dossier.db.migration_lock")
 
@@ -58,7 +60,7 @@ def migration_lock(database_url: str) -> Iterator[None]:
     error, because disposing the engine closes the connection and the
     session lock dies with it.
     """
-    engine = create_engine(_sync_url(database_url), poolclass=NullPool)
+    engine = create_sync_engine(_sync_url(database_url), None, poolclass=NullPool)
     try:
         with engine.connect() as lock_conn:
             lock_conn.execute(

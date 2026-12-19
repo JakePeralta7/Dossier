@@ -14,7 +14,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
@@ -34,6 +34,7 @@ from app.core.settings_runtime import (
     remember_snapshot,
     serialize_persisted_values,
 )
+from app.db.engine import create_sync_engine
 
 logger = logging.getLogger("dossier.settings")
 
@@ -126,7 +127,7 @@ def _read_snapshot_from_connection(connection: Any, cfg: Settings) -> PersistedS
 
 def read_snapshot_sync(config: Settings | None = None) -> PersistedSnapshot:
     cfg = config or settings
-    engine = create_engine(_sync_url(cfg.database_url), poolclass=NullPool)
+    engine = create_sync_engine(_sync_url(cfg.database_url), cfg, poolclass=NullPool)
     try:
         with engine.connect() as connection:
             return _read_snapshot_from_connection(connection, cfg)
@@ -141,7 +142,7 @@ def read_snapshot_sync(config: Settings | None = None) -> PersistedSnapshot:
 def _import_legacy_sync_if_needed(cfg: Settings) -> None:
     """Idempotent sync one-time legacy import (shared by tools/sync seams)."""
 
-    engine = create_engine(_sync_url(cfg.database_url), poolclass=NullPool)
+    engine = create_sync_engine(_sync_url(cfg.database_url), cfg, poolclass=NullPool)
     try:
         with engine.begin() as connection:
             connection.execute(

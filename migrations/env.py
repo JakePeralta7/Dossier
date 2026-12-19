@@ -122,14 +122,16 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    from sqlalchemy import create_engine
     from sqlalchemy.pool import NullPool
 
+    from app.db.engine import create_sync_engine
     from app.db.migration_lock import migration_lock
 
     url = _sync_url().replace("%", "%%")
     config.set_main_option("sqlalchemy.url", url)
-    connectable = create_engine(config.get_main_option("sqlalchemy.url"), poolclass=NullPool)
+    connectable = create_sync_engine(
+        config.get_main_option("sqlalchemy.url"), settings, poolclass=NullPool
+    )
     try:
         # DT9 (T58 pattern): serialise the whole run -- every entry point
         # (the Compose migrate service, a manual operator upgrade, the test
