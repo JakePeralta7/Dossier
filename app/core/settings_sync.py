@@ -34,6 +34,7 @@ from app.core.settings_runtime import (
     remember_snapshot,
     serialize_persisted_values,
 )
+from app.core.settings_sources import source_payload
 from app.db.engine import create_sync_engine
 
 logger = logging.getLogger("dossier.settings")
@@ -173,9 +174,10 @@ def _import_legacy_sync_if_needed(cfg: Settings) -> None:
             existing_secrets = {str(row[0]) for row in existing_secret_rows}
 
             sources = gather_legacy_sources(cfg)
+            source_values, source_secrets, source_marker = source_payload(sources)
             candidates = {
                 name: value
-                for name, value in sources.values.items()
+                for name, value in source_values.items()
                 if name in PERSISTED_FIELDS and name not in existing_values
             }
             accepted, invalid = filter_valid_legacy_values(
@@ -185,7 +187,7 @@ def _import_legacy_sync_if_needed(cfg: Settings) -> None:
                 logger.warning("legacy setting %s is invalid; skipped", name)
             new_secrets = {
                 name: value
-                for name, value in sources.secrets.items()
+                for name, value in source_secrets.items()
                 if name in PERSISTED_SECRET_FIELDS and name not in existing_secrets and value
             }
             if new_secrets:
@@ -218,7 +220,7 @@ def _import_legacy_sync_if_needed(cfg: Settings) -> None:
                     ),
                     {"key": name, "ciphertext": ciphertext},
                 )
-            marker = coerce_marker(sources.setup_completed_at)
+            marker = coerce_marker(source_marker)
             if marker is not None and state_row[1] is None:
                 connection.execute(
                     text(

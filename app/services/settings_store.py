@@ -39,6 +39,7 @@ from app.core.settings_runtime import (
     serialize_persisted_values,
     validate_persisted_values,
 )
+from app.core.settings_sources import source_payload
 from app.repositories.settings import (
     SettingsSecretRepository,
     SettingsStateRepository,
@@ -165,16 +166,17 @@ class SettingsStoreService(BaseService):
             existing_secrets = {row.key for row in await secrets_repo.list_all()}
 
             sources = gather_legacy_sources(cfg)
+            source_values, source_secrets, source_marker = source_payload(sources)
             problems.extend(sources.problems)
 
             candidate_values: dict[str, Any] = {}
             skipped_existing: list[str] = []
-            for name in sorted(sources.values):
+            for name in sorted(source_values):
                 if name in existing_values:
                     skipped_existing.append(name)
                     continue
                 if name in PERSISTED_FIELDS:
-                    candidate_values[name] = sources.values[name]
+                    candidate_values[name] = source_values[name]
             new_values, invalid_names = filter_valid_legacy_values(
                 candidate_values,
                 base_values=existing_values,
@@ -188,11 +190,11 @@ class SettingsStoreService(BaseService):
 
             new_secrets: dict[str, str] = {}
             imported_secrets: list[str] = []
-            for name in sorted(sources.secrets):
+            for name in sorted(source_secrets):
                 if name in existing_secrets:
                     skipped.append(name)
                     continue
-                value = sources.secrets[name]
+                value = source_secrets[name]
                 if value:
                     new_secrets[name] = value
                     imported_secrets.append(name)
@@ -214,16 +216,16 @@ class SettingsStoreService(BaseService):
 
             marker: datetime | None = None
             imported_marker = False
-            if sources.setup_completed_at and state.setup_completed_at is None:
+            if source_marker and state.setup_completed_at is None:
                 try:
-                    marker = require_marker(sources.setup_completed_at)
+                    marker = require_marker(source_marker)
                 except SettingsValidationError:
                     problems.append("legacy setup_completed_at is invalid")
                     logger.warning("legacy setup_completed_at is invalid; skipped")
                 else:
                     state.setup_completed_at = marker
                     imported_marker = True
-            elif sources.setup_completed_at and state.setup_completed_at is not None:
+            elif source_marker and state.setup_completed_at is not None:
                 skipped.append("setup_completed_at")
 
             for name, value in serialize_persisted_values(new_values).items():
