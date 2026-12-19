@@ -19,13 +19,13 @@ import { api, type SetupS3Input } from "../api/client";
 import { ApiError } from "../api/errors";
 import { QUERY_KEYS } from "../api/query-keys";
 import type { S3AddressingStyle, SetupStatus } from "../api/types";
+import { S3ConnectionForm } from "../components/S3ConnectionForm";
 import {
   errorText,
   MODELS_POLL_MS,
   ModelsProgress,
   modelsErrorText,
   modelsStateOf,
-  s3ErrorText,
 } from "./settingsShared";
 
 const SETUP_TOKEN_FIELD_ID = "setup-token";
@@ -77,9 +77,7 @@ export function SetupWizard({ status, variant = "embedded" }: SetupWizardProps) 
   const [secretKey, setSecretKey] = useState("");
   const [setupToken, setSetupToken] = useState("");
   const [force, setForce] = useState(false);
-  const [testing, setTesting] = useState(false);
   const [completing, setCompleting] = useState(false);
-  const [testMessage, setTestMessage] = useState<string | null>(null);
   const [formError, setFormError] = useState<SetupFormError | null>(null);
   const [done, setDone] = useState(false);
   const [liveStatus, setLiveStatus] = useState<SetupStatus>(status);
@@ -100,10 +98,6 @@ export function SetupWizard({ status, variant = "embedded" }: SetupWizardProps) 
 
   const input = (): SetupS3Input => ({ ...baseInput(), force });
 
-  const testMut = useMutation({
-    mutationFn: (vars: { input: Omit<SetupS3Input, "force">; token: string }) =>
-      api.testS3Setup(vars.input, vars.token),
-  });
   const completeMut = useMutation({
     mutationFn: (vars: { input: SetupS3Input; token: string }) =>
       api.completeSetup(vars.input, vars.token),
@@ -115,24 +109,6 @@ export function SetupWizard({ status, variant = "embedded" }: SetupWizardProps) 
     refetchInterval: polling && !done ? MODELS_POLL_MS : false,
     retry: false,
   });
-
-  const testConnection = async () => {
-    setTesting(true);
-    setFormError(null);
-    setTestMessage(null);
-    try {
-      const result = await testMut.mutateAsync({ input: baseInput(), token: setupToken.trim() });
-      if (result.ok) {
-        setTestMessage("Connection succeeded: the bucket answered a read-only check.");
-      } else {
-        setFormError({ message: s3ErrorText(result.error_code) });
-      }
-    } catch (err) {
-      setFormError(setupPostError(err, "The connection test could not run."));
-    } finally {
-      setTesting(false);
-    }
-  };
 
   // Poll while a completion attempt is in flight (or a download was already
   // running when the page loaded). The polled status is the source of truth
@@ -169,7 +145,6 @@ export function SetupWizard({ status, variant = "embedded" }: SetupWizardProps) 
     setCompleting(true);
     setPolling(true);
     setFormError(null);
-    setTestMessage(null);
     try {
       const result = await completeMut.mutateAsync({ input: attemptInput, token: attemptToken });
       latestStatusRef.current = result;
@@ -309,13 +284,6 @@ export function SetupWizard({ status, variant = "embedded" }: SetupWizardProps) 
             </Alert>
           </div>
         ) : null}
-        {testMessage ? (
-          <div className="mb-4">
-            <Alert variant="success" role="status">
-              {testMessage}
-            </Alert>
-          </div>
-        ) : null}
         {formDisabled ? (
           <div className="mb-4">
             <Alert variant="warn" role="status">
@@ -409,6 +377,17 @@ export function SetupWizard({ status, variant = "embedded" }: SetupWizardProps) 
               hint="One-time for this API boot; invalidated after setup."
               error={tokenError}
             />
+            <S3ConnectionForm
+              disabled={formDisabled}
+              probe={async () => {
+                setFormError(null);
+                return api.testS3Setup(baseInput(), setupToken.trim());
+              }}
+              onProbeError={(err) => {
+                setFormError(setupPostError(err, "The connection test could not run."));
+                return true;
+              }}
+            />
             <CheckboxField
               id="setup-force"
               label="Save anyway without a successful connection test"
@@ -417,16 +396,7 @@ export function SetupWizard({ status, variant = "embedded" }: SetupWizardProps) 
               hint="Skips the connection test when completing setup. Models must still download to finish."
             />
             <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => void testConnection()}
-                loading={testing}
-                disabled={testing || formDisabled}
-              >
-                Test connection
-              </Button>
-              <Button type="submit" loading={completing} disabled={testing || formDisabled}>
+              <Button type="submit" loading={completing} disabled={formDisabled}>
                 Complete setup
               </Button>
             </div>
