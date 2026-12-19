@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { EditSession } from "../../api/types";
 import {
   collectImports,
   friendlyEditorFileName,
@@ -15,6 +16,11 @@ const PROJECT_JSON = '{"format":"filmcraft.project","schema_version":19,"project
 // would reject, unlike the same-realm buffers a browser editor posts.
 const bytesOf = (text: string): ArrayBuffer =>
   new Uint8Array(new TextEncoder().encode(text)).buffer as ArrayBuffer;
+
+/** Deliberately malformed fixtures: the parser tolerates them at runtime. */
+type SessionFiles = Partial<Pick<EditSession, "media" | "resources">>;
+const filesOf = (value: unknown): SessionFiles => value as SessionFiles;
+const mediaOf = (value: unknown): EditSession["media"] => value as EditSession["media"];
 
 describe("withToken", () => {
   it("keeps the path and existing query, drops the origin", () => {
@@ -35,7 +41,14 @@ describe("collectImports", () => {
         { name: "a.mp4", url: "/media/a.mp4", kind: "video" },
         { name: "b.wav", url: "/media/b.wav", kind: "audio" },
       ],
-      resources: [{ name: "logo.png", url: "/resources/logo.png", kind: "image" }],
+      resources: [
+        {
+          name: "logo.png",
+          url: "/resources/logo.png",
+          kind: "image",
+          id: "0b9d6a2e-0000-4000-8000-000000000000",
+        },
+      ],
     });
     expect(conflicts).toEqual([]);
     expect(invalid).toBe(0);
@@ -49,7 +62,14 @@ describe("collectImports", () => {
   it("keeps the first entry and reports a duplicate name", () => {
     const { imports, conflicts } = collectImports({
       media: [{ name: "shared", url: "/media/shared", kind: "video" }],
-      resources: [{ name: "shared", url: "/resources/shared", kind: "image" }],
+      resources: [
+        {
+          name: "shared",
+          url: "/resources/shared",
+          kind: "image",
+          id: "0b9d6a2e-0000-4000-8000-000000000001",
+        },
+      ],
     });
     expect(conflicts).toEqual(["shared"]);
     expect(imports).toHaveLength(1);
@@ -57,17 +77,19 @@ describe("collectImports", () => {
   });
 
   it("counts malformed entries instead of dropping them silently", () => {
-    const { imports, invalid } = collectImports({
-      media: [{}, null, { name: "ok.wav", url: "/media/ok.wav" }, { name: 42, url: "/x" }],
-      resources: [{ name: "no-url" }],
-    });
+    const { imports, invalid } = collectImports(
+      filesOf({
+        media: [{}, null, { name: "ok.wav", url: "/media/ok.wav" }, { name: 42, url: "/x" }],
+        resources: [{ name: "no-url" }],
+      }),
+    );
     expect(invalid).toBe(4);
     expect(imports.map((item) => item.name)).toEqual(["ok.wav"]);
   });
 
   it("tolerates an empty or malformed session", () => {
     expect(collectImports(null)).toEqual({ imports: [], conflicts: [], invalid: 0 });
-    expect(collectImports({ media: [{}, null] })).toEqual({
+    expect(collectImports(filesOf({ media: [{}, null] }))).toEqual({
       imports: [],
       conflicts: [],
       invalid: 2,
@@ -88,10 +110,10 @@ describe("collectImports", () => {
 describe("mastersNotice", () => {
   it("names the count, the total size and where the files live", () => {
     const notice = mastersNotice({
-      media: [
+      media: mediaOf([
         { name: "a.mov", size_bytes: 20_000_000_000 },
         { name: "b.wav", size_bytes: 1_500_000_000 },
-      ],
+      ]),
     });
     expect(notice).toContain("Full-resolution masters");
     expect(notice).toContain("all 2 files");
@@ -101,7 +123,7 @@ describe("mastersNotice", () => {
   });
 
   it("omits the size when an item does not state one, and stays silent without media", () => {
-    const partial = mastersNotice({ media: [{ name: "a.mov" }, { name: "b.mov" }] });
+    const partial = mastersNotice({ media: mediaOf([{ name: "a.mov" }, { name: "b.mov" }]) });
     expect(partial).toContain("all 2 files download");
     expect(partial).not.toContain("about");
     expect(mastersNotice({ media: [] })).toBeNull();

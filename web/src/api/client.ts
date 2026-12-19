@@ -3,6 +3,7 @@ import { getCsrfToken, setCsrfToken } from "./csrf";
 import { ApiError, errorMessage } from "./errors";
 import type { ApiPath } from "./paths";
 import type {
+  ApiErrorBody,
   AuthSession,
   AutoAssignFit,
   AutoAssignRun,
@@ -99,6 +100,28 @@ function parseBodyText(text: string): unknown {
   } catch {
     return text;
   }
+}
+
+/**
+ * Narrow one arbitrary JSON value to the generated save-response shape
+ * (`EditRevisionOut`). `request` casts JSON generically, so the one field the
+ * editor consumes is checked rather than trusted.
+ */
+export function parseEditRevision(value: unknown): EditRevision | null {
+  if (!value || typeof value !== "object") return null;
+  const { revision } = value as Partial<EditRevision>;
+  return typeof revision === "number" ? (value as EditRevision) : null;
+}
+
+/**
+ * The server's one-line detail (or machine code) from a failed response body
+ * (`ErrorOut`), or "" when the body is not the canonical envelope.
+ */
+export function parseApiErrorDetail(value: unknown): string {
+  if (!value || typeof value !== "object") return "";
+  const body = value as Partial<ApiErrorBody>;
+  if (typeof body.detail === "string") return body.detail;
+  return typeof body.code === "string" ? body.code : "";
 }
 
 async function request<T>(path: ApiPath, init: ClientRequestInit = {}): Promise<T> {

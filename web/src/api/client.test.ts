@@ -2,7 +2,14 @@ import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EPISODE_ID, makeSeason, SHOW_ID } from "../test/fixtures";
 import { server } from "../test/server";
-import { API_FETCH_TIMEOUT_MS, ApiError, api, setUnauthorizedHandler } from "./client";
+import {
+  API_FETCH_TIMEOUT_MS,
+  ApiError,
+  api,
+  parseApiErrorDetail,
+  parseEditRevision,
+  setUnauthorizedHandler,
+} from "./client";
 import { getCsrfToken, setCsrfToken } from "./csrf";
 
 describe("api.readyz", () => {
@@ -70,6 +77,22 @@ describe("api.createEditSession", () => {
 
     await expect(api.createEditSession(EPISODE_ID)).resolves.toEqual(session);
     expect(path).toBe(`/api/episodes/${EPISODE_ID}/edit/session`);
+  });
+});
+
+describe("generated response parsers", () => {
+  it("narrows a save response to the generated revision shape", () => {
+    expect(parseEditRevision({ revision: 7 })).toEqual({ revision: 7 });
+    expect(parseEditRevision({ revision: "7" })).toBeNull();
+    expect(parseEditRevision(null)).toBeNull();
+  });
+
+  it("reads detail then code from the canonical error envelope", () => {
+    expect(parseApiErrorDetail({ detail: "stale base", code: "conflict" })).toBe("stale base");
+    expect(parseApiErrorDetail({ code: "conflict" })).toBe("conflict");
+    expect(parseApiErrorDetail({ detail: null })).toBe("");
+    expect(parseApiErrorDetail("plain text")).toBe("");
+    expect(parseApiErrorDetail(null)).toBe("");
   });
 });
 
