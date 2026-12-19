@@ -131,6 +131,48 @@ async def test_readyz_store_outage_is_a_failed_dependency_leg(
     assert "setup_complete" not in body
 
 
+async def test_readyz_reads_the_applied_snapshot(
+    client: AsyncClient,
+    override_probes,  # type: ignore[no-untyped-def]
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Readiness resolves setup/S3 from this request's snapshot, not the singleton."""
+
+    from datetime import UTC, datetime
+
+    from app.core.settings_runtime import PersistedSnapshot
+
+    seen: dict[str, str] = {}
+
+    class FakeStore:
+        def __init__(self, _uow: object) -> None:
+            pass
+
+        async def refresh_live(self, *_args: object, **_kwargs: object) -> PersistedSnapshot:
+            return PersistedSnapshot(
+                revision=5,
+                setup_completed_at=datetime(2026, 12, 19, tzinfo=UTC),
+                values={
+                    "s3_endpoint_url": "https://snap.example",
+                    "s3_bucket": "snap-bucket",
+                },
+            )
+
+    def fake_resolve(cfg: object) -> SimpleNamespace:
+        seen["bucket"] = cfg.s3_bucket  # type: ignore[attr-defined]
+        return SimpleNamespace(configured=True)
+
+    monkeypatch.setattr(health_module, "SettingsStoreService", FakeStore)
+    monkeypatch.setattr(health_module, "resolve_s3_config", fake_resolve)
+    override_probes(database=_ok, valkey=_ok)
+
+    response = await client.get("/readyz")
+
+    assert seen["bucket"] == "snap-bucket"
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+
+
 async def test_readyz_ok(client: AsyncClient, override_probes) -> None:  # type: ignore[no-untyped-def]
     override_probes(database=_ok, valkey=_ok)
 

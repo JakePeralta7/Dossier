@@ -9,6 +9,7 @@ published views. No database is required here (runs with ``--noconftest``).
 
 from __future__ import annotations
 
+import ast
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
+from app.api import middleware as middleware_module
 from app.api.deps import get_runtime_settings
 from app.api.middleware import publish_runtime_settings
 from app.config import BOOTSTRAP_ONLY_FIELDS, Settings
@@ -178,6 +180,86 @@ def test_publish_is_request_and_app_scoped() -> None:
     assert scope_b["state"]["settings_revision"] == 9
     assert runtime_a.get("match_floor") == pytest.approx(0.7)
     assert runtime_b.get("match_floor") == pytest.approx(0.9)
+
+
+async def test_setup_gate_reads_the_versioned_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate follows the published snapshot, not the mutable singleton."""
+
+    cfg = _fresh()
+    assert cfg.setup_complete is False
+    monkeypatch.setattr(middleware_module, "settings", cfg)
+
+    async def fake_run(scope: dict[str, Any], callback: Any) -> PersistedSnapshot:
+        return PersistedSnapshot(
+            revision=7,
+            setup_completed_at=datetime(2026, 12, 19, tzinfo=UTC),
+        )
+
+    monkeypatch.setattr(middleware_module, "_run_with_uow", fake_run)
+    scope: dict[str, Any] = {
+        "type": "http",
+        "app": SimpleNamespace(state=SimpleNamespace()),
+        "state": {},
+    }
+
+    assert await middleware_module._setup_complete_live(scope) is True
+    assert scope["state"]["settings_revision"] == 7
+
+
+async def test_setup_gate_fails_closed_when_the_store_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def failing_run(scope: dict[str, Any], callback: Any) -> PersistedSnapshot:
+        raise RuntimeError("settings store is down")
+
+    monkeypatch.setattr(middleware_module, "_run_with_uow", failing_run)
+    scope: dict[str, Any] = {
+        "type": "http",
+        "app": SimpleNamespace(state=SimpleNamespace()),
+        "state": {},
+    }
+
+    assert await middleware_module._setup_complete_live(scope) is None
+    assert "settings_runtime" not in scope["state"]
+
+
+# ------------------------------------------------------ single-writer invariant
+
+_ROOT = Path(__file__).resolve().parents[1]
+_APPLIER = _ROOT / "app" / "core" / "settings_runtime.py"
+
+
+def test_only_the_settings_applier_mutates_the_live_singleton() -> None:
+    """Acceptance ratchet: one applier owns writes to the live ``settings``."""
+
+    offenders: list[tuple[str, int, str]] = []
+    for path in sorted((_ROOT / "app").rglob("*.py")):
+        if path == _APPLIER:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            targets: list[ast.expr] = []
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+                targets = [node.target]
+            for target in targets:
+                if (
+                    isinstance(target, ast.Attribute)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "settings"
+                ):
+                    offenders.append((str(path.relative_to(_ROOT)), target.lineno, target.attr))
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "setattr"
+                and node.args
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id == "settings"
+            ):
+                offenders.append((str(path.relative_to(_ROOT)), node.lineno, "setattr"))
+    assert offenders == []
 
 
 def test_dependency_reads_the_request_snapshot_and_falls_back() -> None:
