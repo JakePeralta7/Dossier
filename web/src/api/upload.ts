@@ -1,5 +1,6 @@
+import { ApiError, parseApiErrorBody } from "@jakeperalta7/ui-components/lib/http";
 import { getCsrfToken } from "./csrf";
-import { ApiError, errorMessage } from "./errors";
+import { errorMessage } from "./errors";
 import type { ApiPath } from "./paths";
 import { notifyUnauthorized } from "./unauthorized";
 
@@ -81,17 +82,32 @@ export function uploadForm<T>({
       if (xhr.status === 401) {
         notifyUnauthorized();
       }
+      const parsed = parseApiErrorBody(body, { status: xhr.status });
       reject(
-        new ApiError(
-          xhr.status,
-          readableUploadError(xhr.status, errorMessage(body, `Upload failed (${xhr.status})`)),
+        new ApiError({
+          status: xhr.status,
+          code: parsed.code,
+          message: readableUploadError(
+            xhr.status,
+            errorMessage(body, `Upload failed (${xhr.status})`),
+          ),
+          title: parsed.title,
+          detail: parsed.detail,
+          errors: parsed.errors,
+          requestId: parsed.requestId,
           body,
-        ),
+        }),
       );
     };
     xhr.onerror = () => {
       cleanup();
-      reject(new ApiError(0, "The upload failed: network error.", null));
+      reject(
+        new ApiError({
+          status: 0,
+          code: "network_error",
+          message: "The upload failed: network error.",
+        }),
+      );
     };
     xhr.onabort = () => {
       cleanup();

@@ -1,6 +1,16 @@
+import {
+  ApiError,
+  DEFAULT_TIMEOUT_MS,
+  type FetchJsonOptions,
+  fetchJson,
+  parseApiErrorBody,
+  type RetryContext,
+  type RetryDecision,
+  TimeoutError,
+} from "@jakeperalta7/ui-components/lib/http";
 import type { AnalysisJobKind } from "../core/jobKinds";
 import { getCsrfToken, setCsrfToken } from "./csrf";
-import { ApiError, errorMessage } from "./errors";
+import { errorMessage } from "./errors";
 import type { ApiPath } from "./paths";
 import type {
   ApiErrorBody,
@@ -63,10 +73,10 @@ import {
 } from "./unauthorized";
 import { uploadForm } from "./upload";
 
-export { ApiError, notifyUnauthorized, setUnauthorizedHandler };
+export { ApiError, notifyUnauthorized, setUnauthorizedHandler, TimeoutError };
 
 /** Per-request fetch timeout: no central-client call may hang past this (estate default, cf. gateway/Dispatch). */
-export const API_FETCH_TIMEOUT_MS = 30_000;
+export const API_FETCH_TIMEOUT_MS = DEFAULT_TIMEOUT_MS;
 
 /** The public session probe; it never triggers the unauthorized hook itself. */
 export const AUTH_SESSION_PATH = "/api/auth/session";
@@ -91,15 +101,8 @@ const API_SETUP_TIMEOUT_MS = 600_000;
 /** RequestInit plus the per-call timeout override (estate FetchOptions shape). */
 interface ClientRequestInit extends RequestInit {
   timeout?: number;
-}
-
-function parseBodyText(text: string): unknown {
-  if (!text) return null;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return text;
-  }
+  /** Internal: the CSRF-refresh probe must not itself retry. */
+  skipCsrfRetry?: boolean;
 }
 
 /**
@@ -124,94 +127,96 @@ export function parseApiErrorDetail(value: unknown): string {
   return typeof body.code === "string" ? body.code : "";
 }
 
-async function request<T>(path: ApiPath, init: ClientRequestInit = {}): Promise<T> {
-  const { timeout = API_FETCH_TIMEOUT_MS, signal: callerSignal, ...rest } = init;
-  const controller = new AbortController();
-  const abortFromCaller = () => controller.abort(callerSignal?.reason);
-  if (callerSignal?.aborted) {
-    controller.abort(callerSignal.reason);
-  } else {
-    callerSignal?.addEventListener("abort", abortFromCaller, { once: true });
-  }
-  let timedOut = false;
-  const timeoutId = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeout);
+const CSRF_INVALID_CODE = "csrf_invalid";
 
-  // One classification for failures at either stage (fetch settlement or
-  // body read while the timer is still armed): timeouts and network
-  // failures become status-0 ApiErrors carrying the original error as
-  // cause; caller cancellations rethrow the caller's reason unchanged.
-  // Classification must wrap the body read too (Task 10 lesson): a body
-  // that drips past the deadline aborts as timeout, never as success or
-  // a generic parse failure.
-  function throwClassified(error: unknown): never {
-    if (timedOut) {
-      throw new ApiError(
-        0,
-        `Request timed out after ${Math.round(timeout / 1000)}s. Try again.`,
-        undefined,
-        error,
-        "timeout_error",
-      );
-    }
-    if (callerSignal?.aborted) {
-      throw error;
-    }
-    throw new ApiError(0, "The request failed: network error.", undefined, error, "network_error");
-  }
+/** True when a 403 is the server's CSRF rejection (code first, wording fallback). */
+function isCsrfRejection(error: ApiError): boolean {
+  if (error.code === CSRF_INVALID_CODE) return true;
+  return /csrf/i.test(error.detail ?? "") || /csrf/i.test(error.message);
+}
 
+/**
+ * App error policy on top of the shared normalization: Dossier's operator
+ * wording (validation fields first, jargon mapped) stays the message.
+ */
+function parseError(response: Response, body: unknown): ApiError {
+  const parsed = parseApiErrorBody(body, {
+    status: response.status,
+    statusText: response.statusText,
+    url: response.url || undefined,
+    requestId: response.headers?.get?.("x-request-id") ?? undefined,
+  });
+  const message = errorMessage(body, `Request failed (${response.status})`);
+  if (message === parsed.message) return parsed;
+  return new ApiError({
+    status: parsed.status,
+    code: parsed.code,
+    message,
+    title: parsed.title,
+    detail: parsed.detail,
+    errors: parsed.errors,
+    requestId: parsed.requestId,
+    body: parsed.body,
+    url: parsed.url,
+  });
+}
+
+/**
+ * One-shot CSRF recovery: the server rejected a mutating request with
+ * `csrf_invalid`, so re-probe the session (the only source of the token) and
+ * retry once with the refreshed `X-CSRF-Token`. `fetchJson` retries at most
+ * once; a second rejection surfaces unchanged.
+ */
+async function retryAfterCsrfRefresh(context: RetryContext): Promise<RetryDecision> {
+  const method = (context.init.method ?? "GET").toUpperCase();
+  if (!CSRF_METHODS.has(method)) return false;
+  if (context.error.status !== 403 || !isCsrfRejection(context.error)) return false;
   try {
-    const method = (rest.method ?? "GET").toUpperCase();
-    const csrfToken = CSRF_METHODS.has(method) ? getCsrfToken() : null;
-    let response: Response;
-    try {
-      response = await fetch(path, {
+    const session = await request<AuthSession>(AUTH_SESSION_PATH, { skipCsrfRetry: true });
+    setCsrfToken(session.csrf_token);
+  } catch {
+    return false;
+  }
+  const token = getCsrfToken();
+  if (!token) return false;
+  const headers = new Headers(context.init.headers);
+  headers.set("X-CSRF-Token", token);
+  return { ...context.init, headers };
+}
+
+async function request<T>(path: ApiPath, init: ClientRequestInit = {}): Promise<T> {
+  const { timeout = API_FETCH_TIMEOUT_MS, signal, skipCsrfRetry = false, ...rest } = init;
+  const method = (rest.method ?? "GET").toUpperCase();
+  const csrfToken = CSRF_METHODS.has(method) ? getCsrfToken() : null;
+  const headers = new Headers(rest.headers);
+  headers.set("Accept", "application/problem+json, application/json");
+  if (csrfToken) headers.set("X-CSRF-Token", csrfToken);
+  const options: FetchJsonOptions = {
+    timeoutMs: timeout,
+    parseError,
+    ...(skipCsrfRetry ? {} : { retry: retryAfterCsrfRefresh }),
+  };
+  try {
+    const body = await fetchJson<T>(
+      path,
+      {
         ...rest,
+        method,
         // Explicit posture: same-origin cookies carry the OIDC session.
         // "same-origin" is the ambient fetch default made explicit; no
-        // ambient credentials are sent cross-origin. Mutating requests add
-        // the session CSRF token only when auth minted one; with auth
-        // disabled the token stays null and no header is sent.
+        // ambient credentials are sent cross-origin.
         credentials: "same-origin",
-        headers: {
-          Accept: "application/problem+json, application/json",
-          ...rest.headers,
-          ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
-        },
-        signal: controller.signal,
-      });
-    } catch (error) {
-      throwClassified(error);
-    }
-
-    if (response.status === 401 && path !== AUTH_SESSION_PATH) {
+        headers,
+        signal,
+      },
+      options,
+    );
+    return body as T;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401 && path !== AUTH_SESSION_PATH) {
       notifyUnauthorized();
     }
-
-    if (response.status === 204) {
-      return undefined as T;
-    }
-
-    let text: string;
-    try {
-      text = await response.text();
-    } catch (error) {
-      throwClassified(error);
-    }
-    const body = parseBodyText(text);
-    if (!response.ok) {
-      throw new ApiError(
-        response.status,
-        errorMessage(body, `Request failed (${response.status})`),
-        body,
-      );
-    }
-    return body as T;
-  } finally {
-    clearTimeout(timeoutId);
-    callerSignal?.removeEventListener("abort", abortFromCaller);
+    throw error;
   }
 }
 

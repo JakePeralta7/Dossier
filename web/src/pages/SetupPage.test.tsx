@@ -1,10 +1,10 @@
+import { expectNoSeriousAxeViolations } from "@jakeperalta7/ui-components/test/axe";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import type { SetupStatus } from "../api/types";
-import { expectNoSeriousAxeViolations } from "../test/axe";
 import { renderWithQuery as render } from "../test/query";
 import { server } from "../test/server";
 import { SetupPage } from "./SetupPage";

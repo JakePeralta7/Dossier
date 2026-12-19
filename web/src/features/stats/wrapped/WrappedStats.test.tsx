@@ -1,9 +1,9 @@
+import { expectNoSeriousAxeViolations } from "@jakeperalta7/ui-components/test/axe";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../../api/client";
 import type { Episode } from "../../../api/types";
 import { resolveWidgetSlots } from "../../../core/registry";
-import { expectNoSeriousAxeViolations } from "../../../test/axe";
 import {
   makeEpisode,
   makeEpisodeStats,

@@ -468,7 +468,12 @@ export function SettingsPage() {
         setFieldErrors({});
         return;
       }
-      const details = err instanceof ApiError ? (err.fields ?? {}) : {};
+      const details =
+        err instanceof ApiError
+          ? Object.fromEntries(
+              Object.entries(err.fields).map(([key, messages]) => [key, messages.join("; ")]),
+            )
+          : {};
       const mapped: FieldErrors = {};
       const formMessages: string[] = [];
       for (const [key, message] of Object.entries(details)) {
