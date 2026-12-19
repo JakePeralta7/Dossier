@@ -182,7 +182,7 @@
           "setup"
         ],
         "summary": "Operator Settings",
-        "description": "Post-setup read-only operator facts for the Settings page.\n\nBackend selection, effective matching thresholds, ASD/voice tuning and\npath/limit facts from the live settings. Secret-free by construction:\nno credential values, no secret-file paths or contents. Calibrated\nmodel thresholds, when present, override the settings-layer values\nshown here at match time and are surfaced in Identity review.",
+        "description": "Post-setup read-only operator facts for the Settings page.\n\nBackend selection, effective matching thresholds, ASD/voice tuning and\npath/limit facts from this request's settings snapshot. Secret-free by\nconstruction: no credential values, no secret-file paths or contents.\nCalibrated model thresholds, when present, override the settings-layer\nvalues shown here at match time and are surfaced in Identity review.",
         "operationId": "operator_settings_api_settings_operator_get",
         "responses": {
           "200": {

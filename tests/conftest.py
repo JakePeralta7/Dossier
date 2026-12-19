@@ -167,6 +167,7 @@ def _isolated_data_roots(
     """
 
     from app.config import MODEL_PATH_FIELDS, settings
+    from tests.settings_support import apply_settings
 
     previous_models_dir = Path(settings.models_dir)
     roots = {
@@ -177,17 +178,16 @@ def _isolated_data_roots(
         "resources_dir": tmp_path / "resources_dir",
         "storage_cache_dir": tmp_path / "storage_cache_dir",
     }
-    for name, root in roots.items():
-        monkeypatch.setattr(settings, name, root)
+    model_paths: dict[str, Path] = {}
     for name in MODEL_PATH_FIELDS:
         value = getattr(settings, name)
         if value is None:
             continue
         path = Path(value)
         if path.is_relative_to(previous_models_dir):
-            monkeypatch.setattr(
-                settings, name, roots["models_dir"] / path.relative_to(previous_models_dir)
-            )
+            model_paths[name] = roots["models_dir"] / path.relative_to(previous_models_dir)
+    # One validated snapshot through the app's applier, not field monkeypatches.
+    apply_settings(monkeypatch, **roots, **model_paths)
 
     # The training worker resolves datasets/models straight from PostgreSQL
     # (its own env has no app Settings), so the Settings patch cannot reach it.

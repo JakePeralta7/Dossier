@@ -15,7 +15,6 @@ from httpx import AsyncClient, Response
 from app.api.deps import get_match_service, get_media_service
 from app.api.errors import install_error_handlers
 from app.api.schemas.errors import ErrorOut
-from app.config import settings
 from app.main import app
 from app.models.episode import Episode
 from app.models.source import Source
@@ -27,6 +26,7 @@ from app.services.media import MediaService
 from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from tests.fakes import FakeObjectStore
+from tests.settings_support import apply_settings
 
 MISSING_ID = "01a251e0-0000-7000-8000-000000000000"
 
@@ -331,7 +331,7 @@ async def test_unsatisfiable_range_uses_the_error_contract(
     fake_store: FakeObjectStore,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(settings, "datasets_dir", tmp_path)
+    apply_settings(monkeypatch, datasets_dir=tmp_path)
     show = (await client.post("/api/shows", json={"name": "Range Show"})).json()
     episode = (
         await client.post(

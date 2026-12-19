@@ -12,6 +12,7 @@ from uuid import UUID
 
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import HTTPConnection
 
 from app.config import Settings, settings
 from app.core.settings_runtime import RuntimeSettings, current_runtime_settings
@@ -51,15 +52,17 @@ def get_settings() -> Settings:
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
-def get_runtime_settings(request: Request) -> RuntimeSettings:
+def get_runtime_settings(connection: HTTPConnection) -> RuntimeSettings:
     """The request-scoped settings snapshot published by the middleware.
 
-    Falls back to the latest process snapshot for callers outside a request
-    (direct service construction, scripts, unit tests), which preserves the
-    pre-existing behavior.
+    ``HTTPConnection`` covers both HTTP requests and WebSocket handshakes, so
+    one dependency serves every route that has a scope state. Falls back to
+    the latest process snapshot for callers outside a request (direct service
+    construction, scripts, unit tests), which preserves the pre-existing
+    behavior.
     """
 
-    runtime = getattr(request.state, "settings_runtime", None)
+    runtime = getattr(connection.state, "settings_runtime", None)
     if isinstance(runtime, RuntimeSettings):
         return runtime
     return current_runtime_settings()

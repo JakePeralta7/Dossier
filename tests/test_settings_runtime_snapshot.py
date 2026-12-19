@@ -162,44 +162,57 @@ def test_resolve_stored_secret_live_value_and_blank() -> None:
 
 def test_resolve_stored_secret_persisted_error_and_explicit_override() -> None:
     cfg = _config(s3_secret_key="")
-    cfg._persisted_secret_keys = frozenset({"s3_secret_key"})
-    cfg._persisted_secret_errors = {"s3_secret_key": "settings_key_missing"}
+    stored: dict[str, Any] = {
+        "secret_keys": frozenset({"s3_secret_key"}),
+        "secret_errors": {"s3_secret_key": "settings_key_missing"},
+    }
 
-    assert resolve_stored_secret(cfg, "s3_secret_key") == StoredSecret(
+    assert resolve_stored_secret(cfg, "s3_secret_key", **stored) == StoredSecret(
         value="", present=True, error="settings_key_missing"
     )
     assert resolve_stored_secret(
-        cfg, "s3_secret_key", explicit=frozenset({"s3_secret_key"})
+        cfg, "s3_secret_key", explicit=frozenset({"s3_secret_key"}), **stored
     ) == StoredSecret(value="", present=False, error=None)
     # An explicit set without this field does not hide the persisted state.
-    assert resolve_stored_secret(cfg, "s3_secret_key", explicit=frozenset()) == StoredSecret(
-        value="", present=True, error="settings_key_missing"
-    )
+    assert resolve_stored_secret(
+        cfg, "s3_secret_key", explicit=frozenset(), **stored
+    ) == StoredSecret(value="", present=True, error="settings_key_missing")
 
 
 def test_resolve_stored_secret_error_requires_persisted_key() -> None:
     cfg = _config()
-    cfg._persisted_secret_errors = {"s3_access_key": "settings_key_missing"}
 
-    assert resolve_stored_secret(cfg, "s3_access_key") == StoredSecret()
+    assert (
+        resolve_stored_secret(
+            cfg, "s3_access_key", secret_errors={"s3_access_key": "settings_key_missing"}
+        )
+        == StoredSecret()
+    )
 
 
 def test_resolve_stored_secret_snapshot_overrides_config_markers() -> None:
     cfg = _config()
-    cfg._persisted_secret_keys = frozenset({"s3_access_key"})
-    cfg._persisted_secret_errors = {"s3_access_key": "settings_key_missing"}
-
-    state = resolve_stored_secret(
+    apply_snapshot_to_settings(
+        PersistedSnapshot(
+            secret_keys=frozenset({"s3_access_key"}),
+            secret_errors={"s3_access_key": "settings_key_missing"},
+        ),
         cfg,
-        "oidc_client_secret",
-        secret_keys=frozenset({"oidc_client_secret"}),
-        secret_errors={"oidc_client_secret": "settings_key_invalid"},
     )
-    assert state == StoredSecret(value="", present=True, error="settings_key_invalid")
-    assert (
-        resolve_stored_secret(cfg, "s3_access_key", secret_keys=frozenset(), secret_errors={})
-        == StoredSecret()
-    )
+    try:
+        state = resolve_stored_secret(
+            cfg,
+            "oidc_client_secret",
+            secret_keys=frozenset({"oidc_client_secret"}),
+            secret_errors={"oidc_client_secret": "settings_key_invalid"},
+        )
+        assert state == StoredSecret(value="", present=True, error="settings_key_invalid")
+        assert (
+            resolve_stored_secret(cfg, "s3_access_key", secret_keys=frozenset(), secret_errors={})
+            == StoredSecret()
+        )
+    finally:
+        reset_runtime_settings_state()
 
 
 # -------------------------------------------------------- storage call site

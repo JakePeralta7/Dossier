@@ -18,10 +18,10 @@ from app.checks import (
     expected_embedding_dimension,
     validate_backends,
 )
-from app.config import settings
 from app.core.protocols import FaceDetection, FaceTrackData, Frame
 from app.core.registry import DuplicateRegistration, UnknownRegistration
 from app.detect.faces import filter_detections
+from tests.settings_support import apply_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAVY_MODULES = ("cv2", "sherpa_onnx", "onnxruntime", "torch")
@@ -572,7 +572,7 @@ def test_validate_backends_smoke_dimensions_and_unknown(
     # Smoke: the configured defaults validate cleanly.
     assert validate_backends() == []
 
-    monkeypatch.setattr(settings, "face_backend", "typo")
+    apply_settings(monkeypatch, face_backend="typo")
     errors = validate_backends()
     assert any("UnknownRegistration" in error and "typo" in error for error in errors)
 
@@ -1072,7 +1072,7 @@ def test_vad_backend_selection(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, 
         raise AssertionError("Silero must not run")
 
     if case == "energy-never-uses-silero":
-        monkeypatch.setattr(settings, "vad_backend", "energy")
+        apply_settings(monkeypatch, vad_backend="energy")
         monkeypatch.setattr(vad_module, "silero_available", lambda: True)
         monkeypatch.setattr(vad_module, "_silero_intervals", must_not_run)
         intervals = vad_module.speech_intervals(_sine(1.0))
@@ -1081,8 +1081,8 @@ def test_vad_backend_selection(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, 
         assert intervals[0][1] == pytest.approx(1.0, abs=0.1)
         return
 
-    monkeypatch.setattr(settings, "vad_backend", "silero")
-    monkeypatch.setattr(settings, "vad_model_path", model)
+    apply_settings(monkeypatch, vad_backend="silero")
+    apply_settings(monkeypatch, vad_model_path=model)
 
     if case == "silero-configured":
         monkeypatch.setattr(vad_module, "silero_available", lambda: True)
@@ -1114,8 +1114,8 @@ def test_silero_rejects_non_16k_samples(monkeypatch: pytest.MonkeyPatch, tmp_pat
             np.zeros(8_000, dtype=np.float32), Path("model.onnx"), sample_rate=8_000
         )
 
-    monkeypatch.setattr(settings, "vad_backend", "silero")
-    monkeypatch.setattr(settings, "vad_model_path", tmp_path / "model.onnx")
+    apply_settings(monkeypatch, vad_backend="silero")
+    apply_settings(monkeypatch, vad_model_path=tmp_path / "model.onnx")
     monkeypatch.setattr(vad_module, "silero_available", lambda: True)
     with pytest.raises(ValueError, match="16000"):
         vad_module.speech_intervals(np.zeros(8_000, dtype=np.float32), sample_rate=8_000)

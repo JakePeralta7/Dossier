@@ -19,6 +19,7 @@ from app.repositories.unit_of_work import UnitOfWork
 from app.services.resources import ResourceService
 from tests.fakes import FakeObjectStore
 from tests.media_fixtures import make_audio, make_font, make_image, make_video
+from tests.settings_support import apply_settings
 
 PRIVATE_REVALIDATE = "private, max-age=0, must-revalidate"
 
@@ -36,7 +37,7 @@ def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any
 @pytest.fixture
 def resources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "resources"
-    monkeypatch.setattr(settings, "resources_dir", root)
+    apply_settings(monkeypatch, resources_dir=root)
     return root
 
 
@@ -282,19 +283,19 @@ async def test_size_and_quota_caps(
     font = make_font(tmp_path / "uploads" / "a.ttf")
 
     original_max_bytes = settings.resources_max_bytes
-    monkeypatch.setattr(settings, "resources_max_bytes", font.stat().st_size - 1)
+    apply_settings(monkeypatch, resources_max_bytes=font.stat().st_size - 1)
     oversized = await _create(client, show["id"], kind="font", name="Big", path=font)
     assert_error(oversized, 413, "PayloadTooLargeError")
-    monkeypatch.setattr(settings, "resources_max_bytes", original_max_bytes)
+    apply_settings(monkeypatch, resources_max_bytes=original_max_bytes)
 
-    monkeypatch.setattr(settings, "resources_max_per_show", 1)
+    apply_settings(monkeypatch, resources_max_per_show=1)
     first = await _create(client, show["id"], kind="font", name="One", path=font)
     assert first.status_code == 201, first.text
     over_quota = await _create(client, show["id"], kind="font", name="Two", path=font)
     assert_error(over_quota, 409, "ConflictError")
 
     # With the quota out of the way the duplicate name is the only conflict.
-    monkeypatch.setattr(settings, "resources_max_per_show", 200)
+    apply_settings(monkeypatch, resources_max_per_show=200)
     duplicate = await _create(client, show["id"], kind="font", name="one", path=font)
     assert_error(duplicate, 409, "ConflictError")
 

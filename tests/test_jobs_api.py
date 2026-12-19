@@ -20,6 +20,7 @@ from app.repositories.unit_of_work import UnitOfWork
 from app.services.jobs import JobService
 from app.services.shows import ShowService
 from tests.fakes import FakeJobQueue
+from tests.settings_support import apply_settings
 
 
 @pytest.fixture
@@ -356,10 +357,9 @@ async def test_jobs_analyze_episode_returns_root_and_dedupes(
     uow: UnitOfWork,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.config import settings
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
-    monkeypatch.setattr(settings, "include_asd", True)
+    apply_settings(monkeypatch, face_embed_backend=None)
+    apply_settings(monkeypatch, include_asd=True)
     episode = await _chain_episode_row(uow)
 
     first = await client.post(
@@ -408,10 +408,9 @@ async def test_jobs_analyze_episode_params_include_asd_false(
     uow: UnitOfWork,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.config import settings
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
-    monkeypatch.setattr(settings, "include_asd", True)
+    apply_settings(monkeypatch, face_embed_backend=None)
+    apply_settings(monkeypatch, include_asd=True)
     episode = await _chain_episode_row(uow)
 
     response = await client.post(
@@ -449,11 +448,10 @@ class _StubPool:
 async def test_post_analyze_returns_root(
     client: AsyncClient, uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from app.config import settings
     from app.main import app
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
-    monkeypatch.setattr(settings, "include_asd", True)
+    apply_settings(monkeypatch, face_embed_backend=None)
+    apply_settings(monkeypatch, include_asd=True)
     pool = _StubPool()
     monkeypatch.setattr(app.state, "arq_pool", pool, raising=False)
     episode = await _chain_episode_row(uow, status="ready")
@@ -483,10 +481,9 @@ async def test_repost_analyze_pumps_stalled_chain(
     """Fix round 1 (#2) at the API seam: re-POST returns the same root and
     enqueues the missing next stage after a simulated missed epilogue."""
 
-    from app.config import settings
     from app.repositories.job import JobRepository
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode = await _chain_episode_row(uow)
 
     first = await client.post(
@@ -528,10 +525,9 @@ async def test_repost_analyze_resumes_failed_chain(
     resumes that same root (202, running) and re-enqueues ONLY the failed
     stage row under its existing id - no new root is created."""
 
-    from app.config import settings
     from app.repositories.job import JobRepository
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode = await _chain_episode_row(uow)
 
     first = await client.post(

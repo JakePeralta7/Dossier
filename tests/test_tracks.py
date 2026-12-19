@@ -76,6 +76,7 @@ from app.storage.base import StorageCapabilities
 from app.storage.cache import WorkingSetCache
 from tests.fakes import FakeObjectStore
 from tests.media_fixtures import make_bundle, make_video, require_ffmpeg
+from tests.settings_support import apply_settings
 
 
 class FakeFaceDetector:
@@ -347,7 +348,7 @@ def _patch_face_pipeline(
 ) -> None:
     monkeypatch.setattr(TrackService, "_make_detector", lambda self: detector)
     monkeypatch.setattr(TrackService, "_make_face_embedder", lambda self: embedder)
-    monkeypatch.setattr(settings, "face_embed_backend", "fake-face")
+    apply_settings(monkeypatch, face_embed_backend="fake-face")
     monkeypatch.setattr(
         "app.services.tracks._read_frame",
         lambda _path, _timestamp: np.zeros((120, 160, 3), dtype=np.uint8),
@@ -577,7 +578,7 @@ async def test_detect_faces_clusters_replaces_rows_and_writes_thumbnails(
         ]
 
     monkeypatch.setattr("app.services.tracks.sample_frames_async", fake_sample)
-    monkeypatch.setattr(settings, "face_backend", "fake-face")
+    apply_settings(monkeypatch, face_backend="fake-face")
     with FACE_DETECTORS.thawed():
         _add_backend(FACE_DETECTORS, "fake-face", FakeFaceDetector)
         tracks = await TrackService(uow, datasets_dir=datasets, store=store).detect_faces(
@@ -647,7 +648,7 @@ async def test_detect_faces_sampling_and_thumbnails_read_presigned_urls(
 
     monkeypatch.setattr("app.services.tracks.sample_frames_async", fake_sample)
     monkeypatch.setattr("app.services.tracks.write_thumbnail_async", fake_write)
-    monkeypatch.setattr(settings, "face_backend", "fake-face")
+    apply_settings(monkeypatch, face_backend="fake-face")
     with FACE_DETECTORS.thawed():
         _add_backend(FACE_DETECTORS, "fake-face", FakeFaceDetector)
         tracks = await TrackService(
@@ -958,8 +959,8 @@ async def test_embed_faces_skips_low_score_and_blurred_samples(
         return 0.0 if calls["count"] == 2 else 100.0
 
     _patch_face_pipeline(monkeypatch, detector, embedder, variance=variance)
-    monkeypatch.setattr(settings, "face_blur_min_variance", 30.0)
-    monkeypatch.setattr(settings, "face_embed_samples", 5)
+    apply_settings(monkeypatch, face_blur_min_variance=30.0)
+    apply_settings(monkeypatch, face_embed_samples=5)
 
     updated = await TrackService(uow, datasets_dir=datasets, store=store).embed_faces(episode.id)
 
@@ -981,7 +982,7 @@ async def test_embed_faces_leaves_a_track_without_accepted_samples_empty(
     detector = SamplingFaceDetector(scores=[0.2] * 5)
     embedder = FakeFaceEmbedder()
     _patch_face_pipeline(monkeypatch, detector, embedder)
-    monkeypatch.setattr(settings, "face_embed_samples", 5)
+    apply_settings(monkeypatch, face_embed_samples=5)
 
     updated = await TrackService(uow, datasets_dir=datasets, store=store).embed_faces(episode.id)
 
@@ -1085,7 +1086,7 @@ async def test_embed_faces_pools_by_quality_and_stores_provenance(
     # Raw width before padding, as a real SFace-like backend would report.
     embedder.output_dimension = 128  # type: ignore[attr-defined]
     _patch_face_pipeline(monkeypatch, detector, embedder)
-    monkeypatch.setattr(settings, "face_embed_samples", 2)
+    apply_settings(monkeypatch, face_embed_samples=2)
 
     updated = await TrackService(uow, datasets_dir=datasets, store=store).embed_faces(episode.id)
 
@@ -1103,7 +1104,7 @@ async def test_embed_faces_pools_by_quality_and_stores_provenance(
 async def test_embed_faces_requires_face_identity(
     uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
 
     with pytest.raises(InvalidOperationError) as raised:
         await TrackService(uow, store=FakeObjectStore()).embed_faces(new_uuid7())
@@ -1230,16 +1231,16 @@ async def test_chain_face_identity_gate_table(
     model.write_bytes(b"fake model")
     expect_embed = True
     if case == "missing-artifact":
-        monkeypatch.setattr(settings, "face_embed_backend", "sface")
-        monkeypatch.setattr(settings, "face_embed_model_path", tmp_path / "absent.onnx")
+        apply_settings(monkeypatch, face_embed_backend="sface")
+        apply_settings(monkeypatch, face_embed_model_path=tmp_path / "absent.onnx")
         expect_embed = False
     elif case == "disabled":
-        monkeypatch.setattr(settings, "face_embed_backend", None)
-        monkeypatch.setattr(settings, "face_embed_model_path", model)
+        apply_settings(monkeypatch, face_embed_backend=None)
+        apply_settings(monkeypatch, face_embed_model_path=model)
         expect_embed = False
     else:  # present
-        monkeypatch.setattr(settings, "face_embed_backend", "sface")
-        monkeypatch.setattr(settings, "face_embed_model_path", model)
+        apply_settings(monkeypatch, face_embed_backend="sface")
+        apply_settings(monkeypatch, face_embed_model_path=model)
 
     root = await JobService(uow).create_analysis_chain(FakeJobQueue(), episode.id)
 
@@ -1261,8 +1262,8 @@ async def test_chain_resolves_include_asd_from_settings(
     from tests.fakes import FakeJobQueue
 
     episode = await _analyze_episode(uow)
-    monkeypatch.setattr(settings, "include_asd", configured)
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, include_asd=configured)
+    apply_settings(monkeypatch, face_embed_backend=None)
 
     root = await JobService(uow).create_analysis_chain(FakeJobQueue(), episode.id)
 
@@ -1279,8 +1280,8 @@ async def test_chain_explicit_false_skips_asd_without_clearing(
     from tests.fakes import FakeJobQueue
 
     episode = await _analyze_episode(uow)
-    monkeypatch.setattr(settings, "include_asd", True)
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, include_asd=True)
+    apply_settings(monkeypatch, face_embed_backend=None)
     turn = await _stored_turn(uow, episode, asd_score=0.5)
     await uow.commit()
 
@@ -1398,7 +1399,7 @@ async def _detect_faces_with_fakes(
 
     monkeypatch.setattr("app.services.tracks.sample_frames_async", fake_sample)
     monkeypatch.setattr("app.services.tracks.write_thumbnail_async", fake_write)
-    monkeypatch.setattr(settings, "face_backend", "fake-face")
+    apply_settings(monkeypatch, face_backend="fake-face")
     with FACE_DETECTORS.thawed():
         _add_backend(FACE_DETECTORS, "fake-face", FakeFaceDetector)
         tracks = await TrackService(
@@ -1794,7 +1795,7 @@ async def test_diarizer_backend_single_mic_overlap(
     require_ffmpeg()
     episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
     FakeDiarizer.received_speakers.clear()
-    monkeypatch.setattr(settings, "diarizer_backend", "fake-diarizer")
+    apply_settings(monkeypatch, diarizer_backend="fake-diarizer")
     monkeypatch.setattr(FakeDiarizer, "overlap", overlap)
     with DIARIZERS.thawed():
         _add_backend(DIARIZERS, "fake-diarizer", FakeDiarizer)
@@ -2760,10 +2761,10 @@ async def test_detect_asd_builds_one_scorer_and_decodes_once_per_angle(
 
     monkeypatch.setattr("app.services.tracks.probe_async", counting_probe)
     monkeypatch.setattr("app.services.tracks.decode_audio_async", fake_decode)
-    monkeypatch.setattr(settings, "asd_device", "cuda:3")
+    apply_settings(monkeypatch, asd_device="cuda:3")
     with ASD_BACKENDS.thawed():
         _add_backend(ASD_BACKENDS, "recording-asd", RecordingAsdBackend)
-        monkeypatch.setattr(settings, "asd_backend", "recording-asd")
+        apply_settings(monkeypatch, asd_backend="recording-asd")
         await TrackService(uow, datasets_dir=datasets, store=store).detect_asd(episode.id)
 
     # Two angles, but one scorer for the whole call, built with the setting.
@@ -2900,7 +2901,7 @@ async def test_detect_asd_fuses_max_in_turn_frame_into_speaker_turn(
     main_track = await _face_track(uow, episode, start_s=10.0, end_s=13.0, source=program)
     await _face_track(uow, episode, start_s=20.0, end_s=21.0, source=program)
     await _face_track(uow, episode, start_s=10.0, end_s=12.0, source=other)
-    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    apply_settings(monkeypatch, asd_smoothing_frames=1)
 
     def fake_chunk_provider_factory(_path: Any, **_kwargs: Any) -> Any:
         from app.media.crops import ClusterChunk
@@ -2999,7 +3000,7 @@ async def test_detect_asd_clamps_and_zeros_empty_frame_scores(
         )
     )
     await uow.commit()
-    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    apply_settings(monkeypatch, asd_smoothing_frames=1)
     warnings: list[str] = []
     scorer = FakeAsdScorer()
     scorer.frames = {(angle.id, 0.0): [1.5, -0.2]}
@@ -3254,7 +3255,7 @@ async def test_backfill_asd_links_turns_without_running_inference(
 
     monkeypatch.setattr(TrackService, "_make_asd_scorer", no_scorer)
 
-    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    apply_settings(monkeypatch, asd_smoothing_frames=1)
     linked = await TrackService(
         uow, datasets_dir=tmp_path / "datasets", store=store
     ).backfill_asd_face_tracks(episode.id)
@@ -3279,16 +3280,16 @@ async def test_backfill_asd_applies_fusion_settings_like_detect_asd(
 
     # Mean aggregation over the raw stored frames: (0.2 + 0.6 + 0.4) / 3,
     # where the default max (covered above) would link 0.6.
-    monkeypatch.setattr(settings, "asd_aggregation", "mean")
-    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
-    monkeypatch.setattr(settings, "asd_competition", False)
+    apply_settings(monkeypatch, asd_aggregation="mean")
+    apply_settings(monkeypatch, asd_smoothing_frames=1)
+    apply_settings(monkeypatch, asd_competition=False)
     assert await service.backfill_asd_face_tracks(episode.id) == 1
     assert turn.asd_score == pytest.approx(0.4)
     assert turn.face_track_id == track.id
 
     # Smoothing applies in the same shared path, over the raw frames each
     # time: [0.2, 0.6, 0.4] medians to [0.4, 0.4, 0.5], mean 1.3 / 3.
-    monkeypatch.setattr(settings, "asd_smoothing_frames", 3)
+    apply_settings(monkeypatch, asd_smoothing_frames=3)
     assert await service.backfill_asd_face_tracks(episode.id) == 1
     assert turn.asd_score == pytest.approx(1.3 / 3)
     assert turn.face_track_id == track.id
@@ -3480,7 +3481,7 @@ async def test_backfill_asd_uses_stored_start_origin(
             }
         ],
     )
-    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    apply_settings(monkeypatch, asd_smoothing_frames=1)
 
     linked = await TrackService(
         uow, datasets_dir=tmp_path / "datasets", store=store
@@ -3632,7 +3633,7 @@ async def test_detect_asd_fingerprint_change_invalidates_partial(
 
     # A score-affecting config change invalidates the resume cache:
     # track 1 is scored again instead of resumed.
-    monkeypatch.setattr(settings, "asd_tracked_crops", True)
+    apply_settings(monkeypatch, asd_tracked_crops=True)
     failing["at"] = None
     calls.clear()
     await service.detect_asd(episode.id)
@@ -3652,12 +3653,12 @@ def test_asd_resume_fingerprint_covers_device_and_sampling(
     track = _track_ref(start_s=0.0, end_s=1.0)
     base_fp = _asd_resume_fingerprint([track], duration_s=100.0)
 
-    monkeypatch.setattr(settings, "asd_device", "cuda:1")
+    apply_settings(monkeypatch, asd_device="cuda:1")
     assert _asd_resume_fingerprint([track], duration_s=100.0) != base_fp
 
-    monkeypatch.setattr(settings, "asd_tracked_crops", True)
+    apply_settings(monkeypatch, asd_tracked_crops=True)
     tracked_fp = _asd_resume_fingerprint([track], duration_s=100.0)
-    monkeypatch.setattr(settings, "face_sample_every_s", 9.0)
+    apply_settings(monkeypatch, face_sample_every_s=9.0)
     assert _asd_resume_fingerprint([track], duration_s=100.0) != tracked_fp
 
 
@@ -3744,7 +3745,7 @@ async def test_detect_asd_program_scope_scores_and_fuses_program_only(
     await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=other)
     turn = await _stored_turn(uow, episode)
     await uow.commit()
-    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    apply_settings(monkeypatch, asd_smoothing_frames=1)
     scorer = FakeAsdScorer()
     scorer.frames = {
         (program.id, 0.0): [0.2, 0.8],
@@ -3797,7 +3798,7 @@ async def test_detect_asd_others_scope_merges_without_changing_fused_turns(
     other_track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=other)
     turn = await _stored_turn(uow, episode)
     await uow.commit()
-    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    apply_settings(monkeypatch, asd_smoothing_frames=1)
     scorer = FakeAsdScorer()
     scorer.frames = {
         (program.id, 0.0): [0.2, 0.8],
@@ -3860,7 +3861,7 @@ async def test_detect_asd_program_then_others_equals_all_scope(
     await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=other)
     turn = await _stored_turn(uow, episode)
     await uow.commit()
-    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    apply_settings(monkeypatch, asd_smoothing_frames=1)
     scorer = FakeAsdScorer()
     scorer.frames = {
         (program.id, 0.0): [0.2, 0.8],
@@ -4023,7 +4024,7 @@ async def test_detect_asd_program_fingerprint_change_rescores_scope(
 
     # A score-affecting change invalidates the program partial only:
     # both program tracks are scored again instead of resuming.
-    monkeypatch.setattr(settings, "asd_tracked_crops", True)
+    apply_settings(monkeypatch, asd_tracked_crops=True)
     failing["at"] = None
     calls.clear()
     await service.detect_asd(episode.id, scope="program")
@@ -4145,7 +4146,7 @@ async def test_detect_asd_others_merge_reads_program_publish_landed_mid_score(
             return probe_result
 
         monkeypatch.setattr("app.services.tracks.probe_async", fake_probe)
-        monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+        apply_settings(monkeypatch, asd_smoothing_frames=1)
 
         class BlockingScorer(FakeAsdScorer):
             async def frame_scores(  # type: ignore[override]
@@ -4428,7 +4429,7 @@ async def test_detect_asd_others_then_program_preserves_both_entry_sets(
     other_track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=other)
     turn = await _stored_turn(uow, episode)
     await uow.commit()
-    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    apply_settings(monkeypatch, asd_smoothing_frames=1)
     scorer = FakeAsdScorer()
     scorer.frames = {
         (program.id, 0.0): [0.2, 0.8],
@@ -4497,7 +4498,7 @@ async def test_detect_asd_merge_drops_entries_after_fingerprint_change(
     other_track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=other)
     turn = await _stored_turn(uow, episode)
     await uow.commit()
-    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    apply_settings(monkeypatch, asd_smoothing_frames=1)
     scorer = FakeAsdScorer()
     scorer.frames = {
         (program.id, 0.0): [0.2, 0.8],
@@ -4512,7 +4513,7 @@ async def test_detect_asd_merge_drops_entries_after_fingerprint_change(
     # A score-affecting settings change between scopes gates the
     # carried program entries out: the others merge must not claim a
     # joint all-scope generation over stale program scores.
-    monkeypatch.setattr(settings, "asd_device", "cuda:9")
+    apply_settings(monkeypatch, asd_device="cuda:9")
     track_refs = [
         _TrackRef.of(track)
         for track in await uow.repo(FaceTrackRepository).list_for_episode(episode.id)
@@ -4555,7 +4556,7 @@ async def test_detect_asd_merge_drops_tampered_carried_entries(
     other = next(source for source in angles if source.id != program.id)
     await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=program)
     other_track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=other)
-    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    apply_settings(monkeypatch, asd_smoothing_frames=1)
     scorer = FakeAsdScorer()
     scorer.frames = {
         (program.id, 0.0): [0.2, 0.8],
@@ -4595,7 +4596,7 @@ async def test_detect_asd_others_after_program_failure_preserves_error(
     other_track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=other)
     turn = await _stored_turn(uow, episode, asd_score=0.7, face_track_id=program_track.id)
     await uow.commit()
-    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    apply_settings(monkeypatch, asd_smoothing_frames=1)
 
     def broken(_self: TrackService, _providers: Any) -> None:
         raise RuntimeError("bad ASD artifact")
@@ -4738,10 +4739,10 @@ async def test_embed_voices_writes_normalised_analysis_file(
     service = TrackService(uow, datasets_dir=datasets, store=store)
     await service.diarize(episode.id)
 
-    monkeypatch.setattr(settings, "voice_backend", "fake-voice")
+    apply_settings(monkeypatch, voice_backend="fake-voice")
     # The bundle's 1 s tones VAD to a 0.99 s interval, below the 1.0 s
     # production minimum; relax it here so the synthetic turns survive.
-    monkeypatch.setattr(settings, "voice_min_window_s", 0.5)
+    apply_settings(monkeypatch, voice_min_window_s=0.5)
     with VOICE_EMBEDDERS.thawed():
         _add_backend(VOICE_EMBEDDERS, "fake-voice", FakeVoiceEmbedder)
         entries = await service.embed_voices(episode.id)
@@ -4970,7 +4971,7 @@ async def test_speaker_audit_reuses_cached_mic_truth(
     assert calls == 0
 
     # A VAD configuration change busts the fingerprint: recompute runs.
-    monkeypatch.setattr(settings, "vad_energy_margin_db", settings.vad_energy_margin_db + 1.0)
+    apply_settings(monkeypatch, vad_energy_margin_db=settings.vad_energy_margin_db + 1.0)
     await service.audit_episode_speakers(episode.id)
     assert calls > 0
 
@@ -5004,7 +5005,7 @@ async def test_speaker_audit_aborts_on_partial_mic_failure(
 
     # Force a cache miss, then fail only mic1's decode: the audit must
     # raise and leave the previously stored rows byte-identical.
-    monkeypatch.setattr(settings, "vad_energy_margin_db", settings.vad_energy_margin_db + 1.0)
+    apply_settings(monkeypatch, vad_energy_margin_db=settings.vad_energy_margin_db + 1.0)
     mic1 = next(source for source in episode.sources if source.key == "mic1")
 
     from app.media.audio import decode_audio as real_decode
@@ -5203,13 +5204,13 @@ async def test_embed_voices_crosstalk_gate_gates_every_mic_symmetrically(
     service = TrackService(uow, datasets_dir=datasets, store=store)
     await service.diarize(episode.id)
 
-    monkeypatch.setattr(settings, "voice_backend", "fake-voice")
-    monkeypatch.setattr(settings, "voice_min_window_s", 0.5)
+    apply_settings(monkeypatch, voice_backend="fake-voice")
+    apply_settings(monkeypatch, voice_min_window_s=0.5)
     # Both bundle tones have the same level, so at +6 dB neither mic
     # dominates the other at any timestamp: every cluster drops out,
     # including mic0 - the first in sorted order, which lazy decoding
     # used to leave ungated. Pre-decoding makes the gate symmetric.
-    monkeypatch.setattr(settings, "voice_crosstalk_gate_db", 6.0)
+    apply_settings(monkeypatch, voice_crosstalk_gate_db=6.0)
     with VOICE_EMBEDDERS.thawed():
         _add_backend(VOICE_EMBEDDERS, "fake-voice", FakeVoiceEmbedder)
         entries = await service.embed_voices(episode.id)
@@ -5285,7 +5286,7 @@ async def test_tracks_and_turns_api(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=2)
-    monkeypatch.setattr(settings, "datasets_dir", datasets)
+    apply_settings(monkeypatch, datasets_dir=datasets)
 
     from app.api.deps import get_track_service
 
@@ -5368,7 +5369,7 @@ async def test_transcript_and_captions_api_serve_published_generation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    monkeypatch.setattr(settings, "datasets_dir", datasets)
+    apply_settings(monkeypatch, datasets_dir=datasets)
 
     from app.api.deps import get_track_service
 
@@ -5437,7 +5438,7 @@ async def test_transcript_and_captions_api_missing_artifacts_are_404(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    monkeypatch.setattr(settings, "datasets_dir", datasets)
+    apply_settings(monkeypatch, datasets_dir=datasets)
 
     from app.api.deps import get_track_service
 
@@ -5464,7 +5465,7 @@ async def test_transcript_api_malformed_json_is_a_mapped_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    monkeypatch.setattr(settings, "datasets_dir", datasets)
+    apply_settings(monkeypatch, datasets_dir=datasets)
 
     from app.api.deps import get_track_service
 
@@ -5500,7 +5501,7 @@ async def test_unknown_backend_fails_prod_startup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "env", "prod")
-    monkeypatch.setattr(settings, "face_backend", "typo")
+    apply_settings(monkeypatch, face_backend="typo")
 
     with pytest.raises(RuntimeError, match="backend check failed"):
         async with lifespan(app):
@@ -5510,9 +5511,9 @@ async def test_unknown_backend_fails_prod_startup(
 def test_face_sampling_covers_long_episodes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "face_sample_every_s", 2.0)
-    monkeypatch.setattr(settings, "face_max_frames", 40)
-    monkeypatch.setattr(settings, "face_max_coverage_frames", 600)
+    apply_settings(monkeypatch, face_sample_every_s=2.0)
+    apply_settings(monkeypatch, face_max_frames=40)
+    apply_settings(monkeypatch, face_max_coverage_frames=600)
 
     assert _face_sampling(None) == (2.0, 40)
     assert _face_sampling(60.0) == (2.0, 40)

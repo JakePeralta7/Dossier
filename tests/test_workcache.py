@@ -58,6 +58,7 @@ from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import CountingStore, FakeObjectStore
 from tests.filmcraft_fakes import FakeRunner
 from tests.media_fixtures import make_bundle, make_video, require_ffmpeg
+from tests.settings_support import apply_settings
 
 WORKSPACE = "episodes/ep-one"
 
@@ -905,7 +906,7 @@ async def test_session_prepare_streams_the_bucket_master(
 
     require_ffmpeg()
     # Canonical cache spellings derive from settings in the API process.
-    monkeypatch.setattr(settings, "storage_cache_dir", cache.root)
+    apply_settings(monkeypatch, storage_cache_dir=cache.root)
     datasets_dir = tmp_path / "datasets"
     show = await uow.repository(Show).add(ShowFactory.build())
     episode = await uow.repository(Episode).add(
@@ -1035,8 +1036,8 @@ async def test_default_cache_is_process_singleton(
 ) -> None:
     """C1: fresh per-job services share pins/preflight via one instance."""
 
-    monkeypatch.setattr(settings, "storage_cache_dir", tmp_path / "shared-cache")
-    monkeypatch.setattr(settings, "storage_cache_max_bytes", 150)
+    apply_settings(monkeypatch, storage_cache_dir=tmp_path / "shared-cache")
+    apply_settings(monkeypatch, storage_cache_max_bytes=150)
     first = TrackService(uow, datasets_dir=tmp_path / "datasets", store=bucket)
     second = TrackService(uow, datasets_dir=tmp_path / "datasets", store=bucket)
     assert first._cache is not None

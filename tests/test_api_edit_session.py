@@ -24,7 +24,6 @@ from app.api.deps import (
     get_resource_service,
 )
 from app.api.schemas.errors import ErrorOut
-from app.config import settings
 from app.core.ids import new_uuid7
 from app.media.storage import resolve_under
 from app.models.episode import Episode
@@ -41,6 +40,7 @@ from app.services.resources import ResourceService
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import FakeJobQueue, FakeObjectStore
 from tests.media_fixtures import make_font
+from tests.settings_support import apply_settings
 
 WORKSPACE = "episodes/session-api"
 
@@ -55,14 +55,14 @@ def clean_sessions() -> AsyncIterator[None]:
 @pytest.fixture
 def datasets_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "datasets"
-    monkeypatch.setattr(settings, "datasets_dir", root)
+    apply_settings(monkeypatch, datasets_dir=root)
     return root
 
 
 @pytest.fixture
 def resources_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "resources"
-    monkeypatch.setattr(settings, "resources_dir", root)
+    apply_settings(monkeypatch, resources_dir=root)
     return root
 
 
@@ -940,7 +940,7 @@ async def test_the_translated_project_is_capped(
     fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = browser_ready
-    monkeypatch.setattr(settings, "edit_max_project_bytes", 32)
+    apply_settings(monkeypatch, edit_max_project_bytes=32)
 
     response = await client.get(
         project_url(episode.id),

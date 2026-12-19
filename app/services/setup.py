@@ -405,18 +405,20 @@ def _record_model_progress(done: int, total: int, current: str | None) -> None:
     _model_download.record(done, total, current)
 
 
-async def _run_model_download() -> None:
-    """Download+upload every pinned artifact via the live S3 factories.
+async def _run_model_download(config: Settings | None = None) -> None:
+    """Download+upload every pinned artifact via the S3 factories.
 
     The one seam tests monkeypatch (success no-op / ModelDownloadError
-    failure): resolve the live config, build the bucket store, then run
-    the shared downloader against ``settings.models_dir`` with live
-    progress recording. Raises ModelDownloadError secret-free.
+    failure): resolve the config (the request snapshot when the caller has
+    one, else the live process view), build the bucket store, then run the
+    shared downloader against its ``models_dir`` with live progress
+    recording. Raises ModelDownloadError secret-free.
     """
 
     from app.config import settings as live_settings
 
-    resolved = resolve_s3_config(live_settings)
+    cfg = config if config is not None else live_settings
+    resolved = resolve_s3_config(cfg)
     if not resolved.configured or resolved.secrets_error:
         raise ModelDownloadError("not_configured", "object storage is not configured")
     try:
@@ -434,12 +436,10 @@ async def _run_model_download() -> None:
         )
     except StorageError:
         raise ModelDownloadError("not_configured", "object storage is not configured") from None
-    await download_and_upload_models(
-        store, live_settings.models_dir, progress=_record_model_progress
-    )
+    await download_and_upload_models(store, cfg.models_dir, progress=_record_model_progress)
 
 
-async def run_model_download() -> dict[str, Any]:
+async def run_model_download(config: Settings | None = None) -> dict[str, Any]:
     """Run the single-flight model download; return the status snapshot.
 
     Raises InvalidOperationError when a run is already in progress and
@@ -458,7 +458,7 @@ async def run_model_download() -> dict[str, Any]:
             state.current = None
             state.error_code = None
             try:
-                outcome = _run_model_download()
+                outcome = _run_model_download(config)
                 if inspect.isawaitable(outcome):
                     await outcome
             except ModelDownloadError as exc:
@@ -1021,7 +1021,7 @@ async def complete_setup_async(
         await _release_uow_read_phase(uow)
 
         try:
-            await run_model_download()
+            await run_model_download(config)
         except ModelDownloadError as exc:
             raise SetupProblem(
                 422,

@@ -41,6 +41,7 @@ from app.services.jobs import (
 )
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import FakeJobQueue
+from tests.settings_support import apply_settings
 
 
 def _fake_open_uow(uow: UnitOfWork):  # noqa: ANN202 - test helper
@@ -1811,8 +1812,8 @@ async def _chain_episode(uow: UnitOfWork, *, angles: bool = True) -> UUID:
 def _identity_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     model = tmp_path / "sface.onnx"
     model.write_bytes(b"fake model")
-    monkeypatch.setattr(settings, "face_embed_backend", "sface")
-    monkeypatch.setattr(settings, "face_embed_model_path", model)
+    apply_settings(monkeypatch, face_embed_backend="sface")
+    apply_settings(monkeypatch, face_embed_model_path=model)
 
 
 async def _stage_by_kind(uow: UnitOfWork, root_id: UUID, kind: str) -> Job:
@@ -1835,7 +1836,7 @@ async def test_create_analysis_chain_creates_running_root_and_first_stage_only(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _identity_on(monkeypatch, tmp_path)
-    monkeypatch.setattr(settings, "include_asd", True)
+    apply_settings(monkeypatch, include_asd=True)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -1918,8 +1919,8 @@ async def test_create_analysis_chain_stage_gating(
     if identity:
         _identity_on(monkeypatch, tmp_path)
     else:
-        monkeypatch.setattr(settings, "face_embed_backend", None)
-    monkeypatch.setattr(settings, "include_asd", True)
+        apply_settings(monkeypatch, face_embed_backend=None)
+    apply_settings(monkeypatch, include_asd=True)
     episode_id = await _chain_episode(patched_uow, angles=angles)
 
     root = await JobService(patched_uow).create_analysis_chain(
@@ -1933,7 +1934,7 @@ async def test_create_analysis_chain_stage_gating(
 async def test_create_analysis_chain_dedupes_active_root(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -1959,7 +1960,7 @@ async def test_chain_advance_walks_stages_in_order_progress_monotonic(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _identity_on(monkeypatch, tmp_path)
-    monkeypatch.setattr(settings, "include_asd", True)
+    apply_settings(monkeypatch, include_asd=True)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -1996,7 +1997,7 @@ async def test_chain_advance_walks_stages_in_order_progress_monotonic(
 async def test_chain_advance_duplicate_delivery_is_idempotent(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2020,7 +2021,7 @@ async def test_chain_advance_duplicate_delivery_is_idempotent(
 async def test_chain_fatal_failure_fails_root_and_stops(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2071,7 +2072,7 @@ async def test_chain_best_effort_failure_continues_with_suffix(
 async def test_chain_cancel_cancels_child_and_blocks_advance(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2099,7 +2100,7 @@ async def test_chain_stage_start_aborts_when_root_cancelled(
 ) -> None:
     from app.queue import tasks as task_module
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     root = await service.create_analysis_chain(FakeJobQueue(), episode_id)
@@ -2133,7 +2134,7 @@ async def test_chain_stage_start_aborts_when_root_cancelled(
 async def test_pump_repairs_missed_enqueue_after_stage_success(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     root = await service.create_analysis_chain(FakeJobQueue(), episode_id)
@@ -2158,7 +2159,7 @@ async def test_pump_repairs_missed_enqueue_after_stage_success(
 async def test_pump_fails_root_on_fatal_stage_failure(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     root = await service.create_analysis_chain(FakeJobQueue(), episode_id)
@@ -2210,7 +2211,7 @@ async def test_pump_cancels_child_of_cancelled_root(
 ) -> None:
     from app.repositories.job import JobRepository
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     root = await service.create_analysis_chain(FakeJobQueue(), episode_id)
@@ -2236,7 +2237,7 @@ async def test_pump_enqueues_unstamped_live_queued_stage(
     """Live queued stage row that was never stamped enqueued (worker died
     mid-advance): the pump enqueues exactly that row, once."""
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     root = await service.create_analysis_chain(FakeJobQueue(), episode_id)
@@ -2264,8 +2265,8 @@ async def test_pump_completes_root_when_final_stage_succeeded_without_advance(
     still running. The pump completes the root instead of inventing a
     next stage."""
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
-    monkeypatch.setattr(settings, "include_asd", False)
+    apply_settings(monkeypatch, face_embed_backend=None)
+    apply_settings(monkeypatch, include_asd=False)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2299,7 +2300,7 @@ async def test_pump_fails_root_on_cancelled_stage_row(
     """A cancelled (not failed) stage row fails the root through the pump:
     the chain stops with a "stage cancelled" reason and nothing enqueues."""
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     root = await service.create_analysis_chain(FakeJobQueue(), episode_id)
@@ -2325,7 +2326,7 @@ async def test_pump_fails_root_on_cancelled_stage_row(
 async def test_reconciler_never_reenqueues_or_fails_root(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     root = await service.create_analysis_chain(FakeJobQueue(), episode_id)
@@ -2351,7 +2352,7 @@ async def test_reconciler_never_reenqueues_or_fails_root(
 async def test_enqueue_refuses_chain_root(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     root = await service.create_analysis_chain(FakeJobQueue(), episode_id)
@@ -2418,7 +2419,7 @@ async def test_diarize_task_in_chain_failure_fails_root(
 ) -> None:
     from app.queue import tasks as task_module
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2463,9 +2464,9 @@ async def test_detect_asd_program_task_best_effort_and_no_double_record(
 ) -> None:
     from app.queue import tasks as task_module
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
-    monkeypatch.setattr(settings, "include_asd", True)
-    monkeypatch.setattr(settings, "asd_device", "cpu")
+    apply_settings(monkeypatch, face_embed_backend=None)
+    apply_settings(monkeypatch, include_asd=True)
+    apply_settings(monkeypatch, asd_device="cpu")
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2523,7 +2524,7 @@ async def test_analyze_episode_shim_materializes_chain(
 ) -> None:
     from app.queue import tasks as task_module
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     queue = FakeJobQueue()
     monkeypatch.setattr(task_module, "JobQueue", lambda _pool: queue)
@@ -2549,8 +2550,8 @@ async def test_chain_detect_asd_others_failure_is_fatal(
 ) -> None:
     # Frozen best-effort set is {embed_faces, detect_asd_program}: the
     # others tail merge failing fails the root instead of advancing.
-    monkeypatch.setattr(settings, "face_embed_backend", None)
-    monkeypatch.setattr(settings, "include_asd", True)
+    apply_settings(monkeypatch, face_embed_backend=None)
+    apply_settings(monkeypatch, include_asd=True)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2584,7 +2585,7 @@ async def test_repost_pumps_stalled_chain_and_root_carries_hint(
     repair hint (no periodic reconcile schedule exists).
     """
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     root = await service.create_analysis_chain(FakeJobQueue(), episode_id)
@@ -2628,8 +2629,8 @@ async def test_resume_failed_chain_reenqueues_only_failed_stage_same_row(
     """R4 resume: same root id back to running, ONLY the failed fatal stage
     row is reset (same id, error cleared) and re-enqueued; earlier stage
     rows keep id/status and aggregate progress never regresses."""
-    monkeypatch.setattr(settings, "face_embed_backend", None)
-    monkeypatch.setattr(settings, "include_asd", True)
+    apply_settings(monkeypatch, face_embed_backend=None)
+    apply_settings(monkeypatch, include_asd=True)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2693,8 +2694,8 @@ async def test_create_chain_resumes_failed_root_in_place(
     resumes THAT root - no new root, no re-run of completed stages."""
     from app.repositories.job import JobRepository
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
-    monkeypatch.setattr(settings, "include_asd", True)
+    apply_settings(monkeypatch, face_embed_backend=None)
+    apply_settings(monkeypatch, include_asd=True)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2734,8 +2735,8 @@ async def test_create_chain_after_success_creates_new_root(
     """Succeeded root + rerun keeps today's behavior: a NEW chain root."""
     from app.repositories.job import JobRepository
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
-    monkeypatch.setattr(settings, "include_asd", False)
+    apply_settings(monkeypatch, face_embed_backend=None)
+    apply_settings(monkeypatch, include_asd=False)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2760,8 +2761,8 @@ async def test_create_chain_after_success_creates_new_root(
 async def test_resume_succeeded_root_refused(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "face_embed_backend", None)
-    monkeypatch.setattr(settings, "include_asd", False)
+    apply_settings(monkeypatch, face_embed_backend=None)
+    apply_settings(monkeypatch, include_asd=False)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2783,7 +2784,7 @@ async def test_resume_cancelled_root_refused(
 ) -> None:
     """A cancelled root is terminal under a resume attempt: refused, and
     neither root nor child row moves."""
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2805,7 +2806,7 @@ async def test_resume_cancelled_root_refused(
 async def test_resume_active_root_refused(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     root = await service.create_analysis_chain(FakeJobQueue(), episode_id)
@@ -2822,8 +2823,8 @@ async def test_resume_failed_at_detect_asd_others_resumes_others_only(
 ) -> None:
     """Failure at the fatal ASD tail resumes ONLY detect_asd_others; the
     published program stage row stays succeeded and untouched."""
-    monkeypatch.setattr(settings, "face_embed_backend", None)
-    monkeypatch.setattr(settings, "include_asd", True)
+    apply_settings(monkeypatch, face_embed_backend=None)
+    apply_settings(monkeypatch, include_asd=True)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2865,7 +2866,7 @@ async def test_resume_failed_first_stage(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Failure at stage 1 resumes stage 1 only, at zero progress."""
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2898,7 +2899,7 @@ async def test_resume_skips_failed_best_effort_stage_and_preserves_it(
     diarize stage is reset and re-enqueued."""
 
     _identity_on(monkeypatch, tmp_path)
-    monkeypatch.setattr(settings, "include_asd", False)
+    apply_settings(monkeypatch, include_asd=False)
     episode_id = await _chain_episode(patched_uow)
     service = JobService(patched_uow)
     queue = FakeJobQueue()
@@ -2976,7 +2977,7 @@ async def test_create_analysis_chain_concurrent_creators_converge(
     from app.models.source import Source
     from app.repositories.job import JobRepository
 
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     maker = async_sessionmaker(engine, expire_on_commit=False)
     entered = asyncio.Event()
     release = asyncio.Event()

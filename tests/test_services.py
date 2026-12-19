@@ -9,7 +9,6 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.config import settings
 from app.core.exceptions import ConflictError, InvalidOperationError, NotFoundError
 from app.core.ids import new_uuid7
 from app.models.episode import Episode
@@ -38,6 +37,7 @@ from app.services.people import PersonService
 from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from tests.fakes import FakeObjectStore
+from tests.settings_support import apply_settings
 
 
 async def _episode(uow, show_id, title=""):  # type: ignore[no-untyped-def]
@@ -639,7 +639,7 @@ async def _faceprint_fixture(
     *,
     quality: float = 0.7,
 ) -> tuple[Episode, Person, FaceTrack]:
-    monkeypatch.setattr(settings, "face_embed_backend", "arcface")
+    apply_settings(monkeypatch, face_embed_backend="arcface")
     show = await ShowService(uow).create(f"Faceprint Show {new_uuid7().hex[:8]}")
     episode = await _episode(uow, show.id, "Faceprint Episode")
     person = await PersonService(uow).create(show.id, "Faceprint Person")
@@ -755,7 +755,7 @@ async def test_faceprint_hook_needs_confirmation_embedding_and_face_identity(
     assert await faceprints.count() == 0
 
     track.embedding = [1.0] + [0.0] * 511
-    monkeypatch.setattr(settings, "face_embed_backend", None)
+    apply_settings(monkeypatch, face_embed_backend=None)
     await service.upsert(
         episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=True
     )
@@ -796,7 +796,7 @@ async def test_faceprint_sync_accepts_legacy_track_for_sface(
     monkeypatch,  # type: ignore[no-untyped-def]
 ) -> None:
     episode, person, track = await _faceprint_fixture(uow, monkeypatch)
-    monkeypatch.setattr(settings, "face_embed_backend", "sface")
+    apply_settings(monkeypatch, face_embed_backend="sface")
     track.embedding_model = None
     track.embedding_dim = None
     await uow.session.flush()

@@ -11,7 +11,6 @@ import pytest
 from httpx import AsyncClient
 
 from app.api.deps import get_episode_service, get_media_service
-from app.config import settings
 from app.core.ids import new_uuid7
 from app.models.source import Source
 from app.repositories.unit_of_work import UnitOfWork
@@ -19,6 +18,7 @@ from app.services.episodes import EpisodeService
 from app.services.media import MediaService
 from tests.fakes import FakeObjectStore
 from tests.media_fixtures import make_bundle
+from tests.settings_support import apply_settings
 
 
 @pytest.fixture
@@ -37,8 +37,8 @@ def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any
 @pytest.fixture
 def datasets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "datasets"
-    monkeypatch.setattr(settings, "datasets_dir", root)
-    monkeypatch.setattr(settings, "upload_dir", tmp_path / "uploads")
+    apply_settings(monkeypatch, datasets_dir=root)
+    apply_settings(monkeypatch, upload_dir=tmp_path / "uploads")
     return root
 
 

@@ -47,6 +47,7 @@ from app.storage.base import StorageCapabilities
 from app.storage.cache import WorkingSetCache
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import FakeObjectStore
+from tests.settings_support import apply_settings
 
 WORKSPACE = "episodes/ep-one"
 PREFIX = workspace_prefix_for(WORKSPACE)
@@ -698,8 +699,8 @@ def test_resolve_language(
 ) -> None:
     assert resolve_language(show_language, configured) == expected
     # Folded in: the whisper snapshot follows the same Hebrew detection.
-    monkeypatch.setattr(settings, "asr_model_path", Path("/models/default"))
-    monkeypatch.setattr(settings, "asr_hebrew_model_path", Path("/models/hebrew"))
+    apply_settings(monkeypatch, asr_model_path=Path("/models/default"))
+    apply_settings(monkeypatch, asr_hebrew_model_path=Path("/models/hebrew"))
     expected_path = Path("/models/hebrew") if expected == "he" else Path("/models/default")
     assert resolve_whisper_path(show_language) == expected_path
 
@@ -716,7 +717,7 @@ async def test_a_non_hebrew_show_uses_the_default_snapshot_and_configured_langua
     episode: Episode = seeded["episode"]  # type: ignore[assignment]
     install_probe(monkeypatch)
     install_extract(monkeypatch)
-    monkeypatch.setattr(settings, "asr_language", configured)
+    apply_settings(monkeypatch, asr_language=configured)
     transcriber = FakeTranscriber(language="en")
     seen: list[tuple[str, AsrArtifacts, str]] = []
 
