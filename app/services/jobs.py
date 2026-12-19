@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -56,9 +56,21 @@ class JobService(BaseService):
         self._catalog: TaskCatalog = (
             task_catalog if task_catalog is not None else default_task_catalog()
         )
-        self._chain = JobsChain(self)
-        self._reconcile = JobsReconcile(self)
-        self._routing = JobsRouting(self)
+        self._routing = JobsRouting(uow, catalog=self._catalog, settings=settings)
+        self._chain = JobsChain(
+            uow,
+            catalog=self._catalog,
+            routing=self._routing,
+            create=self.create,
+            mark_running=self.mark_running,
+        )
+        self._reconcile = JobsReconcile(
+            uow,
+            chain=self._chain,
+            routing=self._routing,
+            catalog=self._catalog,
+            mark_failed=self.mark_failed,
+        )
 
     def task_spec(self, kind: str) -> TaskSpecView:
         return self._catalog.get(kind)
@@ -240,17 +252,6 @@ class JobService(BaseService):
     async def active(self) -> list[Job]:
         return await self._uow.repo(JobRepository).active()
 
-    async def _face_identity_available(self) -> bool:
-        return await self._chain._face_identity_available()
-
-    @staticmethod
-    def _resolve_chain_stages(
-        *, has_angles: bool, face_identity: bool, asd_enabled: bool
-    ) -> list[str]:
-        return JobsChain._resolve_chain_stages(
-            has_angles=has_angles, face_identity=face_identity, asd_enabled=asd_enabled
-        )
-
     async def create_analysis_chain(
         self,
         queue: JobQueue,
@@ -272,22 +273,6 @@ class JobService(BaseService):
     async def resume_analysis_chain(self, queue: JobQueue, root_id: UUID) -> Job:
         return await self._chain.resume_analysis_chain(queue, root_id)
 
-    @staticmethod
-    def _resume_target(root: Job, rows: Sequence[Job]) -> tuple[int, str] | None:
-        return JobsChain._resume_target(root, rows)
-
-    async def _resume_failed_stage(self, root: Job, rows: Sequence[Job]) -> tuple[Job, Job] | None:
-        return await self._chain._resume_failed_stage(root, rows)
-
-    async def _ensure_chain_started(self, root: Job, queue: JobQueue) -> None:
-        return await self._chain._ensure_chain_started(root, queue)
-
-    async def _stage_row_for(self, root: Job, kind: str) -> Job:
-        return await self._chain._stage_row_for(root, kind)
-
-    async def _enqueue_stage_row(self, queue: JobQueue, stage: Job) -> Job:
-        return await self._chain._enqueue_stage_row(queue, stage)
-
     async def advance_chain(
         self,
         queue: JobQueue,
@@ -303,12 +288,6 @@ class JobService(BaseService):
 
     async def fail_chain(self, root: Job, stage: str, error: str) -> Job:
         return await self._chain.fail_chain(root, stage, error)
-
-    async def _cancel_chain_children(self, root_id: UUID, queue: JobQueue | None) -> int:
-        return await self._chain._cancel_chain_children(root_id, queue)
-
-    async def _pump_chain_root(self, root: Job, queue: JobQueue, counts: dict[str, int]) -> None:
-        return await self._chain._pump_chain_root(root, queue, counts)
 
     async def cancel(self, job_id: UUID, queue: JobQueue | None = None) -> Job:
         """Cancel one active row; for a chain root, cancel + abort its child.
@@ -339,7 +318,7 @@ class JobService(BaseService):
         if not changed:
             raise ConflictError(f"job {job_id} changed state and cannot be cancelled")
         if is_chain_root(job):
-            await self._cancel_chain_children(job_id, queue)
+            await self._chain._cancel_chain_children(job_id, queue)
         fresh = await jobs.require(job_id)
         await self._uow.session.refresh(fresh)
         return fresh
@@ -430,9 +409,6 @@ class JobService(BaseService):
     ) -> dict[str, int]:
         return await self._reconcile.reconcile_jobs(queue, stale_after_s=stale_after_s, now=now)
 
-    def _missing_required_params(self, job: Job) -> list[str]:
-        return self._reconcile._missing_required_params(job)
-
     async def enqueue(
         self,
         job: Job,
@@ -440,9 +416,6 @@ class JobService(BaseService):
         params: Mapping[str, Any] | None = None,
     ) -> Job:
         return await self._routing.enqueue(job, queue, params)
-
-    async def _stamp_enqueued(self, job_id: UUID) -> Job:
-        return await self._routing._stamp_enqueued(job_id)
 
     def enqueue_kwargs(self, job: Job, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         return self._routing.enqueue_kwargs(job, params)

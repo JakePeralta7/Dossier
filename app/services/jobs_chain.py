@@ -9,7 +9,7 @@ class-attribute patches on JobService (e.g. _stage_row_for) still land.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -19,12 +19,14 @@ from app.core.exceptions import ConflictError, InvalidOperationError
 from app.models.job import Job
 from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.job import JobRepository
+from app.repositories.unit_of_work import UnitOfWork
 
 if TYPE_CHECKING:
     from app.queue.client import JobQueue
 
 from typing import TYPE_CHECKING
 
+from app.services.jobs_routing import JobsRouting
 from app.services.jobs_validation import (
     _ANALYSIS_STAGE_MAP,
     _MAX_MESSAGE,
@@ -39,9 +41,7 @@ from app.services.jobs_validation import (
     _with_repair_hint,
     is_chain_root,
 )
-
-if TYPE_CHECKING:
-    from app.services.jobs import JobService
+from app.services.task_catalog import TaskCatalog
 
 logger = logging.getLogger("dossier.jobs")
 
@@ -49,9 +49,20 @@ logger = logging.getLogger("dossier.jobs")
 class JobsChain:
     """Stage collaborator of JobService."""
 
-    def __init__(self, host: JobService) -> None:
-        self._host = host
-        self._uow = host._uow
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        catalog: TaskCatalog,
+        routing: JobsRouting,
+        create: Callable[..., Awaitable[Job]],
+        mark_running: Callable[[UUID], Awaitable[bool]],
+    ) -> None:
+        self._uow = uow
+        self._catalog = catalog
+        self._routing = routing
+        self._create = create
+        self._mark_running = mark_running
 
     async def _face_identity_available(self) -> bool:
         """Whether a face-identity backend and its artifact are configured.
@@ -128,8 +139,8 @@ class JobsChain:
             sources = await self._uow.repo(SourceRepository).list_for_episode(episode.id)
             has_angles = any(source.kind == "angle" for source in sources)
             resolved_asd = settings.include_asd if include_asd is None else include_asd
-            face_identity = has_angles and await self._host._face_identity_available()
-            stages = self._host._resolve_chain_stages(
+            face_identity = has_angles and await self._face_identity_available()
+            stages = self._resolve_chain_stages(
                 has_angles=has_angles,
                 face_identity=face_identity,
                 asd_enabled=resolved_asd,
@@ -149,7 +160,7 @@ class JobsChain:
                 latest = await jobs.latest_chain_root(episode.id)
                 if latest is not None and latest.status == "failed":
                     rows = await jobs.by_chain(latest.id)
-                    resumed = await self._host._resume_failed_stage(latest, rows)
+                    resumed = await self._resume_failed_stage(latest, rows)
                     if resumed is not None:
                         root = resumed[0]
             if root is None:
@@ -167,7 +178,7 @@ class JobsChain:
                         },
                     )
                 )
-                await self._host.mark_running(root.id)
+                await self._mark_running(root.id)
                 async with self._uow.transaction():
                     await jobs.transition(
                         root.id,
@@ -179,10 +190,10 @@ class JobsChain:
                         ),
                     )
                 if stages:
-                    await self._host._stage_row_for(root, stages[0])
+                    await self._stage_row_for(root, stages[0])
         fresh = await jobs.require(root.id)
         await self._uow.session.refresh(fresh)
-        await self._host._ensure_chain_started(fresh, queue)
+        await self._ensure_chain_started(fresh, queue)
         pumped = await jobs.require(root.id)
         await self._uow.session.refresh(pumped)
         return pumped
@@ -202,7 +213,7 @@ class JobsChain:
         the generic route returns the chain root and never enqueues it.
         """
 
-        spec = self._host.task_spec("analyze_episode")
+        spec = self._catalog.get("analyze_episode")
         clean = _validate_task_params("analyze_episode", spec, params or {}, episode_id=episode_id)
         resolved = episode_id
         raw_episode = clean.get("episode_id")
@@ -223,7 +234,7 @@ class JobsChain:
             raise InvalidOperationError(
                 "invalid params for analyze_episode: missing required parameter 'episode_id'"
             )
-        return await self._host.create_analysis_chain(
+        return await self.create_analysis_chain(
             queue, resolved, include_asd=clean.get("include_asd")
         )
 
@@ -260,11 +271,11 @@ class JobsChain:
                     "chain root can be resumed"
                 )
             rows = await jobs.by_chain(current.id)
-            resumed = await self._host._resume_failed_stage(current, rows)
+            resumed = await self._resume_failed_stage(current, rows)
             if resumed is None:
                 raise ConflictError(f"chain root {root_id} has no failed stage to resume from")
             root, stage_row = resumed
-        await self._host._enqueue_stage_row(queue, stage_row)
+        await self._enqueue_stage_row(queue, stage_row)
         fresh = await jobs.require(root.id)
         await self._uow.session.refresh(fresh)
         return fresh
@@ -313,12 +324,12 @@ class JobsChain:
         is the floor). The arq enqueue stays with the caller, after commit.
         """
 
-        target = self._host._resume_target(root, rows)
+        target = self._resume_target(root, rows)
         if target is None:
             return None
         _index, kind = target
         jobs = self._uow.repo(JobRepository)
-        stage_row = await self._host._stage_row_for(root, kind)
+        stage_row = await self._stage_row_for(root, kind)
         if stage_row.status != "queued":
             return None
         stages = _chain_stages(root)
@@ -361,8 +372,8 @@ class JobsChain:
         if not rows:
             stages = _chain_stages(root)
             if stages:
-                first = await self._host._stage_row_for(root, stages[0])
-                await self._host._enqueue_stage_row(queue, first)
+                first = await self._stage_row_for(root, stages[0])
+                await self._enqueue_stage_row(queue, first)
             return
         if any(row.status in ACTIVE_STATUSES for row in rows):
             pending = next(
@@ -370,15 +381,15 @@ class JobsChain:
                 None,
             )
             if pending is not None:
-                await self._host._enqueue_stage_row(queue, pending)
+                await self._enqueue_stage_row(queue, pending)
             return
         counts = {"chain_pumped": 0, "chain_failed": 0, "chain_cancelled": 0}
-        await self._host._pump_chain_root(root, queue, counts)
+        await self._pump_chain_root(root, queue, counts)
 
     async def _stage_row_for(self, root: Job, kind: str) -> Job:
         """Create (idempotently, by input_hash) one stage row for a chain."""
 
-        return await self._host.create(
+        return await self._create(
             kind,
             episode_id=root.episode_id,
             params={"chain_job_id": str(root.id)},
@@ -392,7 +403,7 @@ class JobsChain:
         await self._uow.session.refresh(fresh)
         if fresh.status != "queued" or fresh.enqueued_at is not None:
             return fresh
-        return await self._host.enqueue(fresh, queue)
+        return await self._routing.enqueue(fresh, queue)
 
     async def advance_chain(
         self,
@@ -429,7 +440,7 @@ class JobsChain:
         best_effort, segment_end = _ANALYSIS_STAGE_MAP[finished.kind]
         detail = error or finished.message or "stage failed"
         if failed and not best_effort:
-            return await self._host.fail_chain(current, finished.kind, detail)
+            return await self.fail_chain(current, finished.kind, detail)
         rows = await jobs.by_chain(current.id)
         by_kind: dict[str, Job] = {}
         for row in rows:
@@ -480,9 +491,9 @@ class JobsChain:
         next_row = (
             existing_next
             if existing_next is not None
-            else await self._host._stage_row_for(current, next_kind)
+            else await self._stage_row_for(current, next_kind)
         )
-        await self._host._enqueue_stage_row(queue, next_row)
+        await self._enqueue_stage_row(queue, next_row)
         fresh = await jobs.require(current.id)
         await self._uow.session.refresh(fresh)
         return fresh
@@ -535,7 +546,9 @@ class JobsChain:
             cancelled += 1
             if queue is not None:
                 try:
-                    await queue.abort(job_id=child.id, queue=self._host.queue_for_kind(child.kind))
+                    await queue.abort(
+                        job_id=child.id, queue=self._routing.queue_for_kind(child.kind)
+                    )
                 except Exception:  # noqa: BLE001 - the DB cancel is durable
                     logger.warning("could not abort chain child %s", child.id, exc_info=True)
         return cancelled
@@ -567,18 +580,18 @@ class JobsChain:
         if live:
             for row in live:
                 if row.status == "queued" and row.enqueued_at is None:
-                    await self._host._enqueue_stage_row(queue, row)
+                    await self._enqueue_stage_row(queue, row)
                     counts["chain_pumped"] += 1
             return
         for index, kind in enumerate(stages):
             stage_row = by_kind.get(kind)
             if stage_row is None:
                 if index == 0:
-                    first = await self._host._stage_row_for(current, kind)
-                    await self._host._enqueue_stage_row(queue, first)
+                    first = await self._stage_row_for(current, kind)
+                    await self._enqueue_stage_row(queue, first)
                 else:
                     previous = by_kind[stages[index - 1]]
-                    await self._host.advance_chain(
+                    await self.advance_chain(
                         queue,
                         root=current,
                         finished=previous,
@@ -590,7 +603,7 @@ class JobsChain:
             if stage_row.status == "failed":
                 best_effort, _segment_end = _ANALYSIS_STAGE_MAP[kind]
                 if best_effort:
-                    await self._host.advance_chain(
+                    await self.advance_chain(
                         queue,
                         root=current,
                         finished=stage_row,
@@ -599,11 +612,11 @@ class JobsChain:
                     )
                     counts["chain_pumped"] += 1
                 else:
-                    await self._host.fail_chain(current, kind, stage_row.message or "stage failed")
+                    await self.fail_chain(current, kind, stage_row.message or "stage failed")
                     counts["chain_failed"] += 1
                 return
             if stage_row.status == "cancelled":
-                await self._host.fail_chain(current, kind, "stage cancelled")
+                await self.fail_chain(current, kind, "stage cancelled")
                 counts["chain_failed"] += 1
                 return
         async with self._uow.transaction():

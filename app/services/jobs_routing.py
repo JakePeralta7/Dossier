@@ -14,10 +14,11 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from app.asr.base import cuda_requested
-from app.config import settings
+from app.config import Settings, settings
 from app.core.exceptions import ConflictError
 from app.models.job import Job
 from app.repositories.job import JobRepository
+from app.repositories.unit_of_work import UnitOfWork
 
 if TYPE_CHECKING:
     from app.queue.client import JobQueue
@@ -30,9 +31,6 @@ from app.services.jobs_validation import (
     is_chain_root,
 )
 from app.services.task_catalog import TaskCatalog, default_task_catalog
-
-if TYPE_CHECKING:
-    from app.services.jobs import JobService
 
 logger = logging.getLogger("dossier.jobs")
 
@@ -68,9 +66,15 @@ def _catalog_queue(kind: str) -> str | None:
 class JobsRouting:
     """Stage collaborator of JobService."""
 
-    def __init__(self, host: JobService) -> None:
-        self._host = host
-        self._uow = host._uow
+    def __init__(self, uow: UnitOfWork, *, catalog: TaskCatalog, settings: Settings) -> None:
+        self._uow = uow
+        self._catalog = catalog
+        self._settings = settings
+
+    def queue_for_kind(self, kind: str) -> str:
+        """The arq queue for one kind, using this part's settings and catalog."""
+
+        return self.queue_for(kind, _settings=self._settings, catalog=self._catalog)
 
     async def enqueue(
         self,
@@ -94,15 +98,15 @@ class JobsRouting:
             # caller hands it over. The pump owns roots; stages enqueue.
             logger.warning("refusing to enqueue chain root %s to arq", job.id)
             return job
-        queue_name = self._host.queue_for_kind(job.kind)
+        queue_name = self.queue_for_kind(job.kind)
         enqueued = await queue.enqueue(
             kind=job.kind,
             queue=queue_name,
             job_id=job.id,
-            params=self._host.enqueue_kwargs(job, params),
+            params=self.enqueue_kwargs(job, params),
         )
         if enqueued:
-            return await self._host._stamp_enqueued(job.id)
+            return await self._stamp_enqueued(job.id)
         state = await queue.status(job_id=job.id, queue=queue_name)
         if state in LIVE_ARQ_STATUSES:
             if job.enqueued_at is not None:
@@ -117,14 +121,14 @@ class JobsRouting:
                 kind=job.kind,
                 queue=queue_name,
                 job_id=job.id,
-                params=self._host.enqueue_kwargs(job, params),
+                params=self.enqueue_kwargs(job, params),
             )
             if retried:
-                return await self._host._stamp_enqueued(job.id)
+                return await self._stamp_enqueued(job.id)
             state = await queue.status(job_id=job.id, queue=queue_name)
             if state in LIVE_ARQ_STATUSES:
                 # A concurrent caller won the repopulated id; treat as held.
-                return await self._host._stamp_enqueued(job.id)
+                return await self._stamp_enqueued(job.id)
         raise ConflictError(f"job {job.id} could not be enqueued; the queue no longer holds it")
 
     async def _stamp_enqueued(self, job_id: UUID) -> Job:
@@ -158,7 +162,7 @@ class JobsRouting:
         if job.episode_id is None or "episode_id" in kwargs:
             return kwargs
 
-        spec = self._host.try_task_spec(job.kind)
+        spec = self._catalog.try_get(job.kind)
         if spec is None:
             return kwargs
         try:
