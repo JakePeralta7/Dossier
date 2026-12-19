@@ -53,6 +53,7 @@ dev = [
   # wheel (already locked via the worker extra) must be here too for
   # the Test step to run those tests instead of failing on import.
   "opencv-python-headless>=4.10,<5",
+  "pytest-timeout>=2.4.0",
 ]
 worker = [
   "opencv-python-headless>=4.10,<5",
@@ -108,6 +109,14 @@ include = ["app*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Fail (and print the full traceback + summary) instead of letting one stalled
+# test consume the CI job's 30-minute budget. The method is left at the
+# platform default: "signal" (SIGALRM) where it exists - Linux CI, which
+# interrupts asyncio tests in the main thread and lets pytest report normally -
+# and "thread" on Windows, where SIGALRM is unavailable. Do not pin
+# timeout_method = "signal": it raises AttributeError on Windows, and pinning
+# "thread" would make Linux CI os._exit(1) without a failure summary.
+timeout = 120
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
