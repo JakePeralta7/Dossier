@@ -608,12 +608,12 @@ describe("EditorPage desktop bundle action", () => {
     });
 
     const button = await screen.findByRole("button", {
-      name: /download for desktop editing \(30\.0 gb\)/i,
+      name: /download for desktop editing \(28 gb\)/i,
     });
     expect(button).toBeVisible();
     expect(button).toHaveAttribute(
       "title",
-      expect.stringContaining("head project plus 3 files (30.0 GB)"),
+      expect.stringContaining("head project plus 3 files (28 GB)"),
     );
 
     await user.click(button);

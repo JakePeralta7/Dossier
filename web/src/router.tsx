@@ -18,13 +18,14 @@ import {
   useNavigate,
   useParams,
 } from "react-router-dom";
+import { AppShell } from "./AppShell";
 import { api, setUnauthorizedHandler } from "./api/client";
 import { QUERY_KEYS } from "./api/query-keys";
 import type { AuthSession } from "./api/types";
-import { AppShell } from "./components/AppShell";
+import { episodeTrail } from "./components/breadcrumbs";
 import { LoginScreen } from "./components/LoginScreen";
-import { routeFeatures } from "./core/features";
 import type { RouteFeature } from "./core/registry";
+import { routeFeatures } from "./routes";
 
 // React.lazy at module top level: every route descriptor becomes one stable
 // lazy component, so route re-renders never remount a loaded page.
@@ -52,13 +53,10 @@ export function EditorLoadingFallback() {
     <div className="flex h-dvh flex-col bg-bg-app">
       <header className="border-b border-border bg-bg-surface px-page-x py-1.5">
         <Breadcrumbs
-          items={[
-            { label: "Shows", to: "/shows" },
-            { label: "Show", to: "/shows" },
-            { label: "Needs season", to: "/shows" },
-            { label: "Episode", to: id ? `/episodes/${id}` : "/shows" },
-            { label: "Editor" },
-          ]}
+          items={episodeTrail({
+            episodeTo: id ? `/episodes/${id}` : "/shows",
+            current: "Editor",
+          })}
         />
       </header>
       <main

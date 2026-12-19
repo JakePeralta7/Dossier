@@ -1,10 +1,9 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api/client";
-import { isEpisodeUuid } from "../../api/format";
+import { formatBytes, isEpisodeUuid } from "../../api/format";
 import type { EditBundle, EditSession } from "../../api/types";
 import {
   collectImports,
-  formatBytes,
   friendlyEditorFileName,
   isProjectSave,
   mastersNotice,

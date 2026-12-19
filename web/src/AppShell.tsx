@@ -11,13 +11,13 @@ import { Toaster } from "@ui/adapters/sonner";
 import { ExternalLink, Moon, Sun } from "lucide-react";
 import { useLayoutEffect } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
-import { api } from "../api/client";
-import { QUERY_KEYS } from "../api/query-keys";
-import type { AuthSession, AuthUser } from "../api/types";
-import { routeFeatures } from "../core/features";
-import { focusOnMountFor, navFeatures, resolveNavSectionFeature } from "../core/registry";
-import "./app-shell.css";
-import { useRouteChrome } from "./useRouteChrome";
+import { api } from "./api/client";
+import { QUERY_KEYS } from "./api/query-keys";
+import type { AuthSession, AuthUser } from "./api/types";
+import { focusOnMountFor, navFeatures, resolveNavSectionFeature } from "./core/registry";
+import { routeFeatures } from "./routes";
+import "./components/app-shell.css";
+import { useRouteChrome } from "./components/useRouteChrome";
 
 // Shell nav and command palette are generated from the route descriptors' nav
 // metadata (order/label/icon/paletteParent); nothing is hard-coded per path.

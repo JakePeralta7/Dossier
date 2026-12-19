@@ -1,8 +1,9 @@
 import { Badge, Button, buttonVariants, Card, CardBody, CardFooter, CardHeader } from "@ui";
 import { Archive, ExternalLink, Pencil, RefreshCw, RotateCcw } from "lucide-react";
 import { api } from "../../api/client";
+import { formatBytes } from "../../api/format";
 import type { Resource } from "../../api/types";
-import { formatBytes, kindLabel, resourceFacts } from "./kinds";
+import { kindLabel, resourceFacts } from "./kinds";
 import { ResourcePreview } from "./ResourcePreview";
 
 export interface ResourceCardProps {

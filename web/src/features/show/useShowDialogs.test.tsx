@@ -81,7 +81,7 @@ describe("showDialogsReducer", () => {
     expect(closed.upload.progress).toBe(37);
   });
 
-  it("rejects an over-cap selection and accepts a valid one", () => {
+  it("clears files on a rejection action and accepts the next valid selection", () => {
     let state = showDialogsReducer(initialShowDialogsState, {
       type: "upload/filesSelected",
       files: [FILE],
@@ -200,6 +200,30 @@ describe("useShowDialogs", () => {
     expect(state.uploads[0].season_id).toBe(created?.id);
     const cached = client.getQueryData<Season[]>(QUERY_KEYS.shows.seasons(SHOW_ID));
     expect(cached?.map((season) => season.id)).toContain(created?.id);
+  });
+
+  it("rejects an over-cap selection through chooseFiles, using the operator cap", async () => {
+    serveShowResourcesApi();
+    serveOperatorCap();
+    const { result } = renderDialogs();
+
+    act(() => result.current.openUpload());
+    await waitFor(() => expect(result.current.uploadCap).toEqual(OPERATOR_CAP));
+
+    const tooMany = Array.from(
+      { length: OPERATOR_CAP.upload_max_files + 1 },
+      (_, index) => new File(["audio"], `ep-${index}.wav`, { type: "audio/wav" }),
+    );
+    act(() => result.current.chooseFiles(changeEvent(tooMany)));
+
+    expect(result.current.state.upload.files).toEqual([]);
+    expect(result.current.state.upload.error).toBe(
+      `That selection has ${OPERATOR_CAP.upload_max_files + 1} files; one upload accepts at most ${OPERATOR_CAP.upload_max_files}.`,
+    );
+
+    act(() => result.current.chooseFiles(changeEvent([FILE])));
+    expect(result.current.state.upload.files).toEqual([FILE]);
+    expect(result.current.state.upload.error).toBeNull();
   });
 
   it("keeps the dialog closed with a duplicate notice and does not navigate", async () => {

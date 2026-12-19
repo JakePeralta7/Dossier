@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { routeFeatures } from "./features";
 import {
   focusOnMountFor,
   hasActiveJobs,
@@ -11,9 +10,10 @@ import {
   resolveWidgetSlots,
   type WidgetA11yContract,
   type WidgetSlot,
-} from "./registry";
+} from "./core/registry";
+import { routeFeatures } from "./routes";
 
-const descriptorSources = import.meta.glob("../features/*/route.tsx", {
+const descriptorSources = import.meta.glob("./features/*/route.tsx", {
   query: "?raw",
   import: "default",
   eager: true,
@@ -146,9 +146,13 @@ describe("route registry contract", () => {
       // require call) means the code split is fake. Only type/icon imports are
       // allowed in descriptor modules.
       const withoutDynamic = source.replace(/import\s*\(\s*["'][^"']+["']\s*\)/g, "import()");
-      const staticSpecifiers = [...withoutDynamic.matchAll(/\bfrom\s+["']([^"']+)["']/g)].map(
-        (match) => match[1],
-      );
+      // Count every static edge: "from" covers import/export-from, and the
+      // second pass covers side-effect imports ("import './x'"), which a
+      // from-only grep silently undercounts.
+      const staticSpecifiers = [
+        ...withoutDynamic.matchAll(/\bfrom\s+["']([^"']+)["']/g),
+        ...withoutDynamic.matchAll(/\bimport\s+["']([^"']+)["']/g),
+      ].map((match) => match[1]);
       for (const specifier of staticSpecifiers) {
         expect(specifier, path).toMatch(/^(lucide-react|\.\.\/\.\.\/core\/registry)$/);
       }

@@ -91,6 +91,14 @@ describe("job kind registry contract", () => {
     expect(registryTypePins).toEqual([true, true, true]);
   });
 
+  it("parses every @register_task declaration (no silent regex undercount)", () => {
+    // The registry regex above defines the expected set, so a kind it cannot
+    // see would never be required. Pin the parse against the raw declaration
+    // count as well.
+    const declarations = [...tasksPy.matchAll(/@register_task\b/g)].length;
+    expect(backendKinds()).toHaveLength(declarations);
+  });
+
   it("covers exactly the backend @register_task kinds", () => {
     const kinds = backendKinds();
     expect(new Set(kinds).size).toBe(kinds.length);

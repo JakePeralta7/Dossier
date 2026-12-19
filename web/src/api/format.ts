@@ -6,6 +6,26 @@ import {
   type JobStatusMeta,
 } from "../core/jobKinds";
 
+const BYTE_SUFFIXES = ["B", "KB", "MB", "GB", "TB", "PB"] as const;
+
+/**
+ * Byte count in binary units (1024), matching file managers, the resource
+ * catalog and the upload caps. One decimal below ten units, whole units
+ * above, and "?" for invalid input. The ONE byte formatter: feature copies
+ * must not re-implement it.
+ */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "?";
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < BYTE_SUFFIXES.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const text = value >= 10 || Number.isInteger(value) ? value.toFixed(0) : value.toFixed(1);
+  return `${text} ${BYTE_SUFFIXES[unit]}`;
+}
+
 const VIDEO_SUFFIXES = [".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".mxf"];
 
 export function formatDuration(seconds: number | null | undefined): string {

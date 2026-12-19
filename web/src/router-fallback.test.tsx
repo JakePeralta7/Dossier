@@ -3,8 +3,8 @@ import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api/client";
-import { routeFeatures } from "./core/features";
 import { AppRoutes, EditorLoadingFallback, RouteLoadingFallback } from "./router";
+import { routeFeatures } from "./routes";
 import { EPISODE_ID } from "./test/fixtures";
 import { renderWithQuery as render } from "./test/query";
 

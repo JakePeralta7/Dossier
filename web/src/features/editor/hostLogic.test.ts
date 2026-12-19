@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   collectImports,
-  formatBytes,
   friendlyEditorFileName,
   isProjectSave,
   mastersNotice,
@@ -96,7 +95,7 @@ describe("mastersNotice", () => {
     });
     expect(notice).toContain("Full-resolution masters");
     expect(notice).toContain("all 2 files");
-    expect(notice).toContain("(about 21.5 GB)");
+    expect(notice).toContain("(about 20 GB)");
     expect(notice).toContain("releases them when the tab closes");
     expect(notice).toContain("free disk in the browser profile");
   });
@@ -107,14 +106,6 @@ describe("mastersNotice", () => {
     expect(partial).not.toContain("about");
     expect(mastersNotice({ media: [] })).toBeNull();
     expect(mastersNotice(null)).toBeNull();
-  });
-});
-
-describe("formatBytes", () => {
-  it("uses decimal units in the operator's language", () => {
-    expect(formatBytes(11_029_612_157)).toBe("11.0 GB");
-    expect(formatBytes(950_000_000)).toBe("950 MB");
-    expect(formatBytes(4_000)).toBe("4 KB");
   });
 });
 

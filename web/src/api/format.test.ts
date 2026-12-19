@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { makeSource } from "../test/fixtures";
 import {
   faceLabel,
+  formatBytes,
   formatDateTime,
   formatDuration,
   formatTimestamp,
@@ -168,6 +169,24 @@ describe("sourceDetail", () => {
     expect(
       sourceDetail(makeSource({ kind: "mixed", sample_rate: null, width: null, height: null })),
     ).toBe("Mixed");
+  });
+});
+
+describe("formatBytes", () => {
+  it("uses binary units with one decimal below ten and whole units above", () => {
+    expect(formatBytes(0)).toBe("0 B");
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(1024)).toBe("1 KB");
+    expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(formatBytes(4000)).toBe("3.9 KB");
+    expect(formatBytes(950_000_000)).toBe("906 MB");
+    expect(formatBytes(11_029_612_157)).toBe("10 GB");
+  });
+
+  it("renders invalid input as a question mark", () => {
+    expect(formatBytes(-1)).toBe("?");
+    expect(formatBytes(Number.NaN)).toBe("?");
+    expect(formatBytes(Number.POSITIVE_INFINITY)).toBe("?");
   });
 });
 
