@@ -17,6 +17,7 @@ from sqlalchemy import CheckConstraint
 from sqlalchemy.dialects import postgresql
 
 from app.api.schemas import models as models_schema
+from app.api.schemas.episodes import SourceKindUpdate
 from app.api.schemas.jobs import JobOut, JobStatus
 from app.api.schemas.models import ModelOut
 from app.core.enums import JobStatus as CoreJobStatus
@@ -26,15 +27,15 @@ from app.db.types import SourceKindText
 from app.media import bundle
 from app.media.bundle import BundleSource
 from app.models.source import Source
+from app.services.episode_dtos import SourceDTO
 
 ROOT = Path(__file__).resolve().parents[1]
-SCOPED_MODULES = (
-    "app/media/bundle.py",
-    "app/services/ingest_store.py",
-    "app/services/selection.py",
-    "app/services/track_diarize.py",
-    "app/services/match_mic.py",
-)
+# ``CandidateAssessment.kind`` in speaker_evidence is the speaker-evidence
+# vocabulary (mic/voiceprint/face_voice/asd/manual), not SourceKind; its
+# "mic" member only shares a spelling with SourceKind.MIC.
+RAW_KIND_EXCEPTIONS = {
+    "app/services/speaker_evidence.py": "speaker-evidence vocabulary, not SourceKind",
+}
 KIND_VALUES = frozenset(kind.value for kind in SourceKind)
 ENUM_CHECK = "kind IN (" + ",".join(f"'{kind.value}'" for kind in SourceKind) + ")"
 HISTORICAL_CHECK = "kind IN ('angle','mic','mixed')"
@@ -96,17 +97,35 @@ def _raw_kind_constants(node: ast.AST) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("module", SCOPED_MODULES)
-def test_no_raw_source_kind_comparisons(module: str) -> None:
+def _raw_kind_comparisons(module: str) -> list[tuple[int, list[str]]]:
     tree = ast.parse((ROOT / module).read_text(encoding="utf-8"))
-
-    offenders = [
+    return [
         (node.lineno, _raw_kind_constants(node))
         for node in ast.walk(tree)
         if isinstance(node, ast.Compare) and _raw_kind_constants(node)
     ]
 
-    assert offenders == []
+
+def test_no_raw_source_kind_comparisons() -> None:
+    """Every app module speaks SourceKind, not its bare string values."""
+
+    modules = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "app").rglob("*.py"))
+    offenders: dict[str, list[tuple[int, list[str]]]] = {}
+    for module in modules:
+        if module in RAW_KIND_EXCEPTIONS:
+            continue
+        raw = _raw_kind_comparisons(module)
+        if raw:
+            offenders[module] = raw
+
+    assert offenders == {}
+
+
+def test_raw_kind_exceptions_are_still_needed() -> None:
+    """A stale exception would silently widen the ratchet."""
+
+    for module in RAW_KIND_EXCEPTIONS:
+        assert _raw_kind_comparisons(module), module
 
 
 # Ratchets: the API aliases are derived from the core enums instead of
@@ -137,6 +156,27 @@ def test_job_status_schema_stays_an_inline_enum() -> None:
     assert schema["enum"] == [status.value for status in CoreJobStatus]
     assert schema["type"] == "string"
     assert "$ref" not in schema
+
+
+def test_source_kind_update_is_a_literal_of_core_enum_members() -> None:
+    args = get_args(SourceKindUpdate.model_fields["kind"].annotation)
+
+    assert args == (SourceKind.MIC, SourceKind.MIXED)
+    assert all(isinstance(arg, SourceKind) for arg in args)
+
+
+def test_source_kind_update_wire_schema_is_unchanged() -> None:
+    schema = SourceKindUpdate.model_json_schema()["properties"]["kind"]
+
+    assert schema["enum"] == [SourceKind.MIC.value, SourceKind.MIXED.value]
+    assert schema["type"] == "string"
+    assert SourceKindUpdate(kind="mic").kind is SourceKind.MIC
+    with pytest.raises(ValueError):
+        SourceKindUpdate(kind="angle")
+
+
+def test_source_dto_kind_is_the_enum() -> None:
+    assert get_type_hints(SourceDTO)["kind"] is SourceKind
 
 
 def test_model_kind_schema_stays_an_inline_enum() -> None:

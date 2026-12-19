@@ -22,6 +22,7 @@ from uuid import UUID
 import anyio
 
 from app.config import settings
+from app.core.enums import SourceKind
 from app.core.exceptions import (
     InvalidOperationError,
 )
@@ -385,7 +386,7 @@ class TrackAudit:
             vad_fingerprint = await anyio.to_thread.run_sync(_vad_fingerprint)
             source_refs = [_SourceRef.of(source) for source in sources]
             for source in source_refs:
-                if source.kind != "mic" or source.key not in mic_truth:
+                if source.kind != SourceKind.MIC or source.key not in mic_truth:
                     continue
                 identity = await self._mic_identity(prefix, source, source_refs)
                 if identity is None:
@@ -450,7 +451,7 @@ class TrackAudit:
         """
 
         source_refs = [_SourceRef.of(source) for source in sources]
-        mics = [ref for ref in source_refs if ref.kind == "mic"]
+        mics = [ref for ref in source_refs if ref.kind == SourceKind.MIC]
         if not mics:
             return {}
         root, prefix = await self._workspace_ref(episode, sources)

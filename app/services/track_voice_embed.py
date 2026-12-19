@@ -21,6 +21,7 @@ import numpy as np
 
 from app.checks import embedder_dimension_errors
 from app.config import settings
+from app.core.enums import SourceKind
 from app.core.exceptions import (
     InvalidOperationError,
 )
@@ -214,7 +215,7 @@ class TrackVoiceEmbed:
             return samples
 
         gate_db = settings.voice_crosstalk_gate_db
-        mic_source_ids = {ref.id for ref in source_refs if ref.kind == "mic"}
+        mic_source_ids = {ref.id for ref in source_refs if ref.kind == SourceKind.MIC}
         if gate_db is not None:
             # Pre-decode every cluster-owning mic source so each mic
             # cluster is gated against all other decoded mics, regardless
@@ -247,7 +248,7 @@ class TrackVoiceEmbed:
                 join_gap_s=settings.voice_join_gap_s,
             )
             windows = window_batch.windows
-            if gate_db is not None and source.kind == "mic":
+            if gate_db is not None and source.kind == SourceKind.MIC:
                 others = [
                     decoded_samples
                     for source_id, decoded_samples in decoded.items()

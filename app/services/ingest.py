@@ -32,7 +32,7 @@ from uuid import UUID
 import anyio
 
 from app.config import settings
-from app.core.enums import EpisodeStatus
+from app.core.enums import EpisodeStatus, SourceKind
 from app.core.exceptions import (
     DomainError,
     InvalidMediaError,
@@ -382,13 +382,15 @@ class IngestService(BaseService):
                 # row id preserves face analysis, matches and labels across a
                 # source rebuild. Only the audio-stream rows (and any derived
                 # mix) are re-derived.
-                preserved_angles = {row.id for row in existing_sources if row.kind == "angle"}
+                preserved_angles = {
+                    row.id for row in existing_sources if row.kind == SourceKind.ANGLE
+                }
                 for row in existing_sources:
                     if row.id not in preserved_angles:
                         await self._uow.session.delete(row)
                 await self._uow.session.flush()
                 for entry in _dedupe(stored):
-                    if entry.source.kind == "angle":
+                    if entry.source.kind == SourceKind.ANGLE:
                         continue
                     self._uow.session.add(
                         self._source_row(

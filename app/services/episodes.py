@@ -96,7 +96,7 @@ class EpisodeService(BaseService):
             await self._uow.session.flush()
         return await self.detail(episode_id)
 
-    async def set_source_kind(self, episode_id: UUID, source_id: UUID, kind: str) -> Source:
+    async def set_source_kind(self, episode_id: UUID, source_id: UUID, kind: SourceKind) -> Source:
         """Flip one audio source between microphone and program mix.
 
         Ingest classifies streams by content; when that verdict is wrong for a
@@ -115,11 +115,11 @@ class EpisodeService(BaseService):
         source = next((row for row in sources if row.id == source_id), None)
         if source is None:
             raise NotFoundError("source", source_id)
-        if kind not in ("mic", "mixed"):
+        if kind not in (SourceKind.MIC, SourceKind.MIXED):
             raise InvalidOperationError(f"unknown source kind {kind!r}")
         if source.kind == kind:
             return source
-        if source.kind not in ("mic", "mixed"):
+        if source.kind not in (SourceKind.MIC, SourceKind.MIXED):
             raise InvalidOperationError(
                 f"a {source.kind!r} source cannot be reclassified as {kind!r}"
             )
@@ -137,9 +137,13 @@ class EpisodeService(BaseService):
                 "wait for them to finish before reclassifying its sources"
             )
         others = [row for row in sources if row.id != source.id]
-        if kind == "mixed":
+        if kind == SourceKind.MIXED:
             real_mix = next(
-                (row for row in others if row.kind == "mixed" and not _is_synthesized_mix(row)),
+                (
+                    row
+                    for row in others
+                    if row.kind == SourceKind.MIXED and not _is_synthesized_mix(row)
+                ),
                 None,
             )
             if real_mix is not None:
@@ -147,7 +151,7 @@ class EpisodeService(BaseService):
                     f"source {real_mix.key!r} is already the program mix; "
                     "reclassify it as a microphone first"
                 )
-        elif not [row for row in others if row.kind in ("mic", "mixed")]:
+        elif not [row for row in others if row.kind in (SourceKind.MIC, SourceKind.MIXED)]:
             raise InvalidOperationError(
                 "the episode would have no audio source left; another source "
                 "must stay a microphone or the program mix"
@@ -159,9 +163,13 @@ class EpisodeService(BaseService):
             target = next((row for row in fresh if row.id == source_id), None)
             if target is None:  # pragma: no cover - deleted between read and write
                 raise NotFoundError("source", source_id)
-            if kind == "mixed":
+            if kind == SourceKind.MIXED:
                 for row in fresh:
-                    if row.id != target.id and row.kind == "mixed" and _is_synthesized_mix(row):
+                    if (
+                        row.id != target.id
+                        and row.kind == SourceKind.MIXED
+                        and _is_synthesized_mix(row)
+                    ):
                         await self._uow.session.delete(row)
             target.kind = SourceKind(kind)
             await self._uow.session.flush()

@@ -21,6 +21,7 @@ from uuid import UUID
 import anyio
 
 from app.config import settings
+from app.core.enums import SourceKind
 from app.core.exceptions import (
     InvalidOperationError,
     StorageError,
@@ -408,7 +409,7 @@ class TrackFaces:
 
     @staticmethod
     def _angle_targets(sources: Sequence[Source], source_id: UUID | None) -> list[Source]:
-        angles = [source for source in sources if source.kind == "angle"]
+        angles = [source for source in sources if source.kind == SourceKind.ANGLE]
         if source_id is None:
             return angles
         for source in angles:

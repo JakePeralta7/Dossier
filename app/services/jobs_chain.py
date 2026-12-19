@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from app.config import settings
+from app.core.enums import SourceKind
 from app.core.exceptions import ConflictError, InvalidOperationError
 from app.models.job import Job
 from app.repositories.episode import EpisodeRepository, SourceRepository
@@ -136,7 +137,7 @@ class JobsChain:
         async with self._uow.transaction():
             episode = await self._uow.repo(EpisodeRepository).lock(episode_id)
             sources = await self._uow.repo(SourceRepository).list_for_episode(episode.id)
-            has_angles = any(source.kind == "angle" for source in sources)
+            has_angles = any(source.kind == SourceKind.ANGLE for source in sources)
             resolved_asd = settings.include_asd if include_asd is None else include_asd
             face_identity = has_angles and await self._face_identity_available()
             stages = self._resolve_chain_stages(

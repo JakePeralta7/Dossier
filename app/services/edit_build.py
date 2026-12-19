@@ -39,6 +39,7 @@ import anyio
 
 from app.annotate.srt import SrtParseError
 from app.config import settings
+from app.core.enums import SourceKind
 from app.core.exceptions import (
     InvalidMediaError,
     InvalidOperationError,
@@ -702,7 +703,7 @@ class EditBuildService(BaseService):
         chosen: dict[str, SourceSnapshot] = {}
         for source in sorted(
             (*angles, *microphones, *mixes),
-            key=lambda source: (source.kind != "angle", source.key, str(source.id)),
+            key=lambda source: (source.kind != SourceKind.ANGLE, source.key, str(source.id)),
         ):
             chosen.setdefault(source.key, source)
         audio = select_audio_source(
