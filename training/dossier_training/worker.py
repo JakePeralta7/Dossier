@@ -36,6 +36,7 @@ import psycopg
 from arq.connections import RedisSettings
 from psycopg.types.json import Jsonb
 
+from .defaults import DEFAULT_DATABASE_URL
 from .eval import AsdFrame, Segment, build_report, load_asd, load_rttm
 from .json_logging import install_json_logging
 from .lineage import artifact_lineage
@@ -54,7 +55,6 @@ from .storage import (
 
 logger = logging.getLogger("dossier.train")
 
-DEFAULT_DATABASE_URL = "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
 DEFAULT_VALKEY_URL = "redis://localhost:6379/0"
 DEFAULT_DATASETS_DIR = Path("/data/datasets")
 DEFAULT_MODELS_DIR = Path("/data/models")

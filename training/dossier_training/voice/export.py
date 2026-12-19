@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from ..defaults import DEFAULT_DATABASE_URL
 from ..lineage import artifact_lineage, register_model_row
 from .config import DEFAULT_FILENAME, DEFAULT_MODELS_DIR, DEFAULT_WINDOWS, VoiceExportConfig
 from .train import load_embedding_model
@@ -244,9 +245,7 @@ def register_artifact(
         metrics=metrics,
         lineage=lineage,
         database_url=database_url,
-        default_database_url=(
-            "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
-        ),
+        default_database_url=DEFAULT_DATABASE_URL,
     )
 
 
