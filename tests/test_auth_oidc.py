@@ -15,7 +15,7 @@ import logging
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 import httpx
 import pytest
@@ -137,6 +137,8 @@ class FakeResponse:
 
 
 class FakeHttp:
+    """In-memory provider responses behind Authlib's httpx transport seam."""
+
     def __init__(self, jwks_doc: dict[str, Any]) -> None:
         self.get_responses: dict[str, FakeResponse] = {
             DISCOVERY_URL: FakeResponse(_discovery_metadata()),
@@ -146,28 +148,33 @@ class FakeHttp:
         self.post_responses: dict[str, FakeResponse] = {
             TOKEN_URL: FakeResponse({"id_token": "", "access_token": "access-token"})
         }
-        self.get_calls: list[tuple[str, dict[str, str] | None]] = []
+        self.get_calls: list[tuple[str, dict[str, str]]] = []
         self.post_calls: list[tuple[str, dict[str, Any] | None]] = []
 
-    async def __aenter__(self) -> FakeHttp:
-        return self
-
-    async def __aexit__(self, *args: object) -> bool:
-        return False
-
-    async def get(self, url: str, headers: dict[str, str] | None = None) -> FakeResponse:
-        self.get_calls.append((url, headers))
-        return self.get_responses.get(url, FakeResponse({}))
-
-    async def post(self, url: str, data: dict[str, Any] | None = None) -> FakeResponse:
-        self.post_calls.append((url, data))
-        return self.post_responses.get(url, FakeResponse({}))
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        data = dict(parse_qsl(request.content.decode("utf-8"))) if request.content else None
+        if request.method == "GET":
+            url = str(request.url)
+            self.get_calls.append((url, dict(request.headers)))
+            fake = self.get_responses.get(url, FakeResponse({}))
+        else:
+            url = str(request.url)
+            self.post_calls.append((url, data))
+            fake = self.post_responses.get(url, FakeResponse({}))
+        if fake.status_error is not None:
+            raise fake.status_error
+        content = b"not json" if fake.json_error else json.dumps(fake.payload).encode()
+        return httpx.Response(
+            200,
+            content=content,
+            headers={"content-type": "application/json"},
+        )
 
 
 @pytest.fixture
 def fake_http(monkeypatch: pytest.MonkeyPatch, jwks: dict[str, Any]) -> FakeHttp:
     fake = FakeHttp(jwks)
-    monkeypatch.setattr(oidc, "_make_http_client", lambda: fake)
+    monkeypatch.setattr(oidc, "_make_transport", lambda: httpx.MockTransport(fake.handle))
     return fake
 
 

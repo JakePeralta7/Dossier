@@ -52,6 +52,15 @@ def test_httpx_is_a_runtime_dependency_and_not_dev_only() -> None:
     assert all(_dependency_name(str(item)) != "httpx" for item in dev)
 
 
+def test_authlib_is_an_exact_runtime_dependency_and_not_dev_only() -> None:
+    runtime = _runtime_dependencies()
+    matching = [item for item in runtime if _dependency_name(item) == "authlib"]
+    assert len(matching) == 1, f"expected one runtime authlib requirement, got {matching!r}"
+    assert matching[0] == "authlib==1.9.12"
+    dev = _pyproject()["project"]["optional-dependencies"]["dev"]
+    assert all(_dependency_name(str(item)) != "authlib" for item in dev)
+
+
 def test_joserfc_is_a_pinned_runtime_dependency_and_not_dev_only() -> None:
     runtime = _runtime_dependencies()
     matching = [item for item in runtime if _dependency_name(item) == "joserfc"]

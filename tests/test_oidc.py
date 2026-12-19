@@ -11,7 +11,7 @@ import stat
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 import httpx
 import pytest
@@ -127,6 +127,8 @@ class FakeResponse:
 
 
 class FakeClient:
+    """In-memory provider behind Authlib's httpx transport seam."""
+
     def __init__(
         self,
         *,
@@ -135,22 +137,25 @@ class FakeClient:
     ) -> None:
         self.get_response = get_response or FakeResponse({})
         self.post_response = post_response or FakeResponse({})
-        self.get_calls: list[tuple[str, dict[str, str] | None]] = []
-        self.post_calls: list[tuple[str, Mapping[str, str] | None]] = []
+        self.get_calls: list[tuple[str, str | None]] = []
+        self.post_calls: list[tuple[str, dict[str, str] | None]] = []
 
-    async def __aenter__(self) -> FakeClient:
-        return self
-
-    async def __aexit__(self, *args: object) -> bool:
-        return False
-
-    async def get(self, url: str, headers: dict[str, str] | None = None) -> FakeResponse:
-        self.get_calls.append((url, headers))
-        return self.get_response
-
-    async def post(self, url: str, data: Mapping[str, str] | None = None) -> FakeResponse:
-        self.post_calls.append((url, data))
-        return self.post_response
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        data = dict(parse_qsl(request.content.decode("utf-8"))) if request.content else None
+        if request.method == "GET":
+            self.get_calls.append((str(request.url), request.headers.get("authorization")))
+            fake = self.get_response
+        else:
+            self.post_calls.append((str(request.url), data))
+            fake = self.post_response
+        if fake.status_error is not None:
+            raise fake.status_error
+        content = b"not json" if fake.json_error else json.dumps(fake.payload).encode()
+        return httpx.Response(
+            200,
+            content=content,
+            headers={"content-type": "application/json"},
+        )
 
 
 def _install_http(
@@ -160,7 +165,7 @@ def _install_http(
     post_response: FakeResponse | None = None,
 ) -> FakeClient:
     client = FakeClient(get_response=get_response, post_response=post_response)
-    monkeypatch.setattr(oidc, "_make_http_client", lambda: client)
+    monkeypatch.setattr(oidc, "_make_transport", lambda: httpx.MockTransport(client.handle))
     return client
 
 
@@ -202,6 +207,29 @@ def test_build_authorize_url_sets_pkce_and_scope_params() -> None:
     assert params["nonce"] == [NONCE]
     assert params["code_challenge"] == ["challenge-1"]
     assert params["code_challenge_method"] == ["S256"]
+
+
+def test_build_authorize_url_merges_endpoint_query_and_omits_empty_state() -> None:
+    # Authlib's grant encoder preserves the endpoint's own query parameters
+    # (the former local builder appended a second "?") and only emits state
+    # when it is truthy.
+    doc = _doc(authorization_endpoint=f"{REPO_ISSUER}/authorize?prompt=login")
+    url = oidc.build_authorize_url(
+        doc,
+        client_id=CLIENT_ID,
+        redirect_uri="https://app.example.test/api/auth/oidc/callback",
+        state="",
+        nonce=NONCE,
+        challenge="challenge-1",
+    )
+
+    assert url.count("?") == 1
+    params = parse_qs(urlsplit(url).query, keep_blank_values=True)
+    assert params["prompt"] == ["login"]
+    assert params["client_id"] == [CLIENT_ID]
+    assert "state" not in params
+    assert params["nonce"] == [NONCE]
+    assert params["code_challenge"] == ["challenge-1"]
 
 
 # ------------------------------------------------------------ state cookie
@@ -502,23 +530,6 @@ async def test_discovery_http_and_json_failures_are_coded(
         await oidc.fetch_discovery(REPO_ISSUER)
 
 
-def test_require_http_missing_httpx_raises_coded_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import builtins
-
-    real_import = builtins.__import__
-
-    def blocking_import(name: str, *args: Any, **kwargs: Any) -> Any:
-        if name == "httpx":
-            raise ImportError("no httpx")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", blocking_import)
-    with pytest.raises(oidc.OidcTokenError, match="need httpx"):
-        oidc._require_http(oidc.OidcTokenError)
-
-
 # ------------------------------------------------------------- exchange code
 
 
@@ -605,8 +616,11 @@ async def test_exchange_code_http_error_and_error_payload_are_coded(
             client_secret="",
         )
 
+    # Deliberate parity change after the Authlib migration: a non-object
+    # token response is reported by Authlib as a token-exchange failure
+    # (the local client reported it as an error response).
     _install_http(monkeypatch, post_response=FakeResponse(["not", "object"]))
-    with pytest.raises(oidc.OidcTokenError, match="error response"):
+    with pytest.raises(oidc.OidcTokenError, match="token exchange failed"):
         await oidc.exchange_code(
             _doc(),
             code="c",
@@ -615,6 +629,25 @@ async def test_exchange_code_http_error_and_error_payload_are_coded(
             client_id=CLIENT_ID,
             client_secret="",
         )
+
+
+async def test_exchange_code_rejects_falsy_error_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Deliberate parity change after the Authlib migration: Authlib rejects
+    # any token response carrying an "error" key, truthy or not. The local
+    # client returned falsy error values as-is.
+    for payload in ({"error": ""}, {"error": None, "access_token": "at"}):
+        _install_http(monkeypatch, post_response=FakeResponse(payload))
+        with pytest.raises(oidc.OidcTokenError, match="error response"):
+            await oidc.exchange_code(
+                _doc(),
+                code="c",
+                code_verifier="v",
+                redirect_uri="https://app.example.test/callback",
+                client_id=CLIENT_ID,
+                client_secret="",
+            )
 
 
 # -------------------------------------------------------------- id_token
@@ -824,9 +857,7 @@ async def test_fetch_userinfo_uses_bearer_header(
     userinfo = await oidc.fetch_userinfo(_doc(), "access-token")
 
     assert userinfo["preferred_username"] == "person"
-    assert client.get_calls == [
-        (f"{REPO_ISSUER}/userinfo", {"Authorization": "Bearer access-token"})
-    ]
+    assert client.get_calls == [(f"{REPO_ISSUER}/userinfo", "Bearer access-token")]
 
 
 async def test_fetch_userinfo_failures_are_coded(

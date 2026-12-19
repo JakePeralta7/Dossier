@@ -1,19 +1,26 @@
-"""Framework-free OpenID Connect authorization-code client primitives.
+"""OpenID Connect authorization-code client for Dossier's optional auth gate.
 
-Pure protocol and state-cookie helpers for Dossier's optional OIDC auth
-gate. No FastAPI, SQLAlchemy or settings imports live here: callers pass
-the configured values, a clock instant and (in tests) an HTTP seam.
+Authlib owns the OIDC protocol mechanics: discovery metadata loading, PKCE
+S256 challenge derivation, authorization-URL parameter encoding, the token
+exchange, JWKS retrieval, JWT/ID-token signature decoding and userinfo.
+Dossier keeps only the bits that are app or ecosystem policy: the persisted
+HMAC state key and cookie, issuer pinning plus the discovery endpoint and
+RS* algorithm allowlist, the pinned claim semantics (nonce/azp/aud/iss/exp),
+the groups gate, userinfo merge policy and the coded error classes.
 
-Security posture (mirrors the Dispatch OIDC client):
+No FastAPI, SQLAlchemy or settings imports live here: callers pass the
+configured values, a clock instant and (in tests) an HTTP transport seam.
+
+Security posture:
 
 - Discovery is fetched from the configured issuer and its issuer must
   match the configuration before any endpoint is trusted.
 - PKCE is always S256; a state cookie binds the callback to the browser
   that started the flow (HMAC-SHA256, 5-minute expiry, non-ASCII
   signature guard and constant-time compare).
-- id_tokens are verified against the issuer JWKS with an RS256-family
-  algorithm allowlist, then iss/aud/azp/exp/nbf/iat/sub/nonce are checked
-  with a 60-second clock-skew leeway.
+- id_tokens are decoded by Authlib against the issuer JWKS with an
+  RS256-family algorithm allowlist, then iss/aud/azp/exp/nbf/iat/sub/nonce
+  are checked with Dossier's pinned 60-second clock-skew leeway.
 - userinfo is merged only when advertised, fails closed on fetch or
   subject mismatch, never overrides validated id_token claims and never
   backfills the ``groups`` claim (allowed groups come from the
@@ -34,18 +41,30 @@ import math
 import os
 import secrets
 import threading
+import time
 from collections.abc import Iterable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode
+from typing import Any
 
-from joserfc import jwt as jose_jwt
-from joserfc.errors import JoseError
-from joserfc.jwk import KeySet
-
-if TYPE_CHECKING:
-    import httpx
+import httpx
+from authlib.integrations.base_client.async_openid import AsyncOpenIDMixin
+from authlib.integrations.httpx_client import AsyncOAuth2Client, OAuthError
+from authlib.oauth2.rfc6749.parameters import prepare_grant_uri
+from authlib.oauth2.rfc7636 import create_s256_code_challenge
+from authlib.oidc.core import CodeIDToken, UserInfo
+from joserfc.errors import (
+    BadSignatureError,
+    ClaimError,
+    DecodeError,
+    ExpiredTokenError,
+    InvalidKeyIdError,
+    InvalidPayloadError,
+    JoseError,
+    MissingAlgorithmError,
+    UnsupportedAlgorithmError,
+)
 
 OIDC_STATE_COOKIE = "dossier_oidc_state"
 STATE_MAX_AGE_SECONDS = 300
@@ -59,6 +78,11 @@ STATE_KEY_BYTES = 32
 # Domain separation: the on-disk random key and the HMAC key used for
 # state cookies are distinct byte strings.
 _STATE_KEY_LABEL = b"dossier-oidc-state-key-v1\x00"
+
+# Authlib's Claims API has no "now" parameter on this path and no issuer
+# parameter; validate_id_token injects both for the claims subclass.
+_INJECTED_NOW: ContextVar[float | None] = ContextVar("dossier_oidc_now", default=None)
+_INJECTED_ISSUER: ContextVar[str | None] = ContextVar("dossier_oidc_issuer", default=None)
 
 
 class OidcError(Exception):
@@ -197,28 +221,198 @@ def clear_state_key_cache() -> None:
         _state_key_cache.clear()
 
 
-# ------------------------------------------------------------------ OIDC client
+# ---------------------------------------------------------------- Authlib glue
 
 
-def _require_http(error: type[OidcError]) -> Any:
-    """Import httpx lazily, or raise the caller's coded OidcError.
+class _SessionProxy:
+    """Non-closing async context manager for Authlib's session protocol."""
 
-    httpx is a declared runtime dependency so shipped --no-dev images carry
-    it; the lazy import keeps partial/broken installs failing closed with a
-    coded provider error instead of a boot crash.
+    def __init__(self, client: _DossierOidcClient) -> None:
+        self._client = client
+
+    async def __aenter__(self) -> _DossierOidcClient:
+        return self._client
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+
+class _DossierIdToken(CodeIDToken):
+    """Authlib ID-token claims with Dossier's pinned validation semantics.
+
+    Dossier's conformance matrix pins behavior Authlib's defaults do not
+    share: ``iat`` is optional, the ``exp`` leeway boundary is inclusive,
+    ``azp`` must equal the client whenever it is present (even for a single
+    audience), ``nbf``/``iat`` must be numeric when present and the nonce
+    compare is constant-time. The JWS decode and key selection above this
+    class are Authlib's; this class keeps the documented claim policy.
     """
 
-    try:
-        import httpx
-    except ImportError as exc:
-        raise error("OIDC provider calls need httpx, absent in this deployment") from exc
-    return httpx
+    ESSENTIAL_CLAIMS: list[str] = []
+
+    def validate(self, now: float | None = None, leeway: float = 0) -> None:
+        injected_now = _INJECTED_NOW.get()
+        if now is None and injected_now is not None:
+            now = injected_now
+        if now is None:
+            now = time.time()
+        issuer = _INJECTED_ISSUER.get() or ""
+
+        iss = self.get("iss")
+        if (
+            not isinstance(iss, str)
+            or not iss.strip()
+            or iss.strip().rstrip("/") != issuer.rstrip("/")
+        ):
+            raise InvalidIdTokenError("id_token issuer mismatch")
+
+        client_id = self.params.get("client_id")
+        if not isinstance(client_id, str) or not client_id:
+            raise InvalidIdTokenError("id_token audience mismatch")
+        aud = self.get("aud")
+        if isinstance(aud, str):
+            audiences = [aud]
+        elif isinstance(aud, list) and all(isinstance(item, str) for item in aud):
+            audiences = list(aud)
+        else:
+            raise InvalidIdTokenError("id_token has no usable aud claim")
+        if client_id not in audiences:
+            raise InvalidIdTokenError("id_token audience mismatch")
+        # OIDC Core 3.1.3.7: with multiple audiences, or whenever an azp
+        # claim is present, the authorized presenter must be this client.
+        if (len(audiences) > 1 or "azp" in self) and self.get("azp") != client_id:
+            raise InvalidIdTokenError("id_token azp mismatch")
+
+        exp = _numeric_claim(self, "exp", required=True)
+        if exp is None or now > exp + leeway:
+            raise InvalidIdTokenError("id_token is expired or has no exp")
+        nbf = _numeric_claim(self, "nbf", required=False)
+        if nbf is not None and now + leeway < nbf:
+            raise InvalidIdTokenError("id_token is not yet valid")
+        iat = _numeric_claim(self, "iat", required=False)
+        if iat is not None and iat > now + leeway:
+            raise InvalidIdTokenError("id_token was issued in the future")
+
+        sub = self.get("sub")
+        if not isinstance(sub, str) or not sub.strip():
+            raise InvalidIdTokenError("id_token has no subject")
+
+        nonce = self.params.get("nonce")
+        nonce_claim = self.get("nonce")
+        # isascii() guards: a non-ASCII nonce claim (attacker/issuer-shaped
+        # input) must fail closed as InvalidIdTokenError (caller's 502), never
+        # raise compare_digest's TypeError into a 500.
+        if (
+            not isinstance(nonce, str)
+            or not nonce
+            or not nonce.isascii()
+            or not isinstance(nonce_claim, str)
+            or not nonce_claim.isascii()
+            or not hmac.compare_digest(nonce_claim, nonce)
+        ):
+            raise InvalidIdTokenError("id_token nonce mismatch")
 
 
-def _make_http_client() -> httpx.AsyncClient:
-    """Build the provider HTTP client (test seam: monkeypatched in tests)."""
+class _DossierOidcClient(AsyncOpenIDMixin, AsyncOAuth2Client):
+    """Authlib async OIDC client fed by app-owned metadata and transport."""
 
-    return _require_http(OidcError).AsyncClient(timeout=_HTTP_TIMEOUT_SECONDS)
+    def __init__(
+        self,
+        *,
+        server_metadata: Mapping[str, Any] | None = None,
+        server_metadata_url: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        self._server_metadata_url = server_metadata_url
+        self.server_metadata: dict[str, Any] = dict(server_metadata or {})
+        super().__init__(**kwargs)
+
+    async def load_server_metadata(self) -> dict[str, Any]:
+        if self._server_metadata_url and "_loaded_at" not in self.server_metadata:
+            resp = await self.request("GET", self._server_metadata_url, withhold_token=True)
+            resp.raise_for_status()
+            try:
+                metadata = resp.json()
+            except ValueError as exc:
+                raise OidcDiscoveryError(
+                    f"request to {self._server_metadata_url} failed: {exc}"
+                ) from exc
+            if not isinstance(metadata, dict):
+                raise OidcDiscoveryError(f"non-object JSON from {self._server_metadata_url}")
+            self.server_metadata.update(metadata)
+            self.server_metadata["_loaded_at"] = time.time()
+        return self.server_metadata
+
+    def _get_session(self) -> _SessionProxy:
+        return _SessionProxy(self)
+
+    async def fetch_jwk_set(self, force: bool = False) -> dict[str, Any]:
+        # The JWKS for this flow was already fetched by fetch_jwks; an unknown
+        # kid fails validation instead of a second network fetch (key rotation
+        # is picked up on the next login anyway).
+        jwk_set = self.server_metadata.get("jwks")
+        if jwk_set is not None:
+            return jwk_set
+        return await super().fetch_jwk_set(force=force)
+
+    async def userinfo(self, **kwargs: Any) -> UserInfo:
+        metadata = await self.load_server_metadata()
+        resp = await self.get(metadata["userinfo_endpoint"], **kwargs)
+        resp.raise_for_status()
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise OidcTokenError(f"non-object JSON from {metadata['userinfo_endpoint']}")
+        return UserInfo(data)
+
+
+def _make_transport() -> httpx.AsyncBaseTransport | None:
+    """Provider transport (test seam: monkeypatched to an httpx.MockTransport)."""
+
+    return None
+
+
+def _make_client(
+    *,
+    server_metadata: Mapping[str, Any] | None = None,
+    server_metadata_url: str | None = None,
+    client_id: str | None = None,
+    client_secret: str | None = None,
+    redirect_uri: str | None = None,
+    jwks: Mapping[str, Any] | None = None,
+    token: Mapping[str, Any] | None = None,
+) -> _DossierOidcClient:
+    metadata = dict(server_metadata or {})
+    if jwks is not None:
+        metadata["jwks"] = dict(jwks)
+    return _DossierOidcClient(
+        server_metadata=metadata,
+        server_metadata_url=server_metadata_url,
+        client_id=client_id,
+        client_secret=client_secret,
+        redirect_uri=redirect_uri,
+        code_challenge_method="S256",
+        token_endpoint_auth_method=("client_secret_post" if client_secret else "none"),
+        token=dict(token) if token is not None else None,
+        transport=_make_transport(),
+        timeout=_HTTP_TIMEOUT_SECONDS,
+    )
+
+
+def _doc_metadata(doc: OidcDiscoveryDoc) -> dict[str, Any]:
+    metadata = dict(doc.metadata)
+    metadata.update(
+        {
+            "issuer": doc.issuer,
+            "authorization_endpoint": doc.authorization_endpoint,
+            "token_endpoint": doc.token_endpoint,
+            "jwks_uri": doc.jwks_uri,
+        }
+    )
+    if doc.userinfo_endpoint is not None:
+        metadata["userinfo_endpoint"] = doc.userinfo_endpoint
+    else:
+        metadata.pop("userinfo_endpoint", None)
+    return metadata
 
 
 def _b64url(data: bytes) -> str:
@@ -233,8 +427,7 @@ def new_pkce_pair() -> tuple[str, str]:
     """A PKCE (verifier, S256 challenge) pair."""
 
     verifier = _b64url(secrets.token_bytes(32))
-    challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
-    return verifier, challenge
+    return verifier, create_s256_code_challenge(verifier)
 
 
 def encode_state_cookie(payload: Mapping[str, str], secret: bytes, *, now: float) -> str:
@@ -276,26 +469,6 @@ def decode_state_cookie(value: str, secret: bytes, *, now: float) -> dict[str, A
     return body
 
 
-async def _get_json(
-    url: str,
-    error: type[OidcError],
-    headers: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    """GET url as a JSON object, or raise the given OidcError subclass."""
-
-    http = _require_http(error)
-    try:
-        async with _make_http_client() as client:
-            response = await client.get(url, headers=headers)
-            response.raise_for_status()
-            parsed: Any = response.json()
-    except (http.HTTPError, ValueError) as exc:
-        raise error(f"request to {url} failed: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise error(f"non-object JSON from {url}")
-    return parsed
-
-
 async def fetch_discovery(issuer_url: str) -> OidcDiscoveryDoc:
     """Fetch and issuer-validate the discovery document."""
 
@@ -303,7 +476,13 @@ async def fetch_discovery(issuer_url: str) -> OidcDiscoveryDoc:
     if not issuer:
         raise OidcDiscoveryError("OIDC issuer URL is blank")
     url = f"{issuer}/.well-known/openid-configuration"
-    metadata = await _get_json(url, OidcDiscoveryError)
+    try:
+        async with _make_client(server_metadata_url=url) as client:
+            metadata = await client.load_server_metadata()
+    except OidcDiscoveryError:
+        raise
+    except (httpx.HTTPError, OAuthError, ValueError, TypeError, KeyError) as exc:
+        raise OidcDiscoveryError(f"request to {url} failed: {exc}") from exc
     doc_issuer = metadata.get("issuer")
     if (
         not isinstance(doc_issuer, str)
@@ -344,17 +523,25 @@ def build_authorize_url(
     nonce: str,
     challenge: str,
 ) -> str:
-    params = {
-        "client_id": client_id,
-        "response_type": "code",
-        "redirect_uri": redirect_uri,
-        "scope": SCOPES,
-        "state": state,
-        "nonce": nonce,
-        "code_challenge": challenge,
-        "code_challenge_method": "S256",
-    }
-    return f"{doc.authorization_endpoint}?{urlencode(params)}"
+    """Build the authorization request URL with Authlib's grant encoder."""
+
+    return prepare_grant_uri(
+        doc.authorization_endpoint,
+        client_id=client_id,
+        response_type="code",
+        redirect_uri=redirect_uri,
+        scope=SCOPES,
+        state=state,
+        nonce=nonce,
+        code_challenge=challenge,
+        code_challenge_method="S256",
+    )
+
+
+def _raise_on_token_http_error(response: httpx.Response) -> httpx.Response:
+    if response.status_code >= 400:
+        response.raise_for_status()
+    return response
 
 
 async def exchange_code(
@@ -368,36 +555,39 @@ async def exchange_code(
 ) -> dict[str, Any]:
     """Exchange the authorization code (client secret stays server-side)."""
 
-    form: dict[str, str] = {
-        "grant_type": "authorization_code",
-        "code": code,
-        "redirect_uri": redirect_uri,
-        "client_id": client_id,
-        "code_verifier": code_verifier,
-    }
-    if isinstance(client_secret, str) and client_secret:
-        form["client_secret"] = client_secret
-    http = _require_http(OidcTokenError)
     try:
-        async with _make_http_client() as client:
-            response = await client.post(doc.token_endpoint, data=form)
-            response.raise_for_status()
-            parsed: Any = response.json()
-    except (http.HTTPError, ValueError) as exc:
+        async with _make_client(
+            server_metadata=_doc_metadata(doc),
+            client_id=client_id,
+            client_secret=client_secret or None,
+            redirect_uri=redirect_uri,
+        ) as client:
+            client.register_compliance_hook("access_token_response", _raise_on_token_http_error)
+            token = await client.fetch_token(
+                doc.token_endpoint,
+                grant_type="authorization_code",
+                code=code,
+                code_verifier=code_verifier,
+                redirect_uri=redirect_uri,
+            )
+    except OAuthError as exc:
+        raise OidcTokenError("token endpoint returned an error response") from exc
+    except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
         raise OidcTokenError(f"token exchange failed: {exc}") from exc
-    if not isinstance(parsed, dict) or parsed.get("error"):
-        raise OidcTokenError("token endpoint returned an error response")
-    return parsed
+    return dict(token)
 
 
 async def fetch_jwks(doc: OidcDiscoveryDoc) -> dict[str, Any]:
     """Fetch the issuer JWKS document named by discovery."""
 
-    jwks = await _get_json(doc.jwks_uri, OidcTokenError)
-    keys = jwks.get("keys")
-    if not isinstance(keys, list) or not keys:
+    try:
+        async with _make_client(server_metadata=_doc_metadata(doc)) as client:
+            jwks = await client.fetch_jwk_set()
+    except (httpx.HTTPError, OAuthError, ValueError, TypeError, KeyError) as exc:
+        raise OidcTokenError(f"JWKS request failed: {exc}") from exc
+    if not isinstance(jwks, Mapping) or not isinstance(jwks.get("keys"), list) or not jwks["keys"]:
         raise OidcTokenError("JWKS document has no keys")
-    return jwks
+    return dict(jwks)
 
 
 async def fetch_userinfo(doc: OidcDiscoveryDoc, access_token: str) -> dict[str, Any]:
@@ -407,11 +597,17 @@ async def fetch_userinfo(doc: OidcDiscoveryDoc, access_token: str) -> dict[str, 
         raise OidcTokenError("provider has no userinfo endpoint")
     if not isinstance(access_token, str) or not access_token:
         raise OidcTokenError("userinfo request needs an access token")
-    return await _get_json(
-        doc.userinfo_endpoint,
-        OidcTokenError,
-        headers={"Authorization": f"Bearer {access_token}"},
-    )
+    try:
+        async with _make_client(
+            server_metadata=_doc_metadata(doc),
+            token={"access_token": access_token, "token_type": "Bearer"},
+        ) as client:
+            userinfo = await client.userinfo()
+    except OidcTokenError:
+        raise
+    except (httpx.HTTPError, OAuthError, ValueError, TypeError, KeyError) as exc:
+        raise OidcTokenError(f"userinfo request failed: {exc}") from exc
+    return dict(userinfo)
 
 
 def _numeric_claim(claims: Mapping[str, Any], name: str, *, required: bool) -> float | None:
@@ -428,25 +624,7 @@ def _numeric_claim(claims: Mapping[str, Any], name: str, *, required: bool) -> f
     return numeric
 
 
-async def validate_id_token(
-    token: str,
-    doc: OidcDiscoveryDoc,
-    *,
-    nonce: str,
-    client_id: str,
-    now: float,
-    leeway: float = ID_TOKEN_LEEWAY_SECONDS,
-    jwks: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Verify signature (JWKS, RS256-family) and claims; return the claims.
-
-    ``now`` is injected (epoch seconds) so tests need no wall-clock sleeps;
-    the default 60s leeway absorbs ordinary issuer/client clock skew. When
-    ``jwks`` is omitted the issuer JWKS is fetched from discovery.
-    """
-
-    if not isinstance(token, str):
-        raise InvalidIdTokenError("malformed id_token")
+def _check_id_token_header(token: str) -> None:
     header_segment, separator, _rest = token.partition(".")
     if not separator or not header_segment:
         raise InvalidIdTokenError("malformed id_token")
@@ -459,64 +637,101 @@ async def validate_id_token(
     alg = header.get("alg")
     if not isinstance(alg, str) or alg not in ALLOWED_ID_TOKEN_ALGS:
         raise InvalidIdTokenError("id_token algorithm is not allowed")
+
+
+def _as_invalid_id_token(exc: BaseException) -> InvalidIdTokenError:
+    if isinstance(exc, InvalidIdTokenError):
+        return exc
+    if isinstance(exc, ExpiredTokenError):
+        return InvalidIdTokenError("id_token is expired or has no exp")
+    if isinstance(exc, ClaimError):
+        claim = exc.claim
+        if claim == "exp":
+            return InvalidIdTokenError("id_token is expired or has no exp")
+        if claim == "iss":
+            return InvalidIdTokenError("id_token issuer mismatch")
+        if claim == "aud":
+            if "array of StringOrURI" in exc.description:
+                return InvalidIdTokenError("id_token has no usable aud claim")
+            return InvalidIdTokenError("id_token audience mismatch")
+        if claim == "azp":
+            return InvalidIdTokenError("id_token azp mismatch")
+        if claim == "nbf":
+            return InvalidIdTokenError("id_token is not yet valid")
+        if claim == "iat":
+            return InvalidIdTokenError("id_token was issued in the future")
+        if claim == "nonce":
+            return InvalidIdTokenError("id_token nonce mismatch")
+        if claim == "sub":
+            return InvalidIdTokenError("id_token has no subject")
+        return InvalidIdTokenError(f"id_token claim rejected: {claim}")
+    if isinstance(exc, (DecodeError, InvalidPayloadError)):
+        return InvalidIdTokenError(f"malformed id_token: {exc}")
+    if isinstance(
+        exc,
+        (BadSignatureError, InvalidKeyIdError, ValueError, TypeError, KeyError),
+    ):
+        return InvalidIdTokenError(f"id_token signature verification failed: {exc}")
+    if isinstance(exc, (MissingAlgorithmError, UnsupportedAlgorithmError)):
+        return InvalidIdTokenError("id_token algorithm is not allowed")
+    if isinstance(exc, JoseError):
+        return InvalidIdTokenError(f"id_token validation failed: {exc}")
+    return InvalidIdTokenError(f"id_token validation failed: {exc}")
+
+
+async def validate_id_token(
+    token: str,
+    doc: OidcDiscoveryDoc,
+    *,
+    nonce: str,
+    client_id: str,
+    now: float,
+    leeway: float = ID_TOKEN_LEEWAY_SECONDS,
+    jwks: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Decode with Authlib (JWKS, RS256-family) and validate claims.
+
+    ``now`` is injected (epoch seconds) so tests need no wall-clock sleeps;
+    the default 60s leeway absorbs ordinary issuer/client clock skew. When
+    ``jwks`` is omitted the issuer JWKS is fetched from discovery.
+    """
+
+    if not isinstance(token, str):
+        raise InvalidIdTokenError("malformed id_token")
+    if not isinstance(nonce, str) or not nonce or not nonce.isascii():
+        raise InvalidIdTokenError("id_token nonce mismatch")
+    _check_id_token_header(token)
     if not isinstance(client_id, str) or not client_id:
         raise InvalidIdTokenError("id_token audience mismatch")
     if jwks is None:
         jwks = await fetch_jwks(doc)
+    injected_now = _INJECTED_NOW.set(now)
+    injected_issuer = _INJECTED_ISSUER.set(doc.issuer)
     try:
-        key_set = KeySet.import_key_set(dict(jwks))  # type: ignore[arg-type]
-        decoded = jose_jwt.decode(token, key_set, algorithms=sorted(ALLOWED_ID_TOKEN_ALGS))
-    except (JoseError, ValueError, TypeError, KeyError) as exc:
-        raise InvalidIdTokenError(f"id_token signature verification failed: {exc}") from exc
-    claims: dict[str, Any] = dict(decoded.claims)
-
-    iss = claims.get("iss")
-    if (
-        not isinstance(iss, str)
-        or not iss.strip()
-        or iss.strip().rstrip("/") != doc.issuer.rstrip("/")
-    ):
-        raise InvalidIdTokenError("id_token issuer mismatch")
-    aud = claims.get("aud")
-    if isinstance(aud, str):
-        audiences = [aud]
-    elif isinstance(aud, list) and all(isinstance(item, str) for item in aud):
-        audiences = list(aud)
-    else:
-        raise InvalidIdTokenError("id_token has no usable aud claim")
-    if client_id not in audiences:
-        raise InvalidIdTokenError("id_token audience mismatch")
-    # OIDC Core 3.1.3.7: with multiple audiences, or whenever an azp
-    # claim is present, the authorized presenter must be this client.
-    if (len(audiences) > 1 or "azp" in claims) and claims.get("azp") != client_id:
-        raise InvalidIdTokenError("id_token azp mismatch")
-    exp = _numeric_claim(claims, "exp", required=True)
-    if exp is None or now > exp + leeway:
-        raise InvalidIdTokenError("id_token is expired or has no exp")
-    nbf = _numeric_claim(claims, "nbf", required=False)
-    if nbf is not None and now + leeway < nbf:
-        raise InvalidIdTokenError("id_token is not yet valid")
-    iat = _numeric_claim(claims, "iat", required=False)
-    if iat is not None and iat > now + leeway:
-        raise InvalidIdTokenError("id_token was issued in the future")
-    sub = claims.get("sub")
-    if not isinstance(sub, str) or not sub.strip():
-        raise InvalidIdTokenError("id_token has no subject")
-    nonce_claim = claims.get("nonce")
-    # isascii() guards: a non-ASCII nonce claim (attacker/issuer-shaped
-    # input) must fail closed as InvalidIdTokenError (caller's 502), never
-    # raise compare_digest's TypeError into a 500. Our own nonce is
-    # token_urlsafe ASCII, so the constant-time path is unchanged.
-    if (
-        not isinstance(nonce, str)
-        or not nonce
-        or not nonce.isascii()
-        or not isinstance(nonce_claim, str)
-        or not nonce_claim.isascii()
-        or not hmac.compare_digest(nonce_claim, nonce)
-    ):
-        raise InvalidIdTokenError("id_token nonce mismatch")
-    return claims
+        async with _make_client(
+            server_metadata=_doc_metadata(doc),
+            client_id=client_id,
+            jwks=jwks,
+        ) as client:
+            client.server_metadata["id_token_signing_alg_values_supported"] = sorted(
+                ALLOWED_ID_TOKEN_ALGS
+            )
+            claims = await client.parse_id_token(
+                {"id_token": token},
+                nonce=nonce,
+                claims_cls=_DossierIdToken,
+                leeway=leeway,
+            )
+    except InvalidIdTokenError:
+        raise
+    except (OAuthError, JoseError, ValueError, TypeError, KeyError) as exc:
+        raise _as_invalid_id_token(exc) from exc
+    finally:
+        _INJECTED_ISSUER.reset(injected_issuer)
+        _INJECTED_NOW.reset(injected_now)
+    if claims is None:
+        raise InvalidIdTokenError("malformed id_token")
+    return dict(claims)
 
 
 def merge_userinfo_claims(
