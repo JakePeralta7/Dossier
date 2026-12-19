@@ -209,19 +209,17 @@ async def _send_http_json(
 ) -> None:
     """Send one canonical error envelope (the middleware never routes).
 
-    ``body`` keeps the legacy ``{code, detail, fields?}`` shape at the call
-    sites; the canonical problem members and the request id are added here so
-    every gate response has one shape.
+    ``body`` carries the ``{code, detail}`` pair at the call sites; the
+    canonical problem members and the request id are added here so every
+    gate response has one shape.
     """
 
-    fields = body.get("fields")
     payload = json.dumps(
         problem_payload(
             status=status,
             code=str(body.get("code") or "HTTPError"),
             detail=str(body.get("detail") or ""),
             instance=path,
-            fields=fields if isinstance(fields, dict) else None,
         )
     ).encode("utf-8")
     await send(

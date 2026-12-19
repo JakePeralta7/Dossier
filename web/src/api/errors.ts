@@ -51,15 +51,14 @@ export function operatorMessage(message: string): string {
 /**
  * The human message from one `ErrorOut` envelope.
  *
- * Validation failures carry per-field messages, so those win over `detail`,
- * which is only the generic summary. Known backend detail patterns are
- * mapped to plain operator wording via {@link operatorMessage}.
+ * Validation failures carry per-field messages in the canonical `errors`
+ * array, so those win over `detail`, which is only the generic summary.
+ * Known backend detail patterns are mapped to plain operator wording via
+ * {@link operatorMessage}.
  */
 export function errorMessage(body: unknown, fallback: string): string {
   if (body && typeof body === "object") {
     const record = body as Partial<ApiErrorBody> & Record<string, unknown>;
-    // Canonical errors are authoritative; the legacy fields map is the
-    // fallback for responses from an older server.
     if (Array.isArray(record.errors)) {
       const messages = record.errors
         .map((entry) => (entry && typeof entry === "object" ? entry.detail : undefined))
@@ -67,15 +66,8 @@ export function errorMessage(body: unknown, fallback: string): string {
         .map((value) => operatorMessage(value));
       if (messages.length > 0) return messages.join("; ");
     }
-    if (record.fields && typeof record.fields === "object") {
-      const messages = Object.values(record.fields)
-        .filter((value): value is string => typeof value === "string")
-        .map((value) => operatorMessage(value));
-      if (messages.length > 0) return messages.join("; ");
-    }
     if (typeof record.detail === "string") return operatorMessage(record.detail);
     if (typeof record.title === "string") return operatorMessage(record.title);
-    if (typeof record.message === "string") return operatorMessage(record.message);
   }
   return fallback;
 }

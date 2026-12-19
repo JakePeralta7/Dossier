@@ -61,12 +61,20 @@ def _settings_error_response(request: Request, exc: SettingsStoreError) -> JSONR
     """Render a coded settings-store error through its own HTTP mapping."""
 
     fields = exc.api_fields
+    errors = (
+        [
+            {"field": field, "code": exc.api_code, "detail": message}
+            for field, message in _normalized_fields(fields).items()
+        ]
+        if fields
+        else None
+    )
     return problem_response(
         request,
         status=exc.status_code,
         code=exc.api_code,
         detail=exc.detail,
-        fields=_normalized_fields(fields) if fields else None,
+        errors=errors,
     )
 
 

@@ -211,8 +211,8 @@ async def test_episode_create_requires_a_season_of_the_show(
 
     missing = await client.post(f"/api/shows/{show['id']}/episodes", json={"title": "No season"})
     assert missing.status_code == 422
-    assert missing.json()["fields"] is not None
-    assert "season_id" in missing.json()["fields"]
+    missing_fields = {item["field"] for item in missing.json()["errors"]}
+    assert "season_id" in missing_fields
 
     unknown = await client.post(
         f"/api/shows/{show['id']}/episodes",
@@ -251,8 +251,8 @@ async def test_upload_requires_a_season_of_the_show(client: AsyncClient) -> None
         files=files,
     )
     assert missing.status_code == 422
-    assert missing.json()["fields"] is not None
-    assert "season_id" in missing.json()["fields"]
+    missing_fields = {item["field"] for item in missing.json()["errors"]}
+    assert "season_id" in missing_fields
 
     unknown = await client.post(
         f"/api/shows/{show['id']}/episodes/upload",

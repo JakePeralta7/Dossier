@@ -38,11 +38,7 @@ class ErrorOut(APIModel):
       exception's class name, ``ValidationError``, ``HTTPError`` or
       ``InternalError``).
     - ``request_id``: the request's correlation id when one is bound.
-    - ``errors``: field-level failures (validation only).
-
-    ``fields`` is the legacy field map kept additively for existing
-    consumers; it is deprecated in favour of ``errors`` and will be
-    removed in a later release.
+    - ``errors``: field-level failures (validation and settings errors).
     """
 
     type: str = "about:blank"
@@ -53,7 +49,6 @@ class ErrorOut(APIModel):
     code: str
     request_id: str | None = None
     errors: list[FieldErrorOut] | None = None
-    fields: dict[str, str] | None = None
 
 
 def _error_response(description: str) -> dict[str, Any]:

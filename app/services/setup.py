@@ -93,13 +93,13 @@ class SetupProblem(Exception):
         status_code: int,
         detail: str,
         *,
-        error_code: str | None = None,
+        code: str | None = None,
         fields: dict[str, str] | None = None,
     ) -> None:
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
-        self.error_code = error_code
+        self.code = code
         self.fields = fields
 
 
@@ -838,13 +838,9 @@ def _unreadable_secret_problem(code: str) -> SetupProblem:
         return SetupProblem(
             503,
             "setup encryption key is not configured",
-            error_code=code,
+            code=code,
         )
-    return SetupProblem(
-        503,
-        "setup configuration is unavailable",
-        error_code=code,
-    )
+    return SetupProblem(503, "setup configuration is unavailable", code=code)
 
 
 def _store_problem(exc: SettingsStoreError) -> SetupProblem:
@@ -852,9 +848,9 @@ def _store_problem(exc: SettingsStoreError) -> SetupProblem:
         return SetupProblem(
             503,
             "setup encryption key is not configured",
-            error_code=exc.code,
+            code=exc.code,
         )
-    return SetupProblem(503, "setup configuration is unavailable", error_code=exc.code)
+    return SetupProblem(503, "setup configuration is unavailable", code=exc.code)
 
 
 async def _refresh_store(
@@ -1002,7 +998,7 @@ async def complete_setup_async(
                 raise SetupProblem(
                     422,
                     f"S3 connection test failed ({error_code})",
-                    error_code=error_code,
+                    code=error_code,
                     fields={"s3_endpoint_url": f"S3 connection test failed ({error_code})"},
                 )
 
@@ -1026,13 +1022,13 @@ async def complete_setup_async(
             raise SetupProblem(
                 422,
                 f"model download failed ({exc.code})",
-                error_code=exc.code,
+                code=exc.code,
             ) from None
         except InvalidOperationError:
             raise SetupProblem(
                 422,
                 "model download failed (download_failed)",
-                error_code="download_failed",
+                code="download_failed",
             ) from None
 
         await _write_completion_marker(config, uow=uow)

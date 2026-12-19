@@ -106,6 +106,12 @@ def _assert_no_secrets_in(text: str, *values: str) -> None:
         assert value not in text
 
 
+def _error_fields(body: dict[str, Any]) -> dict[str, str]:
+    """The canonical errors array as a field -> message map."""
+
+    return {item["field"]: item["detail"] for item in body.get("errors") or []}
+
+
 def _fields_by_key(body: dict[str, Any]) -> dict[str, dict[str, Any]]:
     fields: dict[str, dict[str, Any]] = {}
     for section in body["sections"]:
@@ -419,8 +425,9 @@ async def test_put_rejects_unknown_bootstrap_and_read_only_keys(
         assert response.status_code == 422, (key, response.text)
         body = response.json()
         assert body["code"] == "ValidationError"
-        assert key in body["fields"]
-        assert "bootstrap-only" in body["fields"][key]
+        fields = _error_fields(body)
+        assert key in fields
+        assert "bootstrap-only" in fields[key]
         assert sentinel not in response.text
         assert (await _get(client)).json()["revision"] == revision
 
@@ -428,8 +435,7 @@ async def test_put_rejects_unknown_bootstrap_and_read_only_keys(
         response = await _put(client, revision, {key: "value"})
         assert response.status_code == 422, (key, response.text)
         body = response.json()
-        assert key in body["fields"]
-        assert body["fields"][key] == "unknown setting"
+        assert _error_fields(body)[key] == "unknown setting"
         assert (await _get(client)).json()["revision"] == revision
 
 
@@ -445,7 +451,7 @@ async def test_put_validation_merged_state_and_all_or_nothing(
         {"match_floor": 9.0, "upload_max_files": 5, "asd_aggregation": "bogus"},
     )
     assert invalid.status_code == 422, invalid.text
-    fields = invalid.json()["fields"]
+    fields = _error_fields(invalid.json())
     assert "match_floor" in fields
     assert "asd_aggregation" in fields
     assert "upload_max_files" not in fields
@@ -458,7 +464,7 @@ async def test_put_validation_merged_state_and_all_or_nothing(
 
     bad_path = await _put(client, revision, {"datasets_dir": 123})
     assert bad_path.status_code == 422
-    assert "datasets_dir" in bad_path.json()["fields"]
+    assert "datasets_dir" in _error_fields(bad_path.json())
 
     # Cross-field merged validation: lone TTL against stored heartbeat fails
     # atomically and never writes the accompanying valid field.
@@ -467,7 +473,7 @@ async def test_put_validation_merged_state_and_all_or_nothing(
     revision = pair.json()["revision"]
     lone = await _put(client, revision, {"lock_ttl_ms": 400, "match_floor": 0.99})
     assert lone.status_code == 422, lone.text
-    assert "lock_heartbeat_s" in lone.json()["fields"]
+    assert "lock_heartbeat_s" in _error_fields(lone.json())
     current = (await _get(client)).json()
     assert current["revision"] == revision
     assert current["values"]["lock_ttl_ms"] == 1000
@@ -482,7 +488,7 @@ async def test_put_validation_merged_state_and_all_or_nothing(
         {"s3_secret_key": SECRET_SENTINEL, "match_floor": 42.0},
     )
     assert secret_too.status_code == 422, secret_too.text
-    assert "match_floor" in secret_too.json()["fields"]
+    assert "match_floor" in _error_fields(secret_too.json())
     assert SECRET_SENTINEL not in secret_too.text
     secret_rows = (await uow.session.execute(text("SELECT key FROM settings_secrets"))).all()
     assert secret_rows == []
@@ -531,7 +537,7 @@ async def test_put_precondition_revision_conflict_and_etag_headers(
         headers={"If-Match": "not-an-etag"},
     )
     assert bad_header.status_code == 422, bad_header.text
-    assert "If-Match" in bad_header.json()["fields"]
+    assert "If-Match" in _error_fields(bad_header.json())
 
     mismatch = await client.put(
         "/api/settings",
@@ -539,7 +545,7 @@ async def test_put_precondition_revision_conflict_and_etag_headers(
         headers={"If-Match": etag_for_revision(revision + 5)},
     )
     assert mismatch.status_code == 422, mismatch.text
-    assert "revision" in mismatch.json()["fields"]
+    assert "revision" in _error_fields(mismatch.json())
 
     rejected = (await _get(client)).json()
     assert rejected["revision"] == revision
@@ -695,7 +701,7 @@ async def test_secret_set_keep_replace_clear_encryption_and_no_leaks(
                 {"s3_access_key": 12345},
             )
             assert bad_secret.status_code == 422, bad_secret.text
-            assert "s3_access_key" in bad_secret.json()["fields"]
+            assert "s3_access_key" in _error_fields(bad_secret.json())
             assert "12345" not in bad_secret.text
             assert (await _get(client)).json()["revision"] == cleared_body["revision"]
     finally:
@@ -887,7 +893,7 @@ async def test_test_s3_draft_merges_stored_secrets_never_persists_or_echoes(
         json={"s3_endpoint_url": "http://user:pass-sentinel@host.example.test"},
     )
     assert bad.status_code == 422, bad.text
-    assert "s3_endpoint_url" in bad.json()["fields"]
+    assert "s3_endpoint_url" in _error_fields(bad.json())
     assert "pass-sentinel" not in bad.text
 
     # Nothing was persisted or applied by any draft probe.
@@ -1185,7 +1191,7 @@ async def test_oidc_enable_requires_issuer_client_and_redirect(
 
     rejected = await _put(client, revision, {"oidc_enabled": True})
     assert rejected.status_code == 422, rejected.text
-    fields = rejected.json()["fields"]
+    fields = _error_fields(rejected.json())
     assert set(fields) == {"oidc_issuer_url", "oidc_client_id", "oidc_redirect_uri"}
     assert all("required" in message for message in fields.values())
 
@@ -1224,7 +1230,7 @@ async def test_oidc_enable_requires_issuer_client_and_redirect(
         },
     )
     assert cleared.status_code == 422, cleared.text
-    assert set(cleared.json()["fields"]) == {"oidc_issuer_url"}
+    assert set(_error_fields(cleared.json())) == {"oidc_issuer_url"}
 
 
 async def test_oidc_misconfigured_enabled_fails_closed_live(

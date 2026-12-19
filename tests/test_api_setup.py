@@ -833,7 +833,7 @@ async def test_complete_probe_failure_persists_nothing(
     )
 
     assert response.status_code == 422, response.text
-    assert response.json()["error_code"] == "bucket_not_found"
+    assert response.json()["code"] == "bucket_not_found"
     _assert_secret_free(response.text, caplog.text)
     assert not (config_dir / "settings.json").exists()
     assert not (config_dir / "secrets").exists()
@@ -880,7 +880,7 @@ async def test_complete_without_settings_key_fails_closed_coded(
 
     assert response.status_code == 503, response.text
     body = response.json()
-    assert body["error_code"] == "settings_key_missing"
+    assert body["code"] == "settings_key_missing"
     _assert_secret_free(response.text)
     assert _db_values() == {}
     assert _db_secrets() == {}
@@ -916,7 +916,7 @@ async def test_complete_unreadable_stored_secret_returns_coded_error(
 
     assert response.status_code == 503, response.text
     body = response.json()
-    assert body["error_code"] == expected_code
+    assert body["code"] == expected_code
     assert "access key is required" not in response.text
     _assert_secret_free(response.text)
     assert _db_state()["setup_completed_at"] is None
@@ -953,7 +953,7 @@ async def test_complete_blank_secret_without_stored_is_error(
     response = await _complete(client, config_dir, s3_access_key="", s3_secret_key="", force=True)
 
     assert response.status_code == 422, response.text
-    fields = response.json()["fields"]
+    fields = {item["field"]: item["detail"] for item in response.json()["errors"]}
     assert "s3_access_key" in fields
     assert "s3_secret_key" in fields
     assert not (config_dir / "settings.json").exists()
@@ -1283,7 +1283,7 @@ async def test_complete_blocked_when_model_download_fails_then_retry_completes(
             headers={"X-Setup-Token": token},
         )
         assert response.status_code == 422, response.text
-        assert response.json()["error_code"] == "download_failed"
+        assert response.json()["code"] == "download_failed"
         _assert_secret_free(response.text)
         # Marker withheld (settings persisted without it), token intact.
         assert setup_service.setup_token_matches(token) is True
@@ -1340,7 +1340,7 @@ async def test_complete_retry_uses_corrected_s3_values_for_download_and_status(
         headers={"X-Setup-Token": token},
     )
     assert first.status_code == 422, first.text
-    assert first.json()["error_code"] == "download_failed"
+    assert first.json()["code"] == "download_failed"
     # The failed attempt persisted its values without the marker.
     assert _db_values()["s3_bucket"] == "media-bucket"
 
@@ -1441,7 +1441,7 @@ async def test_download_models_endpoint_failure_sets_failed_state(
 
     response = await client.post("/api/settings/download-models")
     assert response.status_code == 422, response.text
-    assert response.json()["error_code"] == "upload_failed"
+    assert response.json()["code"] == "upload_failed"
     _assert_secret_free(response.text)
 
     status = await client.get("/api/settings/s3")

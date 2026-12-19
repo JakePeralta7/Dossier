@@ -95,6 +95,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Frontend: completed-jobs query primed on the null sentinel and
   MappingPage reconciliation applied atomically (DT7 fix rounds 1-2).
 
+### Removed
+
+- API error envelope legacy members: `fields` is gone from problem bodies
+  and from `ErrorOut`, and setup error bodies no longer carry
+  `error_code` (the identifier moves to the canonical `code`). Field errors
+  stay in the canonical `errors` array; success-body `error_code` /
+  `models_error_code` are unchanged. Generated clients lose `fields`
+  (breaking for external readers).
+
 ### Fixed
 
 - CI and tooling: add `onnx.*` to the mypy `ignore_missing_imports`

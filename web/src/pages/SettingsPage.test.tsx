@@ -401,9 +401,18 @@ describe("SettingsPage validation and conflicts", () => {
     servePut({}, () =>
       HttpResponse.json(
         {
-          code: "ValidationError",
+          type: "about:blank",
+          title: "Unprocessable Content",
+          status: 422,
           detail: "settings validation failed",
-          fields: { match_floor: "must be less than or equal to 1" },
+          code: "ValidationError",
+          errors: [
+            {
+              field: "match_floor",
+              code: "invalid",
+              detail: "must be less than or equal to 1",
+            },
+          ],
         },
         { status: 422 },
       ),
