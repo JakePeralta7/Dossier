@@ -375,16 +375,6 @@ def face_provenance_accepted(
     return True
 
 
-def _face_provenance_accepted(
-    track_model: str | None,
-    configured_model: str | None,
-    track_dim: int | None = None,
-) -> bool:
-    """Backward-compatible alias for :func:`face_provenance_accepted`."""
-
-    return face_provenance_accepted(track_model, configured_model, track_dim)
-
-
 def _overlaps(track: FaceTrack, turn: SpeakerTurn) -> bool:
     return (
         track.start_s <= float(cast(Any, turn.end_s))

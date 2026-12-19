@@ -77,6 +77,7 @@ from app.services.selection import (
     select_mixes,
     select_program,
 )
+from app.services.track_refs import SourceSnapshot
 from app.services.tracks import TrackService
 from app.services.workcache import (
     pinned_source_path,
@@ -106,31 +107,6 @@ class TranscribeOutcome:
     srt_cue_count: int
     backend: str
     duration_s: float
-
-
-@dataclass(frozen=True, slots=True)
-class _SourceRef:
-    """A plain copy of a source row kept after the read phase."""
-
-    id: UUID
-    kind: str
-    key: str
-    path: str
-    role: str
-    stream_index: int | None
-    sha256: str = ""
-
-    @classmethod
-    def of(cls, source: Any) -> _SourceRef:
-        return cls(
-            id=source.id,
-            kind=source.kind,
-            key=source.key,
-            path=source.path,
-            role=source.role,
-            stream_index=source.stream_index,
-            sha256=str(getattr(source, "sha256", "") or ""),
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,7 +382,7 @@ class TranscribeService(BaseService):
         self, episode_id: UUID
     ) -> tuple[
         Path,
-        list[_SourceRef],
+        list[SourceSnapshot],
         list[_TurnRef],
         str,
         tuple[str | None, str | None],
@@ -435,7 +411,7 @@ class TranscribeService(BaseService):
                 episode.transcript_sha256 or None,
                 episode.captions_sha256 or None,
             )
-            source_refs = [_SourceRef.of(source) for source in sources]
+            source_refs = [SourceSnapshot.of(source) for source in sources]
             turns = [
                 _TurnRef(
                     cluster=turn.cluster,

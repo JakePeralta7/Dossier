@@ -72,7 +72,6 @@ from app.media.probe import MediaError, probe_async
 from app.media.storage import sha256_file_async
 from app.models.edit_project import EditProjectRevision
 from app.models.episode import Episode
-from app.models.source import Source
 from app.repositories.episode import SourceRepository
 from app.repositories.person import SeatRepository
 from app.repositories.resource import ResourceRepository
@@ -95,6 +94,7 @@ from app.services.selection import (
     select_mixes,
     select_program,
 )
+from app.services.track_refs import SourceSnapshot
 from app.services.tracks import TrackService
 from app.services.workcache import (
     pin_resources,
@@ -129,38 +129,16 @@ class BuildOutcome:
     skipped_count: int
 
 
-@dataclass(frozen=True, slots=True)
-class _SourceRef:
-    """The plain copy of a source row kept after the read phase."""
+def _manifest_record(source: SourceSnapshot) -> dict[str, str]:
+    """Only dataset-relative paths and digests leave the service here."""
 
-    id: UUID
-    kind: str
-    key: str
-    path: str
-    role: str
-    sha256: str
-
-    @classmethod
-    def of(cls, source: Source) -> _SourceRef:
-        return cls(
-            id=source.id,
-            kind=source.kind,
-            key=source.key,
-            path=source.path,
-            role=source.role,
-            sha256=source.sha256,
-        )
-
-    def manifest_record(self) -> dict[str, str]:
-        """Only dataset-relative paths and digests leave the service here."""
-
-        return {
-            "id": str(self.id),
-            "kind": self.kind,
-            "key": self.key,
-            "path": self.path,
-            "sha256": self.sha256,
-        }
+    return {
+        "id": str(source.id),
+        "kind": source.kind,
+        "key": source.key,
+        "path": source.path,
+        "sha256": source.sha256,
+    }
 
 
 class EditBuildService(BaseService):
@@ -236,7 +214,7 @@ class EditBuildService(BaseService):
 
         # Copy every row value the build still needs, then release the read
         # transaction before the (potentially minutes-long) probe and CLI run.
-        source_refs = [_SourceRef.of(source) for source in sources]
+        source_refs = [SourceSnapshot.of(source) for source in sources]
         spans = [
             TurnSpan(
                 cluster=turn.cluster,
@@ -455,7 +433,7 @@ class EditBuildService(BaseService):
                     expected_head=None if head is None else head.head_revision,
                     manifest=inputs.build_manifest(
                         episode_id=str(episode_id),
-                        sources=[source.manifest_record() for source in source_refs],
+                        sources=[_manifest_record(source) for source in source_refs],
                         resources=selection.manifest_records(),
                         captions=caption_manifest,
                         qc=_qc_record(qc_result),
@@ -706,12 +684,12 @@ class EditBuildService(BaseService):
         self,
         plan: RoughCutPlan,
         *,
-        angles: Sequence[_SourceRef],
-        program: _SourceRef,
-        microphones: Sequence[_SourceRef],
-        mixes: Sequence[_SourceRef] = (),
+        angles: Sequence[SourceSnapshot],
+        program: SourceSnapshot,
+        microphones: Sequence[SourceSnapshot],
+        mixes: Sequence[SourceSnapshot] = (),
         probe_audio: bool,
-    ) -> tuple[tuple[tuple[str, _SourceRef], ...], str]:
+    ) -> tuple[tuple[tuple[str, SourceSnapshot], ...], str]:
         """The import set as ``(key, source)`` pairs plus the audio key.
 
         A program-mix source wins for every cut (a detected or synthesized
@@ -721,7 +699,7 @@ class EditBuildService(BaseService):
         than silently stealing its item.
         """
 
-        chosen: dict[str, _SourceRef] = {}
+        chosen: dict[str, SourceSnapshot] = {}
         for source in sorted(
             (*angles, *microphones, *mixes),
             key=lambda source: (source.kind != "angle", source.key, str(source.id)),
@@ -741,7 +719,7 @@ class EditBuildService(BaseService):
                 audio_key = f"audio:{audio_key}"
             chosen.setdefault(audio_key, audio)
 
-        imports: list[tuple[str, _SourceRef]] = []
+        imports: list[tuple[str, SourceSnapshot]] = []
         for key in [*plan.angles, audio_key]:
             if not key or any(existing == key for existing, _entry in imports):
                 continue

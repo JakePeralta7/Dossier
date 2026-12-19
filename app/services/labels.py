@@ -36,11 +36,9 @@ import hashlib
 import io
 import json
 import logging
-import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -66,7 +64,7 @@ from app.repositories.track import (
 )
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
-from app.services.exporting import canonical_digest, file_digest, publish_directory
+from app.services.exporting import canonical_digest
 from app.services.labels_render import (
     _clearance_rows,
     _faces_labels,
@@ -277,54 +275,6 @@ async def load_current_labels(store: ObjectStore, workspace_prefix: str) -> Curr
             raise InvalidOperationError(f"labels file {name} does not match its manifest digest")
         files[name] = data
     return CurrentLabels(generation=generation, manifest=manifest, files=files)
-
-
-def _write_files(
-    directory: Path,
-    bodies: dict[str, str],
-    manifest: dict[str, object],
-) -> None:
-    """Write the five-file label set into a temp tree and swap it in.
-
-    Unchanged data files are copied from the previous set so they keep their
-    mtime; ``manifest.json`` is always rebuilt because it carries the new
-    timestamp and hashes. A failure at any point removes the temp tree and
-    leaves the previous complete set in place.
-    """
-
-    temporary = directory.parent / f".{directory.name}.tmp-{uuid4().hex}"
-    try:
-        temporary.mkdir(parents=True, exist_ok=False)
-        if directory.is_dir():
-            for name in LABEL_FILES:
-                existing = directory / name
-                if existing.is_file():
-                    shutil.copy2(existing, temporary / name)
-        for name in LABEL_FILES:
-            _write_if_changed(temporary / name, bodies[name])
-        payload = {
-            **manifest,
-            "files": {name: file_digest(temporary / name) for name in LABEL_FILES},
-        }
-        (temporary / "manifest.json").write_text(
-            json.dumps(payload, sort_keys=True, indent=2) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-        publish_directory(temporary, directory)
-    except BaseException:
-        shutil.rmtree(temporary, ignore_errors=True)
-        raise
-
-
-def _write_if_changed(target: Path, body: str) -> None:
-    """Idempotent export: an unchanged file keeps its mtime."""
-
-    if target.is_file() and target.read_text(encoding="utf-8") == body:
-        return
-    temporary = target.with_suffix(target.suffix + ".tmp")
-    temporary.write_text(body, encoding="utf-8", newline="\n")
-    temporary.replace(target)
 
 
 async def _noop_progress(_value: float, _message: str) -> None:
