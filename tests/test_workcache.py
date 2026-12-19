@@ -330,7 +330,8 @@ async def test_unpin_on_cancellation(bucket: CountingStore, cache: WorkingSetCac
     with anyio.CancelScope() as scope:
         async with anyio.create_task_group() as group:
             group.start_soon(hold)
-            await entered.wait()
+            with anyio.fail_after(30):
+                await entered.wait()
             scope.cancel()
     assert cache.pinned_paths() == frozenset()
     assert cache.path_for("datasets/a.mp4").is_file()
