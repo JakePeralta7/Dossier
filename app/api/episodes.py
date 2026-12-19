@@ -32,6 +32,7 @@ from app.api.schemas.episodes import (
 )
 from app.api.schemas.errors import errors
 from app.api.schemas.jobs import JobOut
+from app.core.enums import EpisodeStatus
 from app.media.storage import UploadItem
 from app.models.episode import Episode
 from app.models.job import Job
@@ -290,7 +291,7 @@ async def _enqueue_analysis(
     job. Production always has the pool.
     """
 
-    if episode.status != "ready":
+    if episode.status != EpisodeStatus.READY:
         return None
     pool = getattr(request.app.state, "arq_pool", None)
     if pool is None:

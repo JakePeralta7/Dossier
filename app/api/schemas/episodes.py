@@ -10,6 +10,7 @@ from pydantic import Field
 
 from app.api.schemas.common import APIModel
 from app.core.enums import EpisodeStatus
+from app.core.enums import SourceKind as CoreSourceKind
 from app.services.episode_dtos import EpisodeDetailDTO, EpisodeDTO, SourceDTO
 
 
@@ -40,7 +41,7 @@ class EpisodeSeasonUpdate(APIModel):
 class SourceKindUpdate(APIModel):
     """Operator override of the ingest classifier's mic/program-mix verdict."""
 
-    kind: Literal["mic", "mixed"]
+    kind: Literal[CoreSourceKind.MIC, CoreSourceKind.MIXED]
 
 
 class SourceOut(APIModel):

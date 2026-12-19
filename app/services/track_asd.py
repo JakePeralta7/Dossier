@@ -20,6 +20,7 @@ from uuid import UUID
 import numpy as np
 
 from app.config import settings
+from app.core.enums import SourceKind
 from app.core.exceptions import (
     InvalidOperationError,
 )
@@ -579,7 +580,7 @@ class TrackAsd:
         tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode.id)
         root, prefix = await self._workspace_ref(episode, sources)
         angles = sorted(
-            (_SourceRef.of(source) for source in sources if source.kind == "angle"),
+            (_SourceRef.of(source) for source in sources if source.kind == SourceKind.ANGLE),
             key=lambda source: source.key,
         )
         track_refs = [_TrackRef.of(track) for track in tracks]
@@ -1024,7 +1025,7 @@ class TrackAsd:
         episode = await self._reads._episode(episode_id)
         sources = await self._reads._sources(episode.id)
         angles = sorted(
-            (source for source in sources if source.kind == "angle"),
+            (source for source in sources if source.kind == SourceKind.ANGLE),
             key=lambda source: source.key,
         )
         if not angles:

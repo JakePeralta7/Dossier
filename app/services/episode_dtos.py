@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from app.core.enums import SourceKind
 from app.models.episode import Episode
 from app.models.source import Source
 
@@ -19,7 +20,7 @@ from app.models.source import Source
 @dataclass(frozen=True, slots=True)
 class SourceDTO:
     id: UUID
-    kind: str
+    kind: SourceKind
     key: str
     path: str
     role: str

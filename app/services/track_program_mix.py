@@ -19,6 +19,7 @@ import anyio
 import numpy as np
 from sqlalchemy.exc import IntegrityError
 
+from app.core.enums import SourceKind
 from app.models.episode import Episode
 from app.models.source import Source
 from app.repositories.episode import SourceRepository
@@ -117,7 +118,7 @@ class TrackProgramMix:
 
         episode = await self._reads._episode(episode_id)
         sources = await self._reads._sources(episode.id)
-        existing_mix = next((source for source in sources if source.kind == "mixed"), None)
+        existing_mix = next((source for source in sources if source.kind == SourceKind.MIXED), None)
         if existing_mix is not None:
             # The row is written only after a successful PUT, but an object can
             # still disappear (a partial failure, an operator deleting the key,
@@ -136,7 +137,7 @@ class TrackProgramMix:
                 await self._uow.session.delete(existing_mix)
                 await self._uow.session.flush()
             sources = await self._reads._sources(episode.id)
-        microphones = [source for source in sources if source.kind == "mic"]
+        microphones = [source for source in sources if source.kind == SourceKind.MIC]
         if len(microphones) < 2:
             return None
         root, prefix = await self._workspace_ref(episode, sources)
@@ -187,7 +188,7 @@ class TrackProgramMix:
                 row = await self._uow.repo(SourceRepository).add(
                     Source(
                         episode_id=episode.id,
-                        kind="mixed",
+                        kind=SourceKind.MIXED,
                         key="program-mix",
                         path=f"{workspace_relative(prefix)}/{relative}",
                         sha256=result.sha256,
@@ -199,5 +200,5 @@ class TrackProgramMix:
             # A concurrent analysis/transcription won the insert; its row is
             # the same artifact.
             existing = await self._reads._sources(episode.id)
-            return next((source for source in existing if source.kind == "mixed"), None)
+            return next((source for source in existing if source.kind == SourceKind.MIXED), None)
         return row
