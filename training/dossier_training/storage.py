@@ -36,12 +36,13 @@ from typing import Any
 import psycopg
 from cryptography.fernet import Fernet, InvalidToken
 
+from .defaults import DEFAULT_DATABASE_URL
+
 DATASETS_PREFIX = "datasets"
 MODELS_PREFIX = "models"
 RUNS_PREFIX = "runs"
 _CHUNK = 1024 * 1024
 
-DEFAULT_DATABASE_URL = "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
 DEFAULT_CONFIG_DIR = Path("/config")
 _S3_KEYS = (
     "s3_endpoint_url",
