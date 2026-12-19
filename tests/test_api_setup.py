@@ -889,7 +889,7 @@ async def test_complete_without_settings_key_fails_closed_coded(
     ("key_value", "expected_code"),
     [
         ("", "settings_key_missing"),
-        ("wrong-key-0123456789abcdef0123456789abcdef", "settings_secret_unreadable"),
+        ("test-wrong-settings-key-cccccccccccc", "settings_secret_unreadable"),
     ],
 )
 async def test_complete_unreadable_stored_secret_returns_coded_error(

@@ -151,7 +151,7 @@ async def test_missing_settings_key_fails_secret_writes_and_reads_closed(
 
     wrong_cfg = _cfg(
         tmp_path,
-        settings_key="wrong-key-0123456789abcdef0123456789abcdef",
+        settings_key="test-wrong-settings-key-cccccccccccc",
     )
     wrong_service = SettingsStoreService(uow, config=wrong_cfg)
     wrong = await wrong_service.current_snapshot(wrong_cfg, force=True)

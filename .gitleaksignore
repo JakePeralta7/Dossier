@@ -5,3 +5,20 @@
 # output (app/edit/token.py) - hex-only and differently shaped.
 # Verified by inspection in DT4; mirrors Ampy3's .gitleaksignore precedent.
 61ce572cb642ba04a92ebcc02ad881b70a9bc8ea:tests/test_logging.py:generic-api-key:18
+
+# Known false positives (generic-api-key), verified by inspection in the
+# 2026-12-19 CI triage of run 50448046234. These are synthetic test fixtures
+# or prose, not credential material: Dossier settings keys are arbitrary
+# operator-supplied text (>=32 chars, app/config.py) hashed into a Fernet key
+# (app/core/settings_crypto.py), and the flagged strings are only used as
+# round-trip/wrong-key fixtures or as a docstring sentence. These
+# fingerprints cover the historical commits, which a history scan still
+# reports even after the current fixtures were rewritten to low-entropy
+# placeholders where safe.
+786074f635dc76586a9ae953cd3f088aaa934649:tests/test_log_redaction.py:generic-api-key:34
+76a8fe4b036e92e89e9943f555eb4379db57696b:tests/test_editor_handoff.py:generic-api-key:82
+df5d6590b4327b3cd4afbafd2f624d34275e09e2:app/services/settings_store.py:generic-api-key:296
+df5d6590b4327b3cd4afbafd2f624d34275e09e2:tests/test_config.py:generic-api-key:529
+df5d6590b4327b3cd4afbafd2f624d34275e09e2:tests/test_config.py:generic-api-key:543
+df5d6590b4327b3cd4afbafd2f624d34275e09e2:tests/test_training_storage.py:generic-api-key:662
+df5d6590b4327b3cd4afbafd2f624d34275e09e2:tests/test_settings_store.py:generic-api-key:154

@@ -291,7 +291,8 @@ class SettingsStoreService(BaseService):
     ) -> PersistedSnapshot:
         """Atomically validate and persist settings/secrets/setup marker.
 
-        Secret semantics: omitted/blank keeps, None clears, non-empty replaces.
+        An omitted or blank secret keeps the stored value; None clears it;
+        a non-empty value replaces it.
         Bumps the global revision and refreshes the live snapshot afterwards.
         """
 
