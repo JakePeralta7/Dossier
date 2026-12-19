@@ -102,16 +102,22 @@ async def _status_payload(runtime: RuntimeSettings) -> dict:
 
 
 def _problem_response(request: Request, problem: SetupProblem) -> JSONResponse:
-    body: dict = problem_payload(
+    code = problem.code or ("ValidationError" if problem.status_code == 422 else "HTTPError")
+    errors = (
+        [
+            {"field": field, "code": code, "detail": message}
+            for field, message in problem.fields.items()
+        ]
+        if problem.fields
+        else None
+    )
+    body = problem_payload(
         status=problem.status_code,
-        code="ValidationError" if problem.status_code == 422 else "HTTPError",
+        code=code,
         detail=problem.detail,
         instance=request.url.path,
-        fields=problem.fields or None,
+        errors=errors,
     )
-    # Additive legacy key kept for the setup wizard's error_code consumers.
-    if problem.error_code is not None:
-        body["error_code"] = problem.error_code
     return JSONResponse(
         status_code=problem.status_code, content=body, media_type=PROBLEM_MEDIA_TYPE
     )
@@ -205,7 +211,7 @@ async def download_models(
             SetupProblem(
                 422,
                 f"model download failed ({exc.code})",
-                error_code=exc.code,
+                code=exc.code,
             ),
         )
     return SetupStatusOut.model_validate(await _status_payload(runtime))

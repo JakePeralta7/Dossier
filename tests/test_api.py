@@ -107,9 +107,9 @@ async def test_validation_errors_use_the_canonical_envelope(client: AsyncClient)
     assert error.status == 422
     assert error.instance == "/api/shows"
     assert error.request_id == "corr-validation"
-    # The legacy map stays additive while canonical errors are authoritative.
-    assert error.fields and error.errors
-    assert {item.field for item in error.errors} == set(error.fields)
+    # Field-level failures are canonical entries only.
+    assert error.errors
+    assert {item.field for item in error.errors} == {"name"}
 
 
 async def test_person_and_episode_routes(client: AsyncClient) -> None:
@@ -285,7 +285,7 @@ async def test_split_route(client: AsyncClient, uow: UnitOfWork) -> None:
 async def test_domain_failures_use_the_error_contract(client: AsyncClient) -> None:
     missing = await client.get(f"/api/shows/{MISSING_ID}")
     not_found = assert_error(missing, 404, "NotFoundError")
-    assert not_found.fields is None
+    assert not_found.errors is None
 
     created = await client.post("/api/shows", json={"name": "Contract Show"})
     assert created.status_code == 201
@@ -300,17 +300,17 @@ async def test_http_exceptions_use_the_error_contract(client: AsyncClient) -> No
     assert_error(response, 404, "HTTPError")
 
 
-async def test_validation_errors_flatten_to_fields(client: AsyncClient) -> None:
+async def test_validation_errors_flatten_to_canonical_entries(client: AsyncClient) -> None:
     response = await client.post("/api/shows", json={"name": ""})
 
     error = assert_error(response, 422, "ValidationError")
-    assert error.fields is not None
-    assert error.fields["name"]
+    assert error.errors is not None
+    assert {item.field for item in error.errors} == {"name"}
 
     query = await client.get("/api/shows", params={"limit": 0})
     query_error = assert_error(query, 422, "ValidationError")
-    assert query_error.fields is not None
-    assert set(query_error.fields) == {"limit"}
+    assert query_error.errors is not None
+    assert {item.field for item in query_error.errors} == {"limit"}
 
 
 async def test_nested_validation_errors_use_dotted_keys(client: AsyncClient) -> None:
@@ -320,8 +320,8 @@ async def test_nested_validation_errors_use_dotted_keys(client: AsyncClient) -> 
     )
 
     error = assert_error(response, 422, "ValidationError")
-    assert error.fields is not None
-    assert set(error.fields) == {"turn_ids.0"}
+    assert error.errors is not None
+    assert {item.field for item in error.errors} == {"turn_ids.0"}
 
 
 async def test_unsatisfiable_range_uses_the_error_contract(
@@ -405,7 +405,7 @@ def test_canonical_error_envelope_contract_table() -> None:
         Path(__file__).resolve().parents[1]
         / "web"
         / "src"
-        / "api"
+        / "test"
         / "error-envelopes.contract.json"
     )
     table = json.loads(table_path.read_text(encoding="utf-8"))
@@ -418,9 +418,8 @@ def test_canonical_error_envelope_contract_table() -> None:
         assert error.title
         assert error.instance
         assert error.request_id
-        if error.fields:
-            assert error.errors
-            assert {item.field for item in error.errors} == set(error.fields)
+        if error.errors:
+            assert all(item.field and item.code and item.detail for item in error.errors)
 
 
 def test_error_responses_are_documented() -> None:

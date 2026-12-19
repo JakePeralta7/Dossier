@@ -108,10 +108,10 @@ export interface paths {
          * @description Post-setup read-only operator facts for the Settings page.
          *
          *     Backend selection, effective matching thresholds, ASD/voice tuning and
-         *     path/limit facts from the live settings. Secret-free by construction:
-         *     no credential values, no secret-file paths or contents. Calibrated
-         *     model thresholds, when present, override the settings-layer values
-         *     shown here at match time and are surfaced in Identity review.
+         *     path/limit facts from this request's settings snapshot. Secret-free by
+         *     construction: no credential values, no secret-file paths or contents.
+         *     Calibrated model thresholds, when present, override the settings-layer
+         *     values shown here at match time and are surfaced in Identity review.
          */
         get: operations["operator_settings_api_settings_operator_get"];
         put?: never;
@@ -2470,11 +2470,7 @@ export interface components {
          *       exception's class name, ``ValidationError``, ``HTTPError`` or
          *       ``InternalError``).
          *     - ``request_id``: the request's correlation id when one is bound.
-         *     - ``errors``: field-level failures (validation only).
-         *
-         *     ``fields`` is the legacy field map kept additively for existing
-         *     consumers; it is deprecated in favour of ``errors`` and will be
-         *     removed in a later release.
+         *     - ``errors``: field-level failures (validation and settings errors).
          */
         ErrorOut: {
             /**
@@ -2496,10 +2492,6 @@ export interface components {
             request_id?: string | null;
             /** Errors */
             errors?: components["schemas"]["FieldErrorOut"][] | null;
-            /** Fields */
-            fields?: {
-                [key: string]: string;
-            } | null;
         };
         /** EvidenceCandidateOut */
         EvidenceCandidateOut: {

@@ -341,11 +341,14 @@ describe("api client F2 contract (fake fetch)", () => {
     expect(apiError.body).toEqual(body);
   });
 
-  it("dual-reads flattened fields, keeping fields precedence for the message", async () => {
+  it("reads canonical field errors and keeps them in the message", async () => {
     const body = {
       code: "ValidationError",
       detail: "request validation failed",
-      fields: { name: "is required", title: "is too short" },
+      errors: [
+        { field: "name", code: "missing", detail: "is required" },
+        { field: "title", code: "string_too_short", detail: "is too short" },
+      ],
     };
     fetchMock.mockResolvedValue(fakeResponse(422, JSON.stringify(body)));
 

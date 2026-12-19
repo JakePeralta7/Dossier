@@ -10148,20 +10148,6 @@
               }
             ],
             "title": "Errors"
-          },
-          "fields": {
-            "anyOf": [
-              {
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Fields"
           }
         },
         "additionalProperties": false,
@@ -10173,7 +10159,7 @@
           "code"
         ],
         "title": "ErrorOut",
-        "description": "One error shape for every failing API response.\n\nCanonical RFC 9457 members (``type``/``title``/``status``/``detail``/\n``instance``) are authoritative, plus:\n\n- ``code``: a stable machine-readable identifier (the domain\n  exception's class name, ``ValidationError``, ``HTTPError`` or\n  ``InternalError``).\n- ``request_id``: the request's correlation id when one is bound.\n- ``errors``: field-level failures (validation only).\n\n``fields`` is the legacy field map kept additively for existing\nconsumers; it is deprecated in favour of ``errors`` and will be\nremoved in a later release."
+        "description": "One error shape for every failing API response.\n\nCanonical RFC 9457 members (``type``/``title``/``status``/``detail``/\n``instance``) are authoritative, plus:\n\n- ``code``: a stable machine-readable identifier (the domain\n  exception's class name, ``ValidationError``, ``HTTPError`` or\n  ``InternalError``).\n- ``request_id``: the request's correlation id when one is bound.\n- ``errors``: field-level failures (validation and settings errors)."
       },
       "EvidenceCandidateOut": {
         "properties": {

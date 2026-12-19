@@ -168,11 +168,10 @@ def test_rendered_envelope(error: SettingsStoreError, status: int, code: str, de
     assert body["status"] == status
     assert body["code"] == code
     assert body["detail"] == detail
+    assert "fields" not in body
     if isinstance(error, SettingsValidationError):
-        assert body["fields"] == error.fields
-        assert body["errors"]
+        assert {item["field"]: item["detail"] for item in body["errors"]} == error.fields
     else:
-        assert "fields" not in body
         assert "errors" not in body
 
 
@@ -181,7 +180,11 @@ def test_validation_fields_are_normalized_for_the_envelope() -> None:
         {"s3_access_key.list.0": "bad access key", "unknown.list.0": "also bad"}
     )
     body = json.loads(_settings_error_response(_request(), error).body)
-    assert body["fields"] == {"s3_access_key": "bad access key", "unknown.list.0": "also bad"}
+    assert {item["field"]: item["detail"] for item in body["errors"]} == {
+        "s3_access_key": "bad access key",
+        "unknown.list.0": "also bad",
+    }
+    assert {item["code"] for item in body["errors"]} == {"ValidationError"}
 
 
 def test_handler_is_one_generic_problem_response() -> None:

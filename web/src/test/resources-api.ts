@@ -56,7 +56,10 @@ function parseMetadata(value: FormDataEntryValue | null): Record<string, unknown
 // owned by the backend API tests, and web tests assert that an error surfaced
 // (alert role), not this copy.
 function errorResponse(status: number, code: string, detail: string) {
-  return HttpResponse.json({ code, detail, fields: null }, { status });
+  return HttpResponse.json(
+    { type: "about:blank", title: detail, status, detail, code, instance: "/api" },
+    { status },
+  );
 }
 
 export interface ResourcesApiState {

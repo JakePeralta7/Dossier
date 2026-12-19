@@ -1,6 +1,6 @@
 import { parseApiErrorBody } from "@jakeperalta7/ui-components/lib/http";
 import { describe, expect, it } from "vitest";
-import envelopesTable from "./error-envelopes.contract.json";
+import envelopesTable from "../test/error-envelopes.contract.json";
 import { ApiError, errorMessage, operatorMessage } from "./errors";
 
 interface EnvelopeBody {
@@ -12,7 +12,6 @@ interface EnvelopeBody {
   code: string;
   request_id?: string;
   errors?: { field: string; code: string; detail: string }[];
-  fields?: Record<string, string>;
 }
 
 // The same table is validated by tests/test_api.py against ErrorOut.
@@ -120,9 +119,17 @@ describe("errorMessage", () => {
     expect(result).not.toContain("voiceprints.json");
   });
 
-  it("sanitises per-field messages without jargon", () => {
+  it("sanitises canonical per-field messages without jargon", () => {
     const result = errorMessage(
-      { fields: { voiceprint: "no voiceprint for cluster 'mic:host'; run embed_voices first" } },
+      {
+        errors: [
+          {
+            field: "voiceprint",
+            code: "invalid",
+            detail: "no voiceprint for cluster 'mic:host'; run embed_voices first",
+          },
+        ],
+      },
       "fallback",
     );
     expect(result).toMatch(/not run yet/);
@@ -141,11 +148,14 @@ describe("shared ApiError normalization", () => {
     expect(parseApiErrorBody({}, { status: 400 })).toBeInstanceOf(ApiError);
   });
 
-  it("normalizes the house envelope into code/detail/fields", () => {
+  it("normalizes the canonical envelope into code/detail/fields", () => {
     const body = {
-      code: "ValidationError",
+      type: "about:blank",
+      title: "Unprocessable Content",
+      status: 422,
       detail: "request validation failed",
-      fields: { name: "is required" },
+      code: "ValidationError",
+      errors: [{ field: "name", code: "missing", detail: "is required" }],
     };
     const error = parseApiErrorBody(body, { status: 422 });
     expect(error.status).toBe(422);
@@ -184,22 +194,20 @@ describe("shared ApiError normalization", () => {
     expect(error.fields.name).toContain("Field required");
   });
 
-  it("prefers canonical field errors, then legacy fields, then detail and title", () => {
+  it("prefers canonical field errors, then detail and title", () => {
     const canonical = {
       title: "Unprocessable Entity",
       detail: "request validation failed",
       errors: [{ field: "name", code: "missing", detail: "Field required" }],
     };
     expect(errorMessage(canonical, "fallback")).toBe("Field required");
-    expect(
-      errorMessage({ detail: "request validation failed", fields: { name: "is required" } }, "f"),
-    ).toBe("is required");
     expect(errorMessage({ detail: "job not found" }, "fallback")).toBe("job not found");
     expect(errorMessage({ title: "Not Found" }, "fallback")).toBe("Not Found");
   });
 
-  it("still accepts a bare legacy message and the fallback", () => {
-    expect(errorMessage({ message: "boom" }, "fallback")).toBe("boom");
+  it("falls back for legacy-only and non-object bodies", () => {
+    expect(errorMessage({ fields: { name: "is required" } }, "fallback")).toBe("fallback");
+    expect(errorMessage({ message: "boom" }, "fallback")).toBe("fallback");
     expect(errorMessage("bare text", "fallback")).toBe("fallback");
   });
 });
@@ -217,8 +225,5 @@ describe("shared canonical envelope table", () => {
     expect(error.detail).toBe(body.detail);
     expect(error.requestId).toBe(body.request_id);
     if (body.errors) expect(error.errors).toEqual(expect.arrayContaining(body.errors));
-    for (const [field, detail] of Object.entries(body.fields ?? {})) {
-      expect(error.fields[field]).toContain(detail);
-    }
   });
 });
