@@ -7,6 +7,13 @@ through a unit of work, decrypt secrets, validate values through the complete
 loaders (tools, storage factories, training) read the same tables through
 ``app.core.settings_sync``.
 
+Two layers stay distinct. The immutable *bootstrap* layer is the
+``BOOTSTRAP_ONLY_FIELDS`` subset of the environment/init configuration
+(DSN, Valkey URL, encryption key, pool wiring, bind, per-worker queue). The
+*versioned runtime snapshot* is :class:`PersistedSnapshot` (a PostgreSQL
+revision); :class:`RuntimeSettings` pairs both so one reader resolves every
+value from one revision without re-reading the mutable singleton.
+
 Precedence is explicit init kwargs > persisted PostgreSQL values > defaults.
 The effective model is reconstructed through normal Settings validation so
 model-path defaults rebase on ``models_dir`` and clearing restores defaults.
@@ -108,6 +115,99 @@ def mark_legacy_import_attempted() -> None:
     global _legacy_import_attempted
     with _cache_lock:
         _legacy_import_attempted = True
+
+
+def bootstrap_identity(config: Settings | None = None) -> tuple[Any, ...]:
+    """Hashable identity of the bootstrap layer (no secret material).
+
+    Secret values contribute only their hash, so a cache keyed by this tuple
+    can be compared and logged safely; paths compare by their string form.
+    """
+
+    source = config if config is not None else settings
+    parts: list[Any] = []
+    for name in sorted(BOOTSTRAP_ONLY_FIELDS):
+        value = getattr(source, name)
+        if isinstance(value, SecretStr):
+            value = hash(value.get_secret_value())
+        elif isinstance(value, Path):
+            value = str(value)
+        parts.append((name, value))
+    return tuple(parts)
+
+
+def bootstrap_settings(config: Settings | None = None) -> Settings:
+    """The immutable bootstrap layer: ``BOOTSTRAP_ONLY_FIELDS`` only.
+
+    Persisted fields stay at their code defaults; the versioned overlay is
+    applied on top by :class:`RuntimeSettings`. Rebuilding through
+    ``Settings`` keeps every validator (password-file completion, path
+    types) in force. Build it once per process/app and reuse it; cache it
+    against :func:`bootstrap_identity` so changed bootstrap values (tests,
+    reconfiguration) invalidate the cache without re-reading password files
+    on every request.
+    """
+
+    source = config if config is not None else settings
+    return Settings(
+        _env_file=None,
+        **{name: getattr(source, name) for name in sorted(BOOTSTRAP_ONLY_FIELDS)},
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeSettings:
+    """One consistent, versioned view of the runtime settings.
+
+    ``bootstrap`` is the immutable process configuration; ``snapshot`` is the
+    versioned PostgreSQL overlay. Readers resolve values through :meth:`get`
+    (or :meth:`effective`) instead of re-reading the mutable module
+    singleton, so one request/task sees one revision even when another task
+    applies a newer snapshot concurrently.
+    """
+
+    bootstrap: Settings
+    snapshot: PersistedSnapshot = field(default_factory=PersistedSnapshot)
+    _effective: Settings | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def revision(self) -> int:
+        return self.snapshot.revision
+
+    @property
+    def setup_complete(self) -> bool:
+        return self.snapshot.setup_complete
+
+    def secret_error(self, name: str) -> str | None:
+        """Coded decrypt error for a stored secret, if that key failed."""
+        return self.snapshot.secret_errors.get(name)
+
+    def effective(self) -> Settings:
+        """The validated ``Settings`` for this snapshot (bootstrap pinned)."""
+        cached = self._effective
+        if cached is None:
+            cached = build_effective_settings(
+                self.snapshot.values,
+                base=self.bootstrap,
+                secrets=self.snapshot.secrets,
+            )
+            object.__setattr__(self, "_effective", cached)
+        return cached
+
+    def get(self, name: str) -> Any:
+        """One effective value from this snapshot (lists copied)."""
+        value = getattr(self.effective(), name)
+        return list(value) if isinstance(value, list) else value
+
+
+def current_runtime_settings(config: Settings | None = None) -> RuntimeSettings:
+    """The latest published runtime view for ``config`` (empty before a read)."""
+
+    source = config if config is not None else settings
+    return RuntimeSettings(
+        bootstrap=bootstrap_settings(source),
+        snapshot=cached_snapshot_for(source) or PersistedSnapshot(),
+    )
 
 
 def _validation_fields(exc: ValidationError) -> dict[str, str]:
@@ -498,11 +598,15 @@ def reset_runtime_settings_state() -> None:
 
 __all__ = [
     "PersistedSnapshot",
+    "RuntimeSettings",
     "StoredSecret",
     "apply_snapshot_to_settings",
+    "bootstrap_identity",
+    "bootstrap_settings",
     "assemble_snapshot",
     "coerce_marker",
     "build_effective_settings",
+    "current_runtime_settings",
     "cache_identity",
     "cache_is_initialized_for",
     "cached_snapshot_for",

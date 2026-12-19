@@ -179,6 +179,17 @@ async def test_settings_registry_covers_every_persisted_field_with_accurate_meta
         assert SETTING_FIELDS[key].restart_processes == ()
 
 
+async def test_get_settings_publishes_the_request_scoped_runtime(
+    client: AsyncClient,
+) -> None:
+    response = await _get(client)
+
+    assert response.status_code == 200, response.text
+    runtime = app.state.settings_runtime
+    assert runtime.revision == response.json()["revision"]
+    assert runtime.setup_complete is True
+
+
 async def test_get_settings_shape_metadata_values_revision_and_etag(
     client: AsyncClient,
 ) -> None:

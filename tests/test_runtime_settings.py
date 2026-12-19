@@ -1,0 +1,148 @@
+"""Runtime settings view: bootstrap layer, versioned snapshot, request scope.
+
+One ``RuntimeSettings`` pairs the immutable bootstrap configuration with a
+versioned PostgreSQL snapshot so a reader sees one revision for a whole
+request; the middleware publishes it into the ASGI scope and app state and
+the dependency reads it back. Two app instances in one process keep separate
+published views. No database is required here (runs with ``--noconftest``).
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from pydantic import SecretStr
+
+from app.api.deps import get_runtime_settings
+from app.api.middleware import publish_runtime_settings
+from app.config import BOOTSTRAP_ONLY_FIELDS, Settings
+from app.core.settings_runtime import (
+    PersistedSnapshot,
+    RuntimeSettings,
+    apply_snapshot_to_settings,
+    bootstrap_identity,
+    bootstrap_settings,
+    current_runtime_settings,
+    reset_runtime_settings_state,
+)
+
+
+def _fresh(**kwargs: Any) -> Settings:
+    return Settings(_env_file=None, **kwargs)
+
+
+# ------------------------------------------------------------ bootstrap layer
+
+
+def test_bootstrap_layer_is_the_bootstrap_allowlist_only(tmp_path: Path) -> None:
+    cfg = _fresh(config_dir=tmp_path, s3_bucket="live-bucket", match_floor=0.9)
+
+    bootstrap = bootstrap_settings(cfg)
+
+    for name in BOOTSTRAP_ONLY_FIELDS:
+        assert getattr(bootstrap, name) == getattr(cfg, name), name
+    # Persisted values never leak into the bootstrap layer: code defaults.
+    assert bootstrap.s3_bucket == ""
+    assert bootstrap.match_floor == pytest.approx(0.65)
+    assert bootstrap != cfg
+
+
+def test_bootstrap_identity_never_carries_secret_material(tmp_path: Path) -> None:
+    secret = "k" * 40
+    identity = bootstrap_identity(_fresh(config_dir=tmp_path, settings_key=secret))
+
+    assert all(secret not in repr(part) for part in identity)
+    assert identity == bootstrap_identity(_fresh(config_dir=tmp_path, settings_key=secret))
+    assert identity != bootstrap_identity(_fresh(config_dir=tmp_path, settings_key="m" * 40))
+
+
+# ------------------------------------------------------- versioned runtime view
+
+
+def test_runtime_view_resolves_snapshot_values_and_rebases_paths() -> None:
+    snapshot = PersistedSnapshot(
+        revision=4,
+        values={"match_floor": 0.72, "models_dir": Path("/srv/models")},
+        setup_completed_at=datetime(2026, 12, 16, tzinfo=UTC),
+    )
+    runtime = RuntimeSettings(bootstrap=bootstrap_settings(_fresh()), snapshot=snapshot)
+
+    assert runtime.revision == 4
+    assert runtime.setup_complete is True
+    assert runtime.get("match_floor") == pytest.approx(0.72)
+    # Model-path defaults follow the persisted models_dir, as the live applier does.
+    assert runtime.get("face_model_path") == _fresh(models_dir=Path("/srv/models")).face_model_path
+
+
+def test_runtime_view_is_a_stable_version_across_later_applies() -> None:
+    reset_runtime_settings_state()
+    try:
+        first = RuntimeSettings(
+            bootstrap=bootstrap_settings(_fresh()),
+            snapshot=PersistedSnapshot(revision=1, values={"match_floor": 0.7}),
+        )
+        apply_snapshot_to_settings(PersistedSnapshot(revision=2, values={"match_floor": 0.8}))
+
+        assert first.revision == 1
+        assert first.get("match_floor") == pytest.approx(0.7)
+        current = current_runtime_settings()
+        assert current.revision == 2
+        assert current.get("match_floor") == pytest.approx(0.8)
+    finally:
+        reset_runtime_settings_state()
+
+
+def test_secret_failure_is_fail_closed_in_the_view() -> None:
+    runtime = RuntimeSettings(
+        bootstrap=bootstrap_settings(_fresh()),
+        snapshot=PersistedSnapshot(
+            secret_keys=frozenset({"s3_access_key"}),
+            secret_errors={"s3_access_key": "settings_key_missing"},
+        ),
+    )
+
+    assert runtime.get("s3_access_key") == SecretStr("")
+    assert runtime.secret_error("s3_access_key") == "settings_key_missing"
+    assert runtime.secret_error("s3_secret_key") is None
+
+
+# ------------------------------------------------------------- request scope
+
+
+def test_publish_is_request_and_app_scoped() -> None:
+    app_a = SimpleNamespace(state=SimpleNamespace())
+    app_b = SimpleNamespace(state=SimpleNamespace())
+    scope_a: dict[str, Any] = {"type": "http", "app": app_a, "state": {}}
+    scope_b: dict[str, Any] = {"type": "http", "app": app_b, "state": {}}
+    runtime_a = publish_runtime_settings(
+        scope_a, PersistedSnapshot(revision=3, values={"match_floor": 0.7})
+    )
+    runtime_b = publish_runtime_settings(
+        scope_b, PersistedSnapshot(revision=9, values={"match_floor": 0.9})
+    )
+
+    assert runtime_a.revision == 3
+    assert runtime_b.revision == 9
+    assert app_a.state.settings_runtime is runtime_a
+    assert app_b.state.settings_runtime is runtime_b
+    assert scope_a["state"]["settings_revision"] == 3
+    assert scope_b["state"]["settings_revision"] == 9
+    assert runtime_a.get("match_floor") == pytest.approx(0.7)
+    assert runtime_b.get("match_floor") == pytest.approx(0.9)
+
+
+def test_dependency_reads_the_request_snapshot_and_falls_back() -> None:
+    runtime = RuntimeSettings(
+        bootstrap=bootstrap_settings(_fresh()),
+        snapshot=PersistedSnapshot(revision=5),
+    )
+    request = SimpleNamespace(state=SimpleNamespace(settings_runtime=runtime))
+
+    assert get_runtime_settings(request) is runtime
+
+    fallback = get_runtime_settings(SimpleNamespace(state=SimpleNamespace()))
+    assert isinstance(fallback, RuntimeSettings)
