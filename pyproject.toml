@@ -37,6 +37,7 @@ dependencies = [
   # extra) calls av.open(metadata_errors="ignore"), which av 19 removed
   # (av 18 still accepts it and has a cp314 wheel).
   "av>=11,<19",
+  "authlib==1.9.12",
 ]
 
 [project.optional-dependencies]
@@ -154,6 +155,12 @@ exclude = [
   "training/dossier_training/(asd|voice)/vendor/",
   "training[/\\\\]dossier_training[/\\\\](asd|voice)[/\\\\]vendor[/\\\\]",
 ]
+
+# Authlib ships no type stubs or py.typed marker; the OIDC module keeps its
+# public contract typed and confines Authlib objects behind thin helpers.
+[[tool.mypy.overrides]]
+module = "authlib.*"
+ignore_missing_imports = true
 
 # The worker-only inference libraries are intentionally absent from the base
 # environment; mypy should not require stubs for code it never sees. boto3

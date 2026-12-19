@@ -23,10 +23,12 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl
 
+import httpx
 import pytest
 from joserfc import jwt as jose_jwt
-from joserfc.jwk import RSAKey
+from joserfc.jwk import OctKey, RSAKey
 
 from app.core import oidc
 
@@ -138,25 +140,23 @@ class FakeResponse:
 
 
 class FakeClient:
+    """In-memory provider behind Authlib's httpx transport seam."""
+
     def __init__(self, *, get_payload: Any = None, post_payload: Any = None) -> None:
         self.get_response = FakeResponse(get_payload)
         self.post_response = FakeResponse(post_payload)
-        self.get_calls: list[tuple[str, dict[str, str] | None]] = []
+        self.get_calls: list[tuple[str, str | None]] = []
         self.post_calls: list[tuple[str, Mapping[str, str] | None]] = []
 
-    async def __aenter__(self) -> FakeClient:
-        return self
-
-    async def __aexit__(self, *args: object) -> bool:
-        return False
-
-    async def get(self, url: str, headers: dict[str, str] | None = None) -> FakeResponse:
-        self.get_calls.append((url, headers))
-        return self.get_response
-
-    async def post(self, url: str, data: Mapping[str, str] | None = None) -> FakeResponse:
-        self.post_calls.append((url, data))
-        return self.post_response
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        data = dict(parse_qsl(request.content.decode("utf-8"))) if request.content else None
+        if request.method == "GET":
+            self.get_calls.append((str(request.url), request.headers.get("authorization")))
+            payload = self.get_response.payload
+        else:
+            self.post_calls.append((str(request.url), data))
+            payload = self.post_response.payload
+        return httpx.Response(200, json=payload)
 
 
 def _install_http(
@@ -166,7 +166,7 @@ def _install_http(
     post_payload: Any = None,
 ) -> FakeClient:
     client = FakeClient(get_payload=payload, post_payload=post_payload)
-    monkeypatch.setattr(oidc, "_make_http_client", lambda: client)
+    monkeypatch.setattr(oidc, "_make_transport", lambda: httpx.MockTransport(client.handle))
     return client
 
 
@@ -240,6 +240,91 @@ async def test_algorithm_allowlist_is_exactly_the_rs256_family(rsa_key: RSAKey) 
     lowercase_header = f"{_b64url_json({'alg': 'rs256'})}.payload.signature"
     with pytest.raises(oidc.InvalidIdTokenError, match="algorithm is not allowed"):
         await _validate(lowercase_header, _jwks(rsa_key))
+
+
+# --------------------------------------- G4b alg none / algorithm confusion
+
+
+def _unsigned_token(header: Mapping[str, Any], claims: Mapping[str, Any]) -> str:
+    """header.payload. with an empty signature, for alg none/missing cases."""
+
+    return f"{_b64url_json(header)}.{_b64url_json(claims)}."
+
+
+@pytest.mark.parametrize(
+    "header",
+    [{"alg": "none"}, {"kid": "conformance-key", "typ": "JWT"}],
+)
+async def test_alg_none_and_missing_alg_are_rejected(
+    rsa_key: RSAKey, header: dict[str, Any]
+) -> None:
+    # The RS* allowlist runs on the parsed header before any signature check.
+    with pytest.raises(oidc.InvalidIdTokenError, match="algorithm is not allowed"):
+        await _validate(_unsigned_token(header, _claims()), _jwks(rsa_key))
+
+
+async def test_hs256_alg_confusion_using_public_key_material_is_rejected(
+    rsa_key: RSAKey,
+) -> None:
+    # Classic algorithm confusion: sign HS256 with the RSA public key as the
+    # HMAC secret. The header allowlist rejects it before Authlib picks a
+    # verifier, so the token never reaches the issuer JWKS key.
+    public_material = json.dumps(rsa_key.as_dict(private=False))
+    confused = jose_jwt.encode(
+        {"alg": "HS256", "kid": "conformance-key"},
+        _claims(),
+        OctKey.import_key(public_material),
+    )
+    with pytest.raises(oidc.InvalidIdTokenError, match="algorithm is not allowed"):
+        await _validate(confused, _jwks(rsa_key))
+
+
+# ----------------------------------------------------------- G4c azp matrix
+
+
+@pytest.mark.parametrize(
+    ("overrides", "accepted"),
+    [
+        # Duplicate audiences still count as multiple audiences: azp needed.
+        ({"aud": [CLIENT_ID, CLIENT_ID]}, False),
+        ({"aud": [CLIENT_ID, CLIENT_ID], "azp": CLIENT_ID}, True),
+        # A present azp is checked even for a single audience.
+        ({"azp": CLIENT_ID}, True),
+        ({"azp": "other-client"}, False),
+        ({"azp": 123}, False),
+    ],
+)
+async def test_azp_matrix(rsa_key: RSAKey, overrides: dict[str, Any], accepted: bool) -> None:
+    token = _sign(_claims(**overrides), key=rsa_key)
+    if accepted:
+        assert (await _validate(token, _jwks(rsa_key)))["sub"] == "user-123"
+    else:
+        with pytest.raises(oidc.InvalidIdTokenError, match="azp mismatch"):
+            await _validate(token, _jwks(rsa_key))
+
+
+# ------------------------------------------------ G4d expiry leeway boundary
+
+
+@pytest.mark.parametrize(
+    ("exp_offset", "accepted"),
+    [
+        # Dossier's pinned semantics stay inclusive at the leeway boundary
+        # (the local validator accepted now == exp + leeway).
+        (-60.0, True),
+        (-60.001, False),
+        (0.0, True),
+    ],
+)
+async def test_exp_leeway_boundary_is_inclusive(
+    rsa_key: RSAKey, exp_offset: float, accepted: bool
+) -> None:
+    token = _sign(_claims(exp=NOW + exp_offset), key=rsa_key)
+    if accepted:
+        assert (await _validate(token, _jwks(rsa_key)))["sub"] == "user-123"
+    else:
+        with pytest.raises(oidc.InvalidIdTokenError, match="expired"):
+            await _validate(token, _jwks(rsa_key))
 
 
 # ------------------------------------------------------ G5 JWKS fail-closed
