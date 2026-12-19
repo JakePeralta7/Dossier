@@ -178,3 +178,31 @@ the unfrozen `uv sync --extra dev` in Commands is the local dev setup.
   `git submodule update --remote web/icons`, then commit the new pin.
   Updating ui-components is a `web/package.json` version pin plus
   `pnpm install` (commit the lockfile).
+
+## Toolchain baseline and exceptions
+
+The ecosystem baseline is recorded in the hub's `docs/toolchain-baseline.md`
+(XAPP-09/EAB-8). Dependency updates use Dependabot
+(`.github/dependabot.yml`) with separate groups for `uv` (`/`), `pip`
+(`/training`), `npm` (`/web` and `/web/codegen`), `docker` (`/docker`),
+`docker-compose`, `github-actions` and `submodules`; there is no Renovate
+config and no local `docs/toolchain.md`.
+
+Exceptions from the ecosystem baseline:
+
+- `Python runtime`: CI and the images run Python `3.14`
+  (`requires-python = ">=3.14"`), not the baseline `3.15`.
+- `training/` is a separate pip ecosystem: Python `>=3.11` and a
+  `pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime` image, tracked by its own
+  Dependabot entry.
+- `Node runtime`: CI and the image run Node `24`, not the baseline `26`.
+- `setup-uv action`: `v7@37802adc94f370d6bfd71619e3f0bf239e1f3b78`, not the
+  canonical `v10.4.2@36300bab3f61b84e19f32b6bd26b7897f3c7e951`.
+- `setup-node action`: `v4@49933ea5288caeca8642d1e84afbd3f7d6820020`, not
+  the canonical `v7.2.0@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`.
+- `PostgreSQL`: `pgvector/pgvector:1.0.0-pg19` (Postgres 19 + pgvector) for
+  CI and Compose, not the baseline `18.x`.
+- `uv image (Dockerfile)`: `0.13`, not the baseline `0.13.7`.
+- `web/codegen` is an npm workspace (`package-lock.json`, `npm ci`) pinned to
+  TypeScript `5.9.3` and `openapi-typescript` `7.13.0`, while `web/` uses pnpm
+  12.21.0 and TypeScript `^7.0.2`; Dependabot tracks both npm directories.
