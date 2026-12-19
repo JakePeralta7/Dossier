@@ -152,6 +152,25 @@ class TrackResolution:
         self._reads = reads
         self._store = store
 
+    async def refresh_speaker_resolution(self, episode_id: UUID) -> None:
+        """Best-effort re-resolution after an attribution-changing stage.
+
+        Voice embeddings, ASD scores and face assignments all change what
+        the resolution precedence chain would decide, and diarize runs
+        *before* embed_voices/detect_asd in the analyze pipeline --
+        without this tail the materialised attribution goes stale the
+        moment a later stage lands. Same boundary as the speaker audit:
+        a failure is logged and swallowed (prior materialised rows stay
+        in place) because the stage that already committed must not fail
+        for a downstream recompute. Re-resolution is idempotent and
+        never touches manual evidence rows.
+        """
+
+        try:
+            await self.resolve_speaker_turns(episode_id)
+        except Exception:
+            logger.exception("speaker resolution refresh failed for episode %s", episode_id)
+
     async def resolve_speaker_turns(self, episode_id: UUID) -> SpeakerResolutionOutcome:
         """Resolve every turn of an episode to a person, with evidence.
 

@@ -1320,7 +1320,9 @@ async def test_program_asd_failure_records_payload_and_clears_stale_scores(
     async def failing_score(_self: TrackService, **_kwargs: object) -> None:
         raise RuntimeError(f"cannot load ASD model {leak}")
 
-    monkeypatch.setattr(TrackService, "_score_asd_scope", failing_score)
+    from app.services.track_asd import TrackAsd
+
+    monkeypatch.setattr(TrackAsd, "_score_asd_scope", failing_score)
     with pytest.raises(RuntimeError, match="cannot load ASD model"):
         await TrackService(uow, datasets_dir=datasets, store=store).detect_asd(
             episode.id, scope="program"
@@ -1471,7 +1473,9 @@ async def test_program_asd_failure_log_cases(
     async def failing_score(_self: TrackService, **_kwargs: object) -> None:
         raise RuntimeError("bad artifact")
 
-    monkeypatch.setattr(TrackService, "_score_asd_scope", failing_score)
+    from app.services.track_asd import TrackAsd
+
+    monkeypatch.setattr(TrackAsd, "_score_asd_scope", failing_score)
     warnings: list[str] = []
     monkeypatch.setattr(
         "app.services.tracks.logger.warning",
@@ -4686,12 +4690,14 @@ async def test_detect_asd_program_fuse_failure_keeps_partial_for_resume(
     prefix = f"datasets/{_workspace_of(angle)}" if _workspace_of(angle) else "datasets"
     partial_key = analysis_key(prefix, "asd.program.partial.json")
 
-    original_fuse = TrackService._fuse_asd
+    from app.services.track_asd import TrackAsd
+
+    original_fuse = TrackAsd._fuse_asd
 
     async def raising_fuse(_self: Any, *_args: Any, **_kwargs: Any) -> int:
         raise RuntimeError("fuse exploded")
 
-    monkeypatch.setattr(TrackService, "_fuse_asd", raising_fuse)
+    monkeypatch.setattr(TrackAsd, "_fuse_asd", raising_fuse)
     with pytest.raises(RuntimeError, match="fuse exploded"):
         await service.detect_asd(episode.id, scope="program")
 
@@ -4704,7 +4710,7 @@ async def test_detect_asd_program_fuse_failure_keeps_partial_for_resume(
     payload = _asd_payload(store, angle_ref)  # type: ignore[arg-type]
     assert payload["error"]["type"] == "RuntimeError"
 
-    monkeypatch.setattr(TrackService, "_fuse_asd", original_fuse)
+    monkeypatch.setattr(TrackAsd, "_fuse_asd", original_fuse)
     calls.clear()
     entries = await service.detect_asd(episode.id, scope="program")
 

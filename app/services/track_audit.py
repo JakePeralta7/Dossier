@@ -13,10 +13,10 @@ import json
 import logging
 import math
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 from uuid import UUID
 
 import anyio
@@ -35,6 +35,7 @@ from app.repositories.track import (
     PersonMatchRepository,
     SpeakerTurnRepository,
 )
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import PageResult
 from app.services.paths import (
     analysis_key,
@@ -52,9 +53,11 @@ from app.services.track_asd_math import (
 from app.services.track_asd_math import (
     _smooth_asd_scores as _smooth_asd_scores,
 )
+from app.services.track_audio import TrackAudio
 from app.services.track_faces_math import (
     _NormalisedDetection as _NormalisedDetection,
 )
+from app.services.track_reads import TrackReads
 from app.services.track_refs import (
     _SourceRef,
 )
@@ -67,10 +70,8 @@ from app.services.track_voice_math import (
 from app.services.workcache import (
     pinned_source_path,
 )
-from app.storage.base import get_text
-
-if TYPE_CHECKING:
-    from app.services.tracks import TrackService
+from app.storage.base import ObjectStore, get_text
+from app.storage.cache import WorkingSetCache
 
 logger = logging.getLogger("dossier.tracks")
 
@@ -150,12 +151,26 @@ def _union_speech_s(intervals: Sequence[tuple[float, float]]) -> float:
 class TrackAudit:
     """Speaker-audit stage: mic-truth intervals (cached), expected-vs-detected rows."""
 
-    def __init__(self, host: TrackService) -> None:
-        self._host = host
-        self._uow = host._uow
-        self._store = host._store
-        self._cache = host._cache
-        self._datasets_dir = host._datasets_dir
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        store: ObjectStore,
+        cache: WorkingSetCache,
+        reads: TrackReads,
+        audio: TrackAudio,
+        workspace_ref: Callable[[Episode, Sequence[Source]], Awaitable[tuple[Path, str]]],
+        decode_audio: Callable[..., Any],
+        audit_min_detected_speech_s: Callable[[], float],
+    ) -> None:
+        self._uow = uow
+        self._store = store
+        self._cache = cache
+        self._reads = reads
+        self._audio = audio
+        self._workspace_ref = workspace_ref
+        self._decode_audio = decode_audio
+        self._audit_min_detected_speech_s = audit_min_detected_speech_s
 
     async def audit_episode_speakers(
         self,
@@ -186,8 +201,8 @@ class TrackAudit:
         sources skip audio entirely.
         """
 
-        episode = await self._host._episode(episode_id)
-        sources = await self._host._sources(episode.id)
+        episode = await self._reads._episode(episode_id)
+        sources = await self._reads._sources(episode.id)
         turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
         matches = await self._uow.repo(PersonMatchRepository).list_for_episode(episode.id)
         persons = await self._uow.repo(PersonRepository).list_by_show(episode.show_id)
@@ -216,7 +231,7 @@ class TrackAudit:
         person_ids = [person.id for person in persons]
         if mic_truth is None:
             await self._uow.end_read_transaction()
-            mic_truth = await self._host._mic_truth_intervals(episode, sources)
+            mic_truth = await self._mic_truth_intervals(episode, sources)
         else:
             # Intervals computed by the caller (diarize) this run: cache
             # them for confirmation-time audits. Best-effort only — the
@@ -234,7 +249,7 @@ class TrackAudit:
             detected_flag, reason = _audit_reason(
                 expected_s,
                 detected_s,
-                min_detected_speech_s=self._host._audit_min_detected_speech_s,
+                min_detected_speech_s=self._audit_min_detected_speech_s(),
             )
             rows.append(
                 EpisodeSpeakerAudit(
@@ -274,7 +289,7 @@ class TrackAudit:
         intervals uncached rather than risk serving stale ones.
         """
 
-        sidecar = await self._host._flac_sidecar_if_bucket_valid(prefix, source.id)
+        sidecar = await self._audio._flac_sidecar_if_bucket_valid(prefix, source.id)
         if sidecar is not None and sidecar.get("sha256"):
             head = await self._store.head(audio_cache_key(prefix, source.id))
             etag = head.etag if head is not None else None
@@ -366,7 +381,7 @@ class TrackAudit:
         """Best-effort caching of caller-computed mic intervals."""
 
         try:
-            _root, prefix = await self._host._workspace_ref(episode, sources)
+            _root, prefix = await self._workspace_ref(episode, sources)
             vad_fingerprint = await anyio.to_thread.run_sync(_vad_fingerprint)
             source_refs = [_SourceRef.of(source) for source in sources]
             for source in source_refs:
@@ -405,11 +420,11 @@ class TrackAudit:
                 source.id,
                 digest_sources=source_refs,
             ) as master:
-                path, stream_index = await self._host._audio_input(
+                path, stream_index = await self._audio._audio_input(
                     root, source, workspace_prefix=prefix, master_path=master
                 )
                 samples = await anyio.to_thread.run_sync(
-                    partial(self._host._decode_audio, stream_index=stream_index), path
+                    partial(self._decode_audio, stream_index=stream_index), path
                 )
             return [(float(start_s), float(end_s)) for start_s, end_s in speech_intervals(samples)]
         except Exception as exc:
@@ -438,7 +453,7 @@ class TrackAudit:
         mics = [ref for ref in source_refs if ref.kind == "mic"]
         if not mics:
             return {}
-        root, prefix = await self._host._workspace_ref(episode, sources)
+        root, prefix = await self._workspace_ref(episode, sources)
         vad_fingerprint = await anyio.to_thread.run_sync(_vad_fingerprint)
         truth: dict[str, list[tuple[float, float]]] = {}
         pending: list[tuple[_SourceRef, str | None]] = []
@@ -456,7 +471,7 @@ class TrackAudit:
             else:
                 pending.append((source, identity))
         if pending:
-            await self._host._ensure_audio_caches(
+            await self._audio._ensure_audio_caches(
                 root,
                 [source for source, _identity in pending],
                 workspace_prefix=prefix,
@@ -489,7 +504,7 @@ class TrackAudit:
     ) -> PageResult[dict[str, Any]]:
         """Stored audit rows for one episode, person name attached."""
 
-        episode = await self._host._episode(episode_id)
+        episode = await self._reads._episode(episode_id)
         detailed = await self._uow.repo(EpisodeSpeakerAuditRepository).list_for_episode_detailed(
             episode.id
         )

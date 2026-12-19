@@ -57,7 +57,9 @@ def _install_fake_audio(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_decode(path, **_kwargs):  # noqa: ANN001, ANN202
         return np.full(16_000, 0.1, dtype=np.float32)
 
-    monkeypatch.setattr(TrackService, "_ensure_audio_caches", fake_caches)
+    from app.services.track_audio import TrackAudio
+
+    monkeypatch.setattr(TrackAudio, "_ensure_audio_caches", fake_caches)
     monkeypatch.setattr(tracks_module, "decode_audio", fake_decode)
 
 

@@ -15,7 +15,7 @@ import tempfile
 from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any
 from uuid import UUID
 
 import anyio
@@ -28,14 +28,17 @@ from app.core.exceptions import (
 from app.core.ids import new_uuid7
 from app.core.protocols import (
     FaceDetection,
+    FaceDetector,
     Frame,
 )
 from app.media.thumbnails import ThumbnailError
+from app.models.episode import Episode
 from app.models.face_track import FaceTrack
 from app.models.source import Source
 from app.repositories.track import (
     FaceTrackRepository,
 )
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.paths import (
     analysis_key,
 )
@@ -61,6 +64,7 @@ from app.services.track_faces_math import (
 from app.services.track_faces_math import (
     _NormalisedDetection as _NormalisedDetection,
 )
+from app.services.track_reads import TrackReads
 from app.services.track_refs import (
     _noop_progress,
     _SourceRef,
@@ -76,9 +80,8 @@ from app.services.workcache import (
     pin_sources,
     presigned_source_url,
 )
-
-if TYPE_CHECKING:
-    from app.services.tracks import TrackService
+from app.storage.base import ObjectStore
+from app.storage.cache import WorkingSetCache
 
 logger = logging.getLogger("dossier.tracks")
 
@@ -105,12 +108,26 @@ def _face_sampling(duration_s: float | None) -> tuple[float, int]:
 class TrackFaces:
     """Face detection stage: per-angle sampling, tracklet clustering, thumbnails."""
 
-    def __init__(self, host: TrackService) -> None:
-        self._host = host
-        self._uow = host._uow
-        self._store = host._store
-        self._cache = host._cache
-        self._datasets_dir = host._datasets_dir
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        store: ObjectStore,
+        cache: WorkingSetCache,
+        reads: TrackReads,
+        workspace_ref: Callable[[Episode, Sequence[Source]], Awaitable[tuple[Path, str]]],
+        make_detector: Callable[[], FaceDetector],
+        sample_frames: Callable[..., Any],
+        write_thumbnail: Callable[..., Any],
+    ) -> None:
+        self._uow = uow
+        self._store = store
+        self._cache = cache
+        self._reads = reads
+        self._workspace_ref = workspace_ref
+        self._make_detector = make_detector
+        self._sample_frames = sample_frames
+        self._write_thumbnail = write_thumbnail
 
     async def detect_faces(
         self,
@@ -121,18 +138,18 @@ class TrackFaces:
         """Sample each angle, cluster faces by ``cx`` and replace its tracks."""
 
         report = progress or _noop_progress
-        episode = await self._host._episode(episode_id)
-        sources = await self._host._sources(episode.id)
+        episode = await self._reads._episode(episode_id)
+        sources = await self._reads._sources(episode.id)
         targets = self._angle_targets(sources, source_id)
         if not targets:
             raise InvalidOperationError("the episode has no angle sources to detect")
-        root, prefix = await self._host._workspace_ref(episode, sources)
+        root, prefix = await self._workspace_ref(episode, sources)
         every_s, max_frames = _face_sampling(episode.duration_s)
         episode_key = episode.id
         target_refs = [_SourceRef.of(source) for source in targets]
         await self._uow.end_read_transaction()
 
-        detector = self._host._make_detector()
+        detector = self._make_detector()
         drafts: list[_TrackDraft] = []
         await report(0.05, "sampling angle frames")
         # Face sampling decodes direct from S3 via mint-per-use presigned
@@ -169,7 +186,7 @@ class TrackFaces:
                         pinned_paths.update(on_demand)
                         pinned.extend(path for path in newly_pinned if path not in pinned)
                         locator = on_demand[source.id]
-                frames = await self._host._sample_frames_async(
+                frames = await self._sample_frames(
                     locator,
                     sample_every_s=every_s,
                     max_frames=max_frames,
@@ -361,7 +378,7 @@ class TrackFaces:
                     continue
                 target = temp_dir / f"{draft.id}.jpg"
                 try:
-                    await self._host._write_thumbnail_async(
+                    await self._write_thumbnail(
                         locator,
                         target,
                         timestamp_s=(draft.start_s + draft.end_s) / 2.0,

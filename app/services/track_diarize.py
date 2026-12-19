@@ -11,7 +11,8 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import anyio
@@ -25,10 +26,13 @@ from app.core.protocols import (
     SpeakerTurnData,
 )
 from app.media.vad import speech_intervals
+from app.models.episode import Episode
+from app.models.source import Source
 from app.models.speaker_turn import SpeakerTurn
 from app.repositories.track import (
     SpeakerTurnRepository,
 )
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.track_asd_math import (
     ASD_SCORER_CODE_VERSION as ASD_SCORER_CODE_VERSION,
 )
@@ -41,14 +45,18 @@ from app.services.track_asd_math import (
 from app.services.track_asd_math import (
     _smooth_asd_scores as _smooth_asd_scores,
 )
+from app.services.track_audio import TrackAudio
+from app.services.track_audit import TrackAudit
 from app.services.track_faces_math import (
     _NormalisedDetection as _NormalisedDetection,
 )
+from app.services.track_reads import TrackReads
 from app.services.track_refs import (
     OVERLAP_MIN_S,
     _noop_progress,
     _SourceRef,
 )
+from app.services.track_resolution import TrackResolution
 from app.services.track_voice_math import (
     _voice_windows as _voice_windows,
 )
@@ -58,9 +66,8 @@ from app.services.track_voice_math import (
 from app.services.workcache import (
     pinned_source_path,
 )
-
-if TYPE_CHECKING:
-    from app.services.tracks import TrackService
+from app.storage.base import ObjectStore
+from app.storage.cache import WorkingSetCache
 
 logger = logging.getLogger("dossier.tracks")
 
@@ -93,12 +100,30 @@ def _mark_overlaps(turns: Sequence[SpeakerTurnData]) -> list[SpeakerTurnData]:
 class TrackDiarize:
     """Diarization stage: per-mic VAD branch and shared-mix summarization branch."""
 
-    def __init__(self, host: TrackService) -> None:
-        self._host = host
-        self._uow = host._uow
-        self._store = host._store
-        self._cache = host._cache
-        self._datasets_dir = host._datasets_dir
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        store: ObjectStore,
+        cache: WorkingSetCache,
+        reads: TrackReads,
+        audio: TrackAudio,
+        workspace_ref: Callable[[Episode, Sequence[Source]], Awaitable[tuple[Path, str]]],
+        make_diarizer: Callable[[], Any],
+        decode_audio: Callable[..., Any],
+        audit: TrackAudit,
+        resolution: TrackResolution,
+    ) -> None:
+        self._uow = uow
+        self._store = store
+        self._cache = cache
+        self._reads = reads
+        self._audio = audio
+        self._workspace_ref = workspace_ref
+        self._make_diarizer = make_diarizer
+        self._decode_audio = decode_audio
+        self._audit = audit
+        self._resolution = resolution
 
     async def diarize(
         self, episode_id: UUID, progress: Progress | None = None
@@ -106,8 +131,8 @@ class TrackDiarize:
         """Produce speaker turns, one cluster per physical mic when possible."""
 
         report = progress or _noop_progress
-        episode = await self._host._episode(episode_id)
-        sources = await self._host._sources(episode.id)
+        episode = await self._reads._episode(episode_id)
+        sources = await self._reads._sources(episode.id)
         source_refs = [_SourceRef.of(source) for source in sources]
         mics = [source for source in source_refs if source.kind == SourceKind.MIC]
         episode_key = episode.id
@@ -115,9 +140,9 @@ class TrackDiarize:
         mic_truth: dict[str, list[tuple[float, float]]] | None = None
 
         if len(mics) >= 2:
-            root, prefix = await self._host._workspace_ref(episode, sources)
+            root, prefix = await self._workspace_ref(episode, sources)
             await self._uow.end_read_transaction()
-            await self._host._ensure_audio_caches(
+            await self._audio._ensure_audio_caches(
                 root, mics, workspace_prefix=prefix, digest_sources=source_refs
             )
             for index, source in enumerate(mics):
@@ -128,12 +153,12 @@ class TrackDiarize:
                     source.id,
                     digest_sources=source_refs,
                 ) as master:
-                    path, stream_index = await self._host._audio_input(
+                    path, stream_index = await self._audio._audio_input(
                         root, source, workspace_prefix=prefix, master_path=master
                     )
                     try:
                         samples = await anyio.to_thread.run_sync(
-                            partial(self._host._decode_audio, stream_index=stream_index), path
+                            partial(self._decode_audio, stream_index=stream_index), path
                         )
                     except (OSError, ValueError) as exc:
                         raise InvalidMediaError(str(exc)) from exc
@@ -159,7 +184,7 @@ class TrackDiarize:
             # Patch target: TrackDiarize._diarization_source (stage class).
             source = self._diarization_source(source_refs)
             await self._uow.end_read_transaction()
-            diarizer = self._host._make_diarizer()
+            diarizer = self._make_diarizer()
             await report(0.2, f"diarizing {source.key}")
             # The mic count is the known speaker count for a shared mix; with
             # no mics the diarizer clusters on its own.
@@ -194,13 +219,13 @@ class TrackDiarize:
                     )
                 )
         try:
-            await self._host.audit_episode_speakers(episode_key, mic_truth=mic_truth)
+            await self._audit.audit_episode_speakers(episode_key, mic_truth=mic_truth)
         except Exception:
             # Turns are already committed above; an audit failure (e.g. a
             # mic that no longer decodes) must not fail the diarization
             # job. The next confirmation/diarize trigger recomputes.
             logger.exception("speaker audit failed after diarization of episode %s", episode_key)
-        await self._host.refresh_speaker_resolution(episode_key)
+        await self._resolution.refresh_speaker_resolution(episode_key)
         return rows
 
     @staticmethod

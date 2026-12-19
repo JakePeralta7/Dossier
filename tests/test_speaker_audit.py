@@ -107,7 +107,9 @@ async def test_audit_episode_speakers_rows_and_reasons(
     async def fake_mic_truth(self, episode, sources):  # type: ignore[no-untyped-def]
         return {"ada": [(0.0, 10.0), (5.0, 15.0)], "gus": [(0.0, 60.0)]}
 
-    monkeypatch.setattr(TrackService, "_mic_truth_intervals", fake_mic_truth)
+    from app.services.track_audit import TrackAudit
+
+    monkeypatch.setattr(TrackAudit, "_mic_truth_intervals", fake_mic_truth)
 
     rows = await TrackService(uow, store=FakeObjectStore()).audit_episode_speakers(episode.id)
     row_by_person = {row.person_id: row for row in rows}

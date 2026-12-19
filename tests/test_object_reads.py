@@ -10,17 +10,20 @@ import hashlib
 import io
 import json
 from pathlib import Path
-from types import SimpleNamespace
+from typing import cast
 from uuid import uuid4
 
 import anyio
 import pytest
 
 from app.core.exceptions import StorageNotFoundError
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.edit_bundle_zip import ZipEntry, zip_archive
 from app.services.track_audio import TrackAudio
 from app.services.track_audit import TrackAudit
+from app.services.track_reads import TrackReads
 from app.storage.base import StreamedObject, get_bytes, get_text, read_stream, reading
+from app.storage.cache import WorkingSetCache
 
 
 class RecordingStream(io.BytesIO):
@@ -107,7 +110,14 @@ async def test_track_audit_mic_truth_cache_closes_stream() -> None:
     payload = {"fingerprint": "fp", "intervals": [[0.0, 1.0]]}
     stream = RecordingStream(json.dumps(payload).encode())
     audit = TrackAudit(
-        SimpleNamespace(_uow=None, _store=OneObjectStore(stream), _cache=None, _datasets_dir=None)
+        cast(UnitOfWork, object()),
+        store=OneObjectStore(stream),
+        cache=cast(WorkingSetCache, object()),
+        reads=cast(TrackReads, object()),
+        audio=cast(TrackAudio, object()),
+        workspace_ref=lambda episode, sources: None,  # type: ignore[arg-type,return-value]
+        decode_audio=lambda *args, **kwargs: None,
+        audit_min_detected_speech_s=lambda: 10.0,
     )
 
     assert await audit._read_mic_truth_cache("prefix", uuid4(), "fp") == [(0.0, 1.0)]
