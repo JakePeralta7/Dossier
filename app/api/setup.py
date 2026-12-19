@@ -24,7 +24,7 @@ import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from app.api.deps import UoWDep
+from app.api.deps import UoWDep, get_runtime_settings
 from app.api.errors import PROBLEM_MEDIA_TYPE, problem_payload
 from app.api.schemas.errors import errors
 from app.api.schemas.setup import (
@@ -59,17 +59,14 @@ def reset_setup_token_attempts() -> None:
     setup_service.reset_setup_token_attempts()
 
 
-def _complete_live() -> bool:
-    """Live completion fact; a malformed file fails closed as 503."""
+def _complete_live(request: Request) -> bool:
+    """Completion fact from this request's versioned settings snapshot."""
 
-    try:
-        return bool(settings.setup_complete)
-    except ValueError:
-        raise HTTPException(status_code=503, detail="setup configuration is unavailable") from None
+    return get_runtime_settings(request).setup_complete
 
 
-def _require_incomplete() -> None:
-    if _complete_live():
+def _require_incomplete(request: Request) -> None:
+    if _complete_live(request):
         # Gitea INSTALL_LOCK semantics: no setup surface after completion.
         raise HTTPException(status_code=404, detail="Not Found")
 
@@ -83,7 +80,7 @@ def _require_loopback(request: Request) -> None:
 
 
 def _require_token(request: Request, provided: str | None, auth: SetupAuthState) -> None:
-    if _complete_live():
+    if _complete_live(request):
         raise HTTPException(status_code=404, detail="Not Found")
     # Mint on first need while incomplete (per-boot, in memory; logged
     # once by the service at mint). Returns None once invalidated, and
@@ -123,7 +120,7 @@ def _problem_response(request: Request, problem: SetupProblem) -> JSONResponse:
     responses={**errors(403, 404, 503)},
 )
 async def setup_status(request: Request) -> SetupStatusOut:
-    _require_incomplete()
+    _require_incomplete(request)
     # No token required, but while incomplete the status surface is
     # loopback-Host-only like the rest of the bootstrap.
     _require_loopback(request)
@@ -136,7 +133,7 @@ async def setup_status(request: Request) -> SetupStatusOut:
     response_model=SetupStatusOut,
     responses={**errors(404, 503)},
 )
-async def s3_settings() -> SetupStatusOut:
+async def s3_settings(request: Request) -> SetupStatusOut:
     """Post-setup read-only S3 facts for the Settings page.
 
     ``/setup/*`` locks out (404) after completion, so this separate
@@ -144,7 +141,7 @@ async def s3_settings() -> SetupStatusOut:
     that displays configured facts. It never returns credential values.
     """
 
-    if not _complete_live():
+    if not _complete_live(request):
         raise HTTPException(
             status_code=503,
             detail="initial setup is required before the API is available",
@@ -157,7 +154,7 @@ async def s3_settings() -> SetupStatusOut:
     response_model=OperatorSettingsOut,
     responses={**errors(503)},
 )
-async def operator_settings() -> OperatorSettingsOut:
+async def operator_settings(request: Request) -> OperatorSettingsOut:
     """Post-setup read-only operator facts for the Settings page.
 
     Backend selection, effective matching thresholds, ASD/voice tuning and
@@ -167,7 +164,7 @@ async def operator_settings() -> OperatorSettingsOut:
     shown here at match time and are surfaced in Identity review.
     """
 
-    if not _complete_live():
+    if not _complete_live(request):
         raise HTTPException(
             status_code=503,
             detail="initial setup is required before the API is available",
@@ -218,7 +215,7 @@ async def test_s3(
     auth: SetupAuthStateDep,
     setup_token: Annotated[str | None, Header()] = None,
 ) -> S3ConnectionTestOut:
-    _require_incomplete()
+    _require_incomplete(request)
     _require_loopback(request)
     _require_token(request, setup_token, auth)
     try:
@@ -250,7 +247,7 @@ async def complete_setup(
     auth: SetupAuthStateDep,
     setup_token: Annotated[str | None, Header()] = None,
 ) -> JSONResponse:
-    _require_incomplete()
+    _require_incomplete(request)
     _require_loopback(request)
     _require_token(request, setup_token, auth)
     try:

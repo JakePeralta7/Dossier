@@ -262,6 +262,113 @@ def test_only_the_settings_applier_mutates_the_live_singleton() -> None:
     assert offenders == []
 
 
+async def test_host_gate_reads_the_versioned_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The host allowlist comes from the request snapshot, not the singleton."""
+
+    async def fake_run(scope: dict[str, Any], callback: Any) -> PersistedSnapshot:
+        return PersistedSnapshot(revision=4, values={"trusted_hosts": ["nas.local"]})
+
+    monkeypatch.setattr(middleware_module, "_run_with_uow", fake_run)
+    seen: list[dict[str, Any]] = []
+
+    async def inner(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        seen.append(scope)
+
+    scope: dict[str, Any] = {
+        "type": "http",
+        "path": "/api/shows",
+        "headers": [(b"host", b"nas.local")],
+        "app": SimpleNamespace(state=SimpleNamespace()),
+        "state": {},
+    }
+    await middleware_module.TrustedHostMiddleware(inner)(scope, None, None)
+
+    assert seen, "the snapshot-trusted host must reach the app"
+
+
+async def test_auth_gate_reads_the_versioned_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OIDC gate fields come from the snapshot; the singleton stays untouched."""
+
+    async def fake_run(scope: dict[str, Any], callback: Any) -> PersistedSnapshot:
+        return PersistedSnapshot(
+            revision=5,
+            values={
+                "oidc_enabled": True,
+                "oidc_issuer_url": "",
+                "oidc_client_id": "",
+                "oidc_redirect_uri": "",
+            },
+        )
+
+    monkeypatch.setattr(middleware_module, "_run_with_uow", fake_run)
+    messages: list[dict[str, Any]] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        messages.append(message)
+
+    async def inner(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        raise AssertionError("a misconfigured gate must not reach the app")
+
+    scope: dict[str, Any] = {
+        "type": "http",
+        "path": "/api/shows",
+        "method": "GET",
+        "headers": [],
+        "app": SimpleNamespace(state=SimpleNamespace()),
+        "state": {},
+    }
+    await middleware_module.AuthGateMiddleware(inner)(scope, None, send)
+
+    assert messages[0]["status"] == 503
+    body = b"".join(
+        message.get("body", b"") for message in messages if message["type"] == "http.response.body"
+    )
+    assert b"auth_misconfigured" in body
+
+
+def test_request_gates_do_not_read_gate_fields_from_the_live_singleton() -> None:
+    """Acceptance ratchet: host/OIDC/setup gates resolve the request snapshot."""
+
+    gate_modules = (
+        _ROOT / "app" / "api" / "middleware.py",
+        _ROOT / "app" / "api" / "auth.py",
+        _ROOT / "app" / "api" / "setup.py",
+    )
+    gate_fields = frozenset(
+        {
+            "auth_enabled",
+            "auth_misconfigured",
+            "cookie_secure",
+            "oidc_allowed_groups",
+            "oidc_client_id",
+            "oidc_client_secret",
+            "oidc_client_secret_unavailable",
+            "oidc_enabled",
+            "oidc_issuer_url",
+            "oidc_redirect_uri",
+            "setup_complete",
+            "trusted_host_set",
+            "trusted_hosts",
+        }
+    )
+    offenders: list[tuple[str, int, str]] = []
+    for path in gate_modules:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "settings"
+                and node.attr in gate_fields
+            ):
+                offenders.append((path.name, node.lineno, node.attr))
+    assert offenders == []
+
+
 def test_dependency_reads_the_request_snapshot_and_falls_back() -> None:
     runtime = RuntimeSettings(
         bootstrap=bootstrap_settings(_fresh()),

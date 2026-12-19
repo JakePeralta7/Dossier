@@ -18,11 +18,11 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import RedirectResponse
 
-from app.api.deps import UoWDep
+from app.api.deps import UoWDep, get_runtime_settings
 from app.api.errors import problem_response
 from app.api.schemas.auth import AuthSessionOut, AuthUserOut
 from app.api.schemas.errors import errors
-from app.config import settings
+from app.config import Settings
 from app.core import oidc
 from app.core.auth import (
     SESSION_COOKIE,
@@ -33,6 +33,8 @@ from app.core.auth import (
     cookie_secure_for,
 )
 from app.core.exceptions import DomainError
+from app.core.settings_errors import SettingsValidationError
+from app.core.settings_runtime import RuntimeSettings
 from app.services.auth import AuthService, ResolvedSession
 
 logger = logging.getLogger("dossier.auth")
@@ -49,17 +51,44 @@ class AuthRouteError(DomainError):
         self.status_code = status_code
 
 
+def _runtime(request: Request) -> RuntimeSettings:
+    """The request-scoped settings view published by the middleware."""
+
+    return get_runtime_settings(request)
+
+
+def _effective(request: Request) -> Settings:
+    """One validated effective Settings for this request's snapshot."""
+
+    try:
+        return _runtime(request).effective()
+    except SettingsValidationError:
+        raise AuthRouteError(
+            "auth_unavailable", "authentication service is unavailable", 503
+        ) from None
+
+
+def _secret_unavailable(request: Request) -> bool:
+    return _runtime(request).secret_error("oidc_client_secret") is not None
+
+
 def _secure(request: Request) -> bool:
-    return cookie_secure_for(settings.cookie_secure, request.url.scheme)
+    try:
+        cookie_secure = _effective(request).cookie_secure
+    except AuthRouteError:
+        cookie_secure = False
+    return cookie_secure_for(cookie_secure, request.url.scheme)
 
 
-def _require_enabled() -> None:
-    if not settings.auth_enabled:
+def _require_enabled(request: Request) -> Settings:
+    config = _effective(request)
+    if not config.auth_enabled:
         raise AuthRouteError("oidc_not_configured", "OIDC authentication is not enabled", 404)
-    if settings.auth_misconfigured:
+    if config.auth_misconfigured:
         raise AuthRouteError("auth_misconfigured", "OIDC authentication is misconfigured", 503)
-    if settings.oidc_client_secret_unavailable:
+    if _secret_unavailable(request):
         raise AuthRouteError("auth_unavailable", "authentication service is unavailable", 503)
+    return config
 
 
 def _validated_next(raw: str | None) -> str:
@@ -119,9 +148,9 @@ def _clear_session_cookie(response: Response, request: Request) -> None:
     )
 
 
-def _state_key() -> bytes:
+def _state_key(request: Request) -> bytes:
     try:
-        return oidc.state_cookie_key(settings.config_dir)
+        return oidc.state_cookie_key(_runtime(request).bootstrap.config_dir)
     except oidc.OidcStateKeyError as exc:
         logger.warning("OIDC state key unavailable (%s)", type(exc).__name__)
         raise AuthRouteError(
@@ -137,9 +166,13 @@ def _invalid_state() -> AuthRouteError:
 async def auth_session(request: Request) -> AuthSessionOut:
     """Public auth probe; only a resolved session exposes user and CSRF."""
 
-    if not settings.auth_enabled:
+    try:
+        config = _runtime(request).effective()
+    except SettingsValidationError:
+        return AuthSessionOut(auth_enabled=True, authenticated=False)
+    if not config.auth_enabled:
         return AuthSessionOut(auth_enabled=False, authenticated=False)
-    if settings.auth_misconfigured or settings.oidc_client_secret_unavailable:
+    if config.auth_misconfigured or _secret_unavailable(request):
         return AuthSessionOut(auth_enabled=True, authenticated=False)
     resolved: ResolvedSession | None = getattr(request.state, "auth_session", None)
     if resolved is None:
@@ -166,14 +199,14 @@ async def auth_session(request: Request) -> AuthSessionOut:
 async def oidc_login(request: Request, next: str | None = None) -> Response:
     """Start authorization-code + PKCE; state cookie binds the callback."""
 
-    _require_enabled()
+    config = _require_enabled(request)
     target = _validated_next(next)
     try:
-        doc = await oidc.fetch_discovery(settings.oidc_issuer_url)
+        doc = await oidc.fetch_discovery(config.oidc_issuer_url)
     except oidc.OidcDiscoveryError as exc:
         logger.warning("OIDC discovery failed during login (%s)", type(exc).__name__)
         raise AuthRouteError("oidc_discovery_failed", "single sign-on is unavailable", 502) from exc
-    key = _state_key()
+    key = _state_key(request)
     verifier, challenge = oidc.new_pkce_pair()
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
@@ -189,8 +222,8 @@ async def oidc_login(request: Request, next: str | None = None) -> Response:
     )
     url = oidc.build_authorize_url(
         doc,
-        client_id=settings.oidc_client_id,
-        redirect_uri=settings.oidc_redirect_uri,
+        client_id=config.oidc_client_id,
+        redirect_uri=config.oidc_redirect_uri,
         state=state,
         nonce=nonce,
         challenge=challenge,
@@ -208,12 +241,14 @@ async def _complete_callback(
     state: str | None,
     error: str | None,
 ) -> Response:
-    _require_enabled()
+    config = _require_enabled(request)
     if error:
         raise _invalid_state()
     raw_cookie = request.cookies.get(oidc.OIDC_STATE_COOKIE, "")
     state_data = (
-        oidc.decode_state_cookie(raw_cookie, _state_key(), now=time.time()) if raw_cookie else None
+        oidc.decode_state_cookie(raw_cookie, _state_key(request), now=time.time())
+        if raw_cookie
+        else None
     )
     stored_state = state_data.get("state") if isinstance(state_data, dict) else None
     if (
@@ -235,7 +270,7 @@ async def _complete_callback(
     target = _validated_next(next_raw if isinstance(next_raw, str) else None)
 
     try:
-        doc = await oidc.fetch_discovery(settings.oidc_issuer_url)
+        doc = await oidc.fetch_discovery(config.oidc_issuer_url)
     except oidc.OidcDiscoveryError as exc:
         logger.warning("OIDC discovery failed during callback (%s)", type(exc).__name__)
         raise AuthRouteError("oidc_unavailable", "single sign-on is unavailable", 502) from exc
@@ -245,9 +280,9 @@ async def _complete_callback(
             doc,
             code=code,
             code_verifier=verifier,
-            redirect_uri=settings.oidc_redirect_uri,
-            client_id=settings.oidc_client_id,
-            client_secret=settings.oidc_client_secret.get_secret_value(),
+            redirect_uri=config.oidc_redirect_uri,
+            client_id=config.oidc_client_id,
+            client_secret=config.oidc_client_secret.get_secret_value(),
         )
     except oidc.OidcTokenError as exc:
         logger.warning("OIDC token exchange failed (%s)", type(exc).__name__)
@@ -261,7 +296,7 @@ async def _complete_callback(
             id_token,
             doc,
             nonce=nonce,
-            client_id=settings.oidc_client_id,
+            client_id=config.oidc_client_id,
             now=time.time(),
         )
     except oidc.InvalidIdTokenError as exc:
@@ -271,7 +306,7 @@ async def _complete_callback(
         logger.warning("OIDC JWKS fetch failed (%s)", type(exc).__name__)
         raise AuthRouteError("oidc_unavailable", "single sign-on is unavailable", 502) from exc
 
-    if not oidc.groups_allowed(claims, settings.oidc_allowed_groups):
+    if not oidc.groups_allowed(claims, config.oidc_allowed_groups):
         logger.warning("OIDC login denied by allowed-groups gate")
         raise AuthRouteError("oidc_group_denied", "access is not permitted for this account", 403)
 

@@ -374,9 +374,10 @@ async def test_status_pre_setup_is_secret_free_and_tokenless(
 
 
 async def test_status_requires_loopback_host_while_incomplete(
-    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, config_dir: Path
 ) -> None:
-    monkeypatch.setattr(settings, "trusted_hosts", ["nas.local"])
+    _set_setting_value("trusted_hosts", ["nas.local"])
+    reset_runtime_settings_state()
 
     response = await client.get("/setup/status", headers={"Host": "nas.local:8000"})
 
@@ -657,7 +658,8 @@ async def test_setup_token_failure_counter_resets_on_new_token(
 async def test_non_loopback_host_on_setup_post_forbidden(
     client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "trusted_hosts", ["nas.local"])
+    _set_setting_value("trusted_hosts", ["nas.local"])
+    reset_runtime_settings_state()
     _stub_probe(monkeypatch, None)
 
     response = await client.post(
@@ -1222,7 +1224,7 @@ async def test_readyz_complete_but_blank_s3_endpoint_is_503_secret_free(
 
 
 async def test_trusted_host_rejects_rebinding_style_host_post_setup(
-    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, config_dir: Path
 ) -> None:
     await _complete(client, config_dir, force=True)
 
@@ -1231,7 +1233,12 @@ async def test_trusted_host_rejects_rebinding_style_host_post_setup(
     _assert_secret_free(rebinding.text)
 
     # An operator-pinned trusted host is admitted.
-    monkeypatch.setattr(settings, "trusted_hosts", ["nas.local"])
+    _set_setting_value("trusted_hosts", ["nas.local"])
+    reset_runtime_settings_state()
+    # /health never touches the store: one gated request primes the
+    # in-memory runtime view it validates Host against.
+    primed = await client.get("/api/auth/session", headers={"Host": "nas.local"})
+    assert primed.status_code == 200, primed.text
     admitted = await client.get("/health", headers={"Host": "nas.local"})
     assert admitted.status_code == 200
 

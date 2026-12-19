@@ -62,6 +62,7 @@ from app.core.plugin_registry import (
 )
 
 if TYPE_CHECKING:
+    from app.config import Settings
     from app.services.task_catalog import TaskCatalog
 
 __all__ = [
@@ -239,60 +240,63 @@ def provider_factory_class(factory: Callable[..., Any] | None) -> Any:
     return getattr(factory, _PROVIDER_CLASS_ATTR, None)
 
 
-def _face_detector_factory(kind: Any) -> Callable[[], Any]:
-    def factory() -> Any:
-        from app.config import settings
+def _resolved_settings(config: Settings | None) -> Settings:
+    """The injected settings, or the process view for request-less callers."""
 
+    from app.config import settings
+
+    return config if config is not None else settings
+
+
+def _face_detector_factory(kind: Any) -> Callable[..., Any]:
+    def factory(*, config: Settings | None = None) -> Any:
+        cfg = _resolved_settings(config)
         return kind(
-            settings.face_model_path,
-            score_floor=settings.face_score_floor,
-            min_width_ratio=settings.face_min_width,
-            max_cy_ratio=settings.face_max_cy,
-            min_aspect=settings.face_min_aspect,
-            max_aspect=settings.face_max_aspect,
+            cfg.face_model_path,
+            score_floor=cfg.face_score_floor,
+            min_width_ratio=cfg.face_min_width,
+            max_cy_ratio=cfg.face_max_cy,
+            min_aspect=cfg.face_min_aspect,
+            max_aspect=cfg.face_max_aspect,
         )
 
     return _tag_provider_factory(factory, kind)
 
 
-def _diarizer_factory(kind: Any) -> Callable[[], Any]:
-    def factory() -> Any:
-        from app.config import settings
-
+def _diarizer_factory(kind: Any) -> Callable[..., Any]:
+    def factory(*, config: Settings | None = None) -> Any:
+        cfg = _resolved_settings(config)
         return kind(
-            settings.diarization_segmentation_model,
-            settings.diarization_embedding_model,
+            cfg.diarization_segmentation_model,
+            cfg.diarization_embedding_model,
             num_speakers=None,
         )
 
     return _tag_provider_factory(factory, kind)
 
 
-def _asd_factory(kind: Any) -> Callable[[], Any]:
-    def factory() -> Any:
-        from app.config import settings
-
-        return kind(settings.asd_model_path, device=settings.asd_device)
+def _asd_factory(kind: Any) -> Callable[..., Any]:
+    def factory(*, config: Settings | None = None) -> Any:
+        cfg = _resolved_settings(config)
+        return kind(cfg.asd_model_path, device=cfg.asd_device)
 
     return _tag_provider_factory(factory, kind)
 
 
-def _voice_embedder_factory(kind: Any, key: str) -> Callable[[], Any]:
-    def factory() -> Any:
-        from app.config import settings
-
-        embedder = kind(settings.voice_model_path)
+def _voice_embedder_factory(kind: Any, key: str) -> Callable[..., Any]:
+    def factory(*, config: Settings | None = None) -> Any:
+        cfg = _resolved_settings(config)
+        embedder = kind(cfg.voice_model_path)
         _verify_embedder_provenance("voice", key, embedder)
         return embedder
 
     return _tag_provider_factory(factory, kind)
 
 
-def _face_embedder_factory(kind: Any, key: str) -> Callable[[], Any]:
-    def factory() -> Any:
-        from app.config import settings
-
-        embedder = kind(settings.face_embed_model_path)
+def _face_embedder_factory(kind: Any, key: str) -> Callable[..., Any]:
+    def factory(*, config: Settings | None = None) -> Any:
+        cfg = _resolved_settings(config)
+        embedder = kind(cfg.face_embed_model_path)
         _verify_embedder_provenance("face", key, embedder)
         return embedder
 
@@ -600,52 +604,52 @@ def _create_provider(family: ProviderFamily, key: str, *args: Any, **kwargs: Any
     return family.factory_builder(kind, key)(*args, **kwargs)
 
 
-def create_face_detector() -> Any:
-    """Construct the configured face detector through the catalog."""
+def create_face_detector(config: Settings | None = None) -> Any:
+    """Construct the configured face detector through the catalog.
 
-    from app.config import settings
+    ``config`` is the injection seam: request/task callers pass the
+    effective settings they already resolved; request-less callers keep
+    the process view.
+    """
 
+    cfg = _resolved_settings(config)
     family = _FAMILIES_BY_CAPABILITY["face_detection"]
-    return _create_provider(family, settings.face_backend)
+    return _create_provider(family, cfg.face_backend, config=config)
 
 
-def create_diarizer() -> Any:
+def create_diarizer(config: Settings | None = None) -> Any:
     """Construct the configured diarizer through the catalog."""
 
-    from app.config import settings
-
+    cfg = _resolved_settings(config)
     family = _FAMILIES_BY_CAPABILITY["diarization"]
-    return _create_provider(family, settings.diarizer_backend)
+    return _create_provider(family, cfg.diarizer_backend, config=config)
 
 
-def create_asd_scorer() -> Any:
+def create_asd_scorer(config: Settings | None = None) -> Any:
     """Construct the configured active-speaker scorer through the catalog."""
 
-    from app.config import settings
-
+    cfg = _resolved_settings(config)
     family = _FAMILIES_BY_CAPABILITY["active_speaker_detection"]
-    return _create_provider(family, settings.asd_backend)
+    return _create_provider(family, cfg.asd_backend, config=config)
 
 
-def create_voice_embedder() -> Any:
+def create_voice_embedder(config: Settings | None = None) -> Any:
     """Construct the configured voice embedder through the catalog."""
 
-    from app.config import settings
-
+    cfg = _resolved_settings(config)
     family = _FAMILIES_BY_CAPABILITY["voice_embedding"]
-    return _create_provider(family, settings.voice_backend)
+    return _create_provider(family, cfg.voice_backend, config=config)
 
 
-def create_face_embedder() -> Any:
+def create_face_embedder(config: Settings | None = None) -> Any:
     """Construct the configured face embedder through the catalog."""
 
-    from app.config import settings
-
-    key = settings.face_embed_backend
+    cfg = _resolved_settings(config)
+    key = cfg.face_embed_backend
     if not key:
         raise RuntimeError("face identity is not enabled")
     family = _FAMILIES_BY_CAPABILITY["face_embedding"]
-    return _create_provider(family, key)
+    return _create_provider(family, key, config=config)
 
 
 def build_transcriber(

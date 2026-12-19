@@ -171,24 +171,38 @@ def fake_http(monkeypatch: pytest.MonkeyPatch, jwks: dict[str, Any]) -> FakeHttp
     return fake
 
 
-def _configure_oidc(
-    monkeypatch: pytest.MonkeyPatch,
+async def _configure_oidc(
+    uow: UnitOfWork,
     *,
+    enabled: bool = True,
+    issuer: str = ISSUER,
+    client_id: str = CLIENT_ID,
+    redirect_uri: str = REDIRECT_URI,
+    secret: str | None = CLIENT_SECRET,
     allowed_groups: list[str] | None = None,
     cookie_secure: bool = False,
 ) -> None:
-    monkeypatch.setattr(settings, "oidc_enabled", True)
-    monkeypatch.setattr(settings, "oidc_issuer_url", ISSUER)
-    monkeypatch.setattr(settings, "oidc_client_id", CLIENT_ID)
-    monkeypatch.setattr(settings, "oidc_client_secret", SecretStr(CLIENT_SECRET))
-    monkeypatch.setattr(settings, "oidc_redirect_uri", REDIRECT_URI)
-    monkeypatch.setattr(settings, "oidc_allowed_groups", allowed_groups or [])
-    monkeypatch.setattr(settings, "cookie_secure", cookie_secure)
+    """Persist the OIDC runtime settings: request scope reads the store."""
+
+    from app.services.settings_store import SettingsStoreService
+
+    await SettingsStoreService(uow).update_settings(
+        values={
+            "oidc_enabled": enabled,
+            "oidc_issuer_url": issuer,
+            "oidc_client_id": client_id,
+            "oidc_redirect_uri": redirect_uri,
+            "oidc_allowed_groups": allowed_groups or [],
+            "cookie_secure": cookie_secure,
+        },
+        secrets={"oidc_client_secret": secret} if secret is not None else None,
+        actor="test",
+    )
 
 
 @pytest.fixture
-def configured_oidc(monkeypatch: pytest.MonkeyPatch) -> None:
-    _configure_oidc(monkeypatch)
+async def configured_oidc(uow: UnitOfWork) -> None:
+    await _configure_oidc(uow)
 
 
 def _assert_error(response: httpx.Response, status: int, code: str) -> dict[str, Any]:
@@ -346,12 +360,9 @@ async def test_disabled_mode_zero_behavior_change(client: AsyncClient, uow: Unit
 
 
 async def test_misconfigured_fails_closed_but_session_probe_works(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, uow: UnitOfWork
 ) -> None:
-    monkeypatch.setattr(settings, "oidc_enabled", True)
-    monkeypatch.setattr(settings, "oidc_issuer_url", "")
-    monkeypatch.setattr(settings, "oidc_client_id", "")
-    monkeypatch.setattr(settings, "oidc_redirect_uri", "")
+    await _configure_oidc(uow, issuer="", client_id="", redirect_uri="")
 
     protected = await client.get("/api/shows")
     _assert_error(protected, 503, "auth_misconfigured")
@@ -466,9 +477,7 @@ async def test_setup_wizard_usable_pre_setup_then_gate_enforced_post_setup(
     from sqlalchemy import text
 
     monkeypatch.setattr(settings, "config_dir", tmp_path)
-    monkeypatch.setattr(settings, "oidc_issuer_url", "")
-    monkeypatch.setattr(settings, "oidc_client_id", "")
-    monkeypatch.setattr(settings, "oidc_redirect_uri", "")
+    await _configure_oidc(uow, issuer="", client_id="", redirect_uri="")
     # Setup state lives in PostgreSQL; clear the completion marker in the
     # shared test transaction so the wizard/gate flow starts pre-setup.
     await uow.session.execute(
@@ -513,10 +522,7 @@ async def test_setup_wizard_usable_pre_setup_then_gate_enforced_post_setup(
             )
             assert complete.status_code == 200, complete.text
 
-            monkeypatch.setattr(settings, "oidc_enabled", True)
-            monkeypatch.setattr(settings, "oidc_issuer_url", ISSUER)
-            monkeypatch.setattr(settings, "oidc_client_id", CLIENT_ID)
-            monkeypatch.setattr(settings, "oidc_redirect_uri", REDIRECT_URI)
+            await _configure_oidc(uow)
 
             assert (await setup_client.get("/setup/status")).status_code == 404
             gated = await setup_client.get("/api/shows")
@@ -702,7 +708,7 @@ async def test_allowed_groups_allow_and_deny_from_id_token_only(
     fake_http: FakeHttp,
     rsa_key: RSAKey,
 ) -> None:
-    _configure_oidc(monkeypatch, allowed_groups=["admins"])
+    await _configure_oidc(uow, allowed_groups=["admins"])
 
     denied, _ = await _complete_login(
         client,
@@ -1059,15 +1065,15 @@ async def test_login_and_callback_sanitize_next(
 )
 async def test_cookie_secure_flags_follow_scheme_and_setting(
     client: AsyncClient,
+    uow: UnitOfWork,
     configured_oidc: None,
     fake_http: FakeHttp,
     rsa_key: RSAKey,
-    monkeypatch: pytest.MonkeyPatch,
     base_url: str,
     cookie_secure: bool,
     expect_secure: bool,
 ) -> None:
-    monkeypatch.setattr(settings, "cookie_secure", cookie_secure)
+    await _configure_oidc(uow, cookie_secure=cookie_secure)
     async with AsyncClient(transport=ASGITransport(app=app), base_url=base_url) as scoped_client:
         login_response, _payload = await _begin_login(scoped_client)
         state_header = _set_cookie_headers(login_response, oidc.OIDC_STATE_COOKIE)[0]
@@ -1168,13 +1174,9 @@ async def test_websocket_gate_requires_session_and_accepts_valid_session(
         app.dependency_overrides.pop(get_job_feed, None)
 
 
-async def test_websocket_rejected_when_misconfigured(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(settings, "oidc_enabled", True)
-    monkeypatch.setattr(settings, "oidc_issuer_url", "")
-    monkeypatch.setattr(settings, "oidc_client_id", "")
-    monkeypatch.setattr(settings, "oidc_redirect_uri", "")
+async def test_websocket_rejected_when_misconfigured(client: AsyncClient, uow: UnitOfWork) -> None:
+    assert client  # the shared test UoW override feeds the middleware refresh
+    await _configure_oidc(uow, issuer="", client_id="", redirect_uri="")
     messages = await _run_websocket("/ws/jobs", [])
     assert messages == [{"type": "websocket.close", "code": 1008}]
 
