@@ -23,10 +23,8 @@ S3 probe). No settings or secret files are written.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import inspect
 import logging
-import secrets
 import sys
 import threading
 from contextlib import suppress
@@ -35,6 +33,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import anyio
+from quoin_auth import MAX_SETUP_ATTEMPTS, InMemorySetupToken, constant_time_equals
 
 from app.config import Settings
 from app.core.exceptions import InvalidOperationError, StorageError
@@ -137,52 +136,61 @@ def is_loopback_host(host: str | None) -> bool:
 # this process - only a restart (fresh process state) or the test-only
 # reset clears it.
 
-SETUP_TOKEN_MAX_FAILED_ATTEMPTS = 10
+SETUP_TOKEN_MAX_FAILED_ATTEMPTS = MAX_SETUP_ATTEMPTS
 
 
 class SetupAuthState:
-    """This process's setup authorization state: token, latch, attempt budget.
+    """This process's setup authorization state, backed by quoin_auth.
 
-    One concept, one object, one lock: the per-boot token and its
-    invalidation latch (previously module globals here) and the failed-
-    attempt budget keyed on the token's SHA-256 fingerprint (previously
-    globals in ``app.api.setup``) live together, guarded by a single
-    ``threading.Lock``. The router receives the process-wide instance
-    through the ``get_setup_auth_state`` dependency; nothing else mutates
-    it.
+    The shared ``InMemorySetupToken`` owns the single lock, the lazy mint,
+    the token-fingerprint-keyed failed-attempt budget and the invalidation
+    latch; this adapter keeps Dossier's public surface around it: the
+    ``setup_token=<token>`` warning at mint (through the package's
+    ``on_mint`` callback), a non-counting ``matches``, and the test-only
+    reset hooks. The router receives the process-wide instance through the
+    ``get_setup_auth_state`` dependency; nothing else mutates it.
     """
 
     def __init__(self, *, max_failed_attempts: int = SETUP_TOKEN_MAX_FAILED_ATTEMPTS) -> None:
         self._max_failed_attempts = max_failed_attempts
-        self._token: str | None = None
-        self._invalidated = False
-        self._failed_attempts = 0
-        # SHA-256 digest of the token the failures are counted against; a
-        # change means a new token was minted and the count restarts.
-        self._attempt_fingerprint: str | None = None
-        self._lock = threading.Lock()
+        # The last token this process minted, mirrored for matches: the
+        # package has no read-only getter and matching must never mint.
+        self._minted: str | None = None
+        self._tokens = self._new_tokens()
+
+    def _new_tokens(self) -> InMemorySetupToken:
+        return InMemorySetupToken(
+            max_attempts=self._max_failed_attempts,
+            on_mint=self._on_mint,
+        )
+
+    def _on_mint(self, token: str) -> None:
+        self._minted = token
+        logger.warning("setup_token=%s", token)
+
+    @staticmethod
+    def _candidate(provided: str | None) -> str | None:
+        # Header whitespace was tolerated before; keep that, and let the
+        # package's compare treat non-text as a plain mismatch.
+        return provided.strip() if isinstance(provided, str) else provided
 
     def get_or_create_token(self) -> str | None:
         """Return the per-boot setup token, minting it on first need.
 
-        Minting (``secrets.token_urlsafe(32)``) happens at most once per
-        boot and logs ``setup_token=<token>`` once at WARNING, under the
-        state lock so concurrent first-needs cannot double-mint or
-        double-log. Returns ``None`` when the token has been invalidated
-        for this process (attempt budget exhausted or setup completed);
-        the lazy mint must not recreate it in the same process.
+        Minting happens at most once per boot and logs
+        ``setup_token=<token>`` once at WARNING, under the package's lock so
+        concurrent first-needs cannot double-mint or double-log. Returns
+        ``None`` when the token has been invalidated for this process
+        (attempt budget exhausted or setup completed); the lazy mint must
+        not recreate it in the same process.
         """
 
-        with self._lock:
-            return self._get_or_create_token_locked()
+        return self._tokens.get_or_create()
 
     def matches(self, provided: str | None) -> bool:
         """Constant-time check of the ``X-Setup-Token`` header against memory."""
 
-        if not provided:
-            return False
-        with self._lock:
-            return self._matches_locked(provided)
+        return constant_time_equals(self._candidate(provided), self._minted)
 
     def invalidate(self) -> None:
         """Invalidate the per-boot token for the rest of this process.
@@ -193,100 +201,62 @@ class SetupAuthState:
         cannot immediately recreate a usable token.
         """
 
-        with self._lock:
-            self._invalidate_locked()
+        self._tokens.invalidate()
+        self._minted = None
 
     def reset_token(self) -> None:
         """Reset token state. Test-only: simulates a process restart.
 
-        Clears the minted token and the invalidation latch so the next
-        ``get_or_create_token`` mints (and logs) a fresh token, exactly as
-        a restarted API process would. The attempt budget and fingerprint
-        are deliberately left alone: the next mint changes the fingerprint,
-        which restarts the budget on the next verification. Production code
-        must never call this - in production only a real restart clears the
-        state.
+        Replaces the shared in-memory machine so the next
+        ``get_or_create_token`` mints (and logs) a fresh token with a fresh
+        attempt budget, exactly as a restarted API process would. Production
+        code must never call this - in production only a real restart
+        clears the state.
         """
 
-        with self._lock:
-            self._token = None
-            self._invalidated = False
+        self._tokens = self._new_tokens()
+        self._minted = None
 
     def reset_attempts(self) -> None:
         """Reset the failed-attempt budget (test isolation / fresh process)."""
 
-        with self._lock:
-            self._failed_attempts = 0
-            self._attempt_fingerprint = None
+        token = self._minted
+        if token is None:
+            return
+        if not self._tokens.verify(token):
+            # The machine was invalidated by an exhausted budget; the
+            # latch survives until reset_token, so there is nothing to
+            # reset here.
+            self._minted = None
 
     def verify(self, provided: str | None) -> bool:
         """Check a candidate token and maintain the failed-attempt budget.
 
-        The whole check-and-update runs under the one state lock: the stored
-        token's fingerprint restarts the budget when it changed, a match
-        resets it, and a mismatch counts a failure - at the budget the token
-        is invalidated and latched. Log messages and levels are unchanged
-        from the router-owned counter this replaces.
+        Delegates the check-and-update (fingerprint-keyed budget restart,
+        success reset, invalidation at the budget) to the package under its
+        one lock. Failures stay audit-logged by count only - never the
+        stored token or the guess.
         """
 
-        with self._lock:
-            stored = self._get_or_create_token_locked()
-            fingerprint = hashlib.sha256(stored.encode("utf-8")).hexdigest() if stored else None
-            if fingerprint != self._attempt_fingerprint:
-                # Token changed (new mint after restart/reset) or was
-                # invalidated: the budget restarts against the new value.
-                self._failed_attempts = 0
-                self._attempt_fingerprint = fingerprint
-            if self._matches_locked(provided):
-                self._failed_attempts = 0
-                return True
-            self._failed_attempts += 1
-            attempts = self._failed_attempts
-            if attempts >= self._max_failed_attempts:
-                self._invalidate_locked()
-                self._failed_attempts = 0
-                self._attempt_fingerprint = None
-                logger.warning(
-                    "setup token invalidated after %d consecutive failed "
-                    "attempts; restart the API to mint a new token",
-                    self._max_failed_attempts,
-                )
-            else:
-                logger.warning(
-                    "setup token attempt failed (%d/%d consecutive failures)",
-                    attempts,
-                    self._max_failed_attempts,
-                )
-            return False
-
-    def _get_or_create_token_locked(self) -> str | None:
-        if self._invalidated:
-            return None
-        if self._token is None:
-            self._token = secrets.token_urlsafe(32)
-            logger.warning("setup_token=%s", self._token)
-        return self._token
-
-    def _matches_locked(self, provided: str | None) -> bool:
-        if not provided:
-            return False
-        stored = None if self._invalidated else self._token
-        if not stored:
-            return False
-        # Compare on encoded bytes: compare_digest rejects non-ASCII str,
-        # so a non-ASCII header must be a plain mismatch (403), never a 500.
-        return secrets.compare_digest(provided.strip().encode("utf-8"), stored.encode("utf-8"))
-
-    def _invalidate_locked(self) -> None:
-        self._token = None
-        self._invalidated = True
+        if self._tokens.verify(self._candidate(provided)):
+            return True
+        if self._tokens.get_or_create() is None:
+            self._minted = None
+            logger.warning(
+                "setup token invalidated after %d consecutive failed "
+                "attempts; restart the API to mint a new token",
+                self._max_failed_attempts,
+            )
+        else:
+            logger.warning("setup token attempt failed")
+        return False
 
 
 _setup_auth = SetupAuthState()
 
 
 def setup_auth_state() -> SetupAuthState:
-    """The process-wide setup auth state (one object, one lock)."""
+    """The process-wide setup auth state."""
 
     return _setup_auth
 

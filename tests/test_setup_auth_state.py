@@ -26,6 +26,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SETUP_API_FILE = ROOT / "app" / "api" / "setup.py"
 
 
+@pytest.fixture(scope="session", autouse=True)
+def migrated_database() -> None:
+    """These checks are pure/unit; skip conftest's Postgres migration."""
+
+
 def _mint(auth: SetupAuthState) -> str:
     token = auth.get_or_create_token()
     assert token
@@ -118,7 +123,7 @@ def test_concurrent_mint_mints_once(monkeypatch: pytest.MonkeyPatch) -> None:
         mint_calls.append(nbytes)
         return real_token_urlsafe(nbytes)
 
-    monkeypatch.setattr(setup_service.secrets, "token_urlsafe", counting_token_urlsafe)
+    monkeypatch.setattr(secrets, "token_urlsafe", counting_token_urlsafe)
     barrier = threading.Barrier(8)
     mints: list[str | None] = []
     errors: list[BaseException] = []

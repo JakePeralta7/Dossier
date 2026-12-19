@@ -1,16 +1,20 @@
-"""Framework-free session, CSRF and cookie primitives.
+"""Dossier auth policy over the shared quoin_auth primitives.
 
-Consumed by the auth service, API routes and gate middleware. Keeping the
-token/CSRF/cookie rules here lets persistence and HTTP layers share one
-definition without importing FastAPI or SQLAlchemy.
+Consumed by the auth service, API routes and gate middleware. Dossier owns
+the policy named here (cookie name, CSRF header, session lifetimes); the
+framework-free primitives themselves -- constant-time text compare,
+session-token mint/hash and cookie attribute dictionaries -- are the exact
+pinned `quoin_auth` implementations, re-exported so persistence and HTTP
+layers keep one import surface without a second local copy.
 """
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import secrets
 from typing import Any
+
+from quoin_auth import constant_time_equals, hash_session_token, new_session_token
+from quoin_auth import cookies as _cookies
 
 SESSION_COOKIE = "dossier_session"
 CSRF_HEADER = "X-CSRF-Token"
@@ -20,60 +24,56 @@ SESSION_MAX_SECONDS = 604_800
 SESSION_TOUCH_SECONDS = 60
 
 
-def new_session_token() -> str:
-    """A fresh opaque session cookie token (never stored raw at rest)."""
-
-    return secrets.token_urlsafe(32)
-
-
-def hash_session_token(raw_token: str) -> str:
-    """The sha256 hex digest persisted in place of the raw session token."""
-
-    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-
-
 def new_csrf_token() -> str:
     """A fresh random CSRF token bound to a session at creation."""
 
     return secrets.token_urlsafe(32)
 
 
-def constant_time_equals(left: object, right: object) -> bool:
-    """Constant-time equality for token/CSRF text, unicode-safe.
-
-    Both operands are encoded to UTF-8 bytes before ``compare_digest``,
-    because comparing ``str`` values raises TypeError on non-ASCII input.
-    Non-string or missing operands never compare equal.
-    """
-
-    if not isinstance(left, str) or not isinstance(right, str):
-        return False
-    return hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
-
-
 def cookie_secure_for(cookie_secure: bool, scheme: str) -> bool:
     """Secure cookie flag: always when configured, else https requests only."""
 
-    return bool(cookie_secure) or scheme.strip().lower() == "https"
+    return _cookies.cookie_secure_for(configured=cookie_secure, scheme=scheme)
 
 
 def cookie_args(*, max_age: int, secure: bool = False) -> dict[str, Any]:
     """Keyword arguments for setting an auth cookie (``Response.set_cookie``).
 
-    Auth cookies are always HttpOnly, Path=/, SameSite=Lax; Secure follows
-    the caller's resolved flag.
+    Dossier policy: auth cookies are always HttpOnly, Path=/, SameSite=Lax;
+    Secure follows the caller's resolved flag.
     """
 
-    return {
-        "path": "/",
-        "max_age": max_age,
-        "httponly": True,
-        "secure": bool(secure),
-        "samesite": "lax",
-    }
+    return _cookies.cookie_args(
+        max_age=max_age,
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+        path="/",
+    )
 
 
 def clear_cookie_args(*, secure: bool = False) -> dict[str, Any]:
     """Keyword arguments for clearing an auth cookie (max_age=0)."""
 
-    return cookie_args(max_age=0, secure=secure)
+    return _cookies.clear_cookie_args(
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+        path="/",
+    )
+
+
+__all__ = [
+    "CSRF_HEADER",
+    "SESSION_COOKIE",
+    "SESSION_IDLE_SECONDS",
+    "SESSION_MAX_SECONDS",
+    "SESSION_TOUCH_SECONDS",
+    "clear_cookie_args",
+    "constant_time_equals",
+    "cookie_args",
+    "cookie_secure_for",
+    "hash_session_token",
+    "new_csrf_token",
+    "new_session_token",
+]
