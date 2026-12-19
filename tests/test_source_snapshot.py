@@ -20,6 +20,13 @@ from app.services import edit_sessions, track_refs
 _ROOT = Path(__file__).resolve().parents[1]
 _TRACK_REFS = _ROOT / "app" / "services" / "track_refs.py"
 _EDIT_SESSIONS = _ROOT / "app" / "services" / "edit_sessions.py"
+# Every other surface that used to own a private source copy: the shared
+# snapshot is the only projection, so none of these may define one again.
+_CONSOLIDATED = (
+    _ROOT / "app" / "services" / "edit_build.py",
+    _ROOT / "app" / "services" / "edit_exports.py",
+    _ROOT / "app" / "services" / "transcribe.py",
+)
 
 # name -> default, in declaration order. MISSING marks a required field.
 _FIELD_CONTRACT: tuple[tuple[str, object], ...] = (
@@ -141,6 +148,24 @@ def test_edit_sessions_has_no_private_source_copy() -> None:
     names = _class_names(tree)
     assert "_SourceRef" not in names
     assert "SourceSnapshot" not in names
+
+
+@pytest.mark.parametrize("path", _CONSOLIDATED, ids=lambda path: path.stem)
+def test_consolidated_surfaces_reuse_the_shared_snapshot(path: Path) -> None:
+    tree = _tree(path)
+    assert "_SourceRef" not in _class_names(tree)
+    imported = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "app.services.track_refs"
+        for alias in node.names
+    }
+    assert "SourceSnapshot" in imported
+
+
+def test_no_private_source_copy_survives_anywhere_in_app() -> None:
+    for path in sorted((_ROOT / "app").rglob("*.py")):
+        assert "_SourceRef" not in _class_names(_tree(path)), path
 
 
 def test_import_and_alias_ratchet() -> None:

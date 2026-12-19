@@ -71,7 +71,6 @@ from app.edit.runner import FilmCraftRunner
 from app.media.probe import ProbeResult, probe_async
 from app.media.storage import safe_relative_path, sha256_file_async, slugify
 from app.models.episode import Episode
-from app.models.source import Source
 from app.repositories.episode import SourceRepository
 from app.repositories.resource import ResourceRepository
 from app.repositories.unit_of_work import UnitOfWork
@@ -89,6 +88,7 @@ from app.services.paths import (
     resolve_workspace_prefix,
     scratch_workspace_path,
 )
+from app.services.track_refs import SourceSnapshot
 from app.services.workcache import working_set_cache
 from app.storage import (
     datasets_store,
@@ -144,25 +144,6 @@ class RenderOutcome:
 
 
 @dataclass(frozen=True, slots=True)
-class _SourceRef:
-    """The plain source fields a long encode needs after the read phase."""
-
-    id: UUID
-    key: str
-    path: str
-    sha256: str = ""
-
-    @classmethod
-    def of(cls, source: Source) -> _SourceRef:
-        return cls(
-            id=source.id,
-            key=source.key,
-            path=source.path,
-            sha256=source.sha256 or "",
-        )
-
-
-@dataclass(frozen=True, slots=True)
 class _ResourceRef:
     """The plain resource fields a revision's media pin set needs."""
 
@@ -186,7 +167,7 @@ class _Revision:
     prefix: str | None = None
     # Phase 4 pin set: every episode source and show resource the stored
     # revision may reference, resolved before the CLI opens it.
-    source_refs: tuple[_SourceRef, ...] = ()
+    source_refs: tuple[SourceSnapshot, ...] = ()
     resource_refs: tuple[_ResourceRef, ...] = ()
 
 
@@ -492,7 +473,7 @@ class EditExportService(BaseService):
 
         episode = await self._uow.repository(Episode).require(episode_id)
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
-        source_refs = tuple(_SourceRef.of(source) for source in sources)
+        source_refs = tuple(SourceSnapshot.of(source) for source in sources)
         resource_rows = await self._uow.repo(ResourceRepository).list_for_show(
             episode.show_id, limit=settings.resources_max_per_show
         )

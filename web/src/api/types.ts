@@ -26,9 +26,6 @@ export type S3AddressingStyle = Schemas["SetupCompleteRequest"]["s3_addressing_s
 export type SettingsView = Schemas["SettingsOut"];
 export type SettingsUpdateResult = Schemas["SettingsUpdateOut"];
 export type SettingField = Schemas["SettingFieldOut"];
-export type SettingGroup = Schemas["SettingGroupOut"];
-export type SettingSection = Schemas["SettingSectionOut"];
-export type BootstrapFact = Schemas["BootstrapFactOut"];
 export type SettingsS3TestInput = Schemas["SettingsS3TestRequest"];
 
 export type Season = Schemas["SeasonOut"];
