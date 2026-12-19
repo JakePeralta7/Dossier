@@ -42,7 +42,8 @@ after the build is absent from the provider catalog and construction falls
 back to the live registry). freeze_catalogs() builds if needed and freezes
 every catalog; it is called from app.checks.freeze_registries(), the
 existing startup freeze point reached by both the API lifespan and the
-worker on_startup.
+worker on_startup. reset_catalogs() is the explicit test/rebuild seam; it
+drops the snapshot, not the registries, and production never calls it.
 """
 
 from __future__ import annotations
@@ -81,6 +82,7 @@ __all__ = [
     "get_task_spec",
     "provider_factory_class",
     "provider_provenance_errors",
+    "reset_catalogs",
     "task_catalog",
     "validate_catalogs",
 ]
@@ -778,6 +780,19 @@ def catalogs() -> dict[str, PluginCatalog]:
     """The composed catalogs, building them on first use."""
 
     return build_catalogs()
+
+
+def reset_catalogs() -> None:
+    """Discard the composed snapshot so the next access rebuilds it.
+
+    Explicit test/rebuild seam only: production keeps the first-build-wins
+    semantics and never calls this. The live registries are untouched; only
+    the derived catalog snapshot (and its frozen state) is dropped.
+    """
+
+    global _built
+    _catalogs.clear()
+    _built = False
 
 
 def get_catalog(name: str) -> PluginCatalog:
