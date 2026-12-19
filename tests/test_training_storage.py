@@ -1050,7 +1050,7 @@ def test_training_reader_wrong_settings_key_fails_closed_without_leaking(
         {"s3_endpoint_url": "https://db.example.test:9000", "s3_bucket": "db-bucket"},
         {"s3_access_key": "AKID-DB", "s3_secret_key": "SECRET-DB"},
     )
-    monkeypatch.setenv("DOSSIER_SETTINGS_KEY", "wrong-key-0123456789abcdef0123456789abcdef")
+    monkeypatch.setenv("DOSSIER_SETTINGS_KEY", "test-wrong-settings-key-cccccccccccc")
 
     with pytest.raises(TrainingStorageError) as caught:
         resolve_s3_settings()

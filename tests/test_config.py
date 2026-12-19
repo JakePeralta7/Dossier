@@ -801,7 +801,7 @@ def test_persisted_value_validation_rejects_invalid_and_unknown_without_leaking(
 
 
 def test_secret_crypto_round_trip_and_missing_key_fail_closed() -> None:
-    key = "0123456789abcdef0123456789abcdef0123456789abcdef"
+    key = "test-settings-key-primary-aaaaaaaaaaaaaaaa"
     ciphertext = encrypt_secret(key, "SECRET-SENTINEL-VALUE")
     assert "SECRET-SENTINEL-VALUE" not in ciphertext
     assert decrypt_secret(key, ciphertext) == "SECRET-SENTINEL-VALUE"
@@ -815,7 +815,7 @@ def test_secret_crypto_round_trip_and_missing_key_fail_closed() -> None:
     with pytest.raises(SettingsKeyMissingError):
         decrypt_secret(None, ciphertext)
 
-    other_key = "fedcba9876543210fedcba9876543210fedcba9876543210"
+    other_key = "test-settings-key-secondary-bbbbbbbbbbbbbbbb"
     with pytest.raises(SettingsSecretUnavailableError) as wrong:
         decrypt_secret(other_key, ciphertext)
     assert wrong.value.code == "settings_secret_unreadable"

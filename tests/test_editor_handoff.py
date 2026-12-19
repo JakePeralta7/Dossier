@@ -79,7 +79,7 @@ def test_compose_config_forwards_only_bootstrap_env() -> None:
             "DOSSIER_FACE_MATCH_FLOOR": "0.9",
             "DOSSIER_ASD_TRACKED_CROPS": "true",
             "DOSSIER_EDITOR_TOKEN_SECRET": "editor-secret",
-            "DOSSIER_SETTINGS_KEY": "compose-render-key-0123456789abcdef",
+            "DOSSIER_SETTINGS_KEY": "test-settings-key-dddddddddddddddd",
         }
     )
     rendered = _render_api_environment(env)
@@ -91,7 +91,7 @@ def test_compose_config_forwards_only_bootstrap_env() -> None:
     assert "DOSSIER_EDITOR_TOKEN_TTL_S" not in rendered
 
     # Bootstrap values are forwarded.
-    assert rendered["DOSSIER_SETTINGS_KEY"] == "compose-render-key-0123456789abcdef"
+    assert rendered["DOSSIER_SETTINGS_KEY"] == "test-settings-key-dddddddddddddddd"
     assert rendered["DOSSIER_EDITOR_TOKEN_SECRET"] == "editor-secret"
 
     # Two UI-owned keys stay only as one-time legacy import sources so the
