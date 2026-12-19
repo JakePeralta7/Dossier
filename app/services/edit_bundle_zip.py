@@ -22,15 +22,13 @@ from __future__ import annotations
 import struct
 import zlib
 from collections.abc import AsyncIterator, Sequence
-from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
-from typing import BinaryIO
 
 import anyio
 
 from app.core.exceptions import StorageError
-from app.storage.base import ObjectStore
+from app.storage.base import ObjectStore, reading
 
 CHUNK_BYTES = 1024 * 1024
 """Bytes read from (and yielded for) one stored entry at a time."""
@@ -124,18 +122,15 @@ async def zip_archive(
         crc = 0
         written = 0
         streamed = await entry.store.get_stream(entry.key)
-        try:
+        async with reading(streamed) as stream:
             while True:
-                chunk = await anyio.to_thread.run_sync(partial(streamed.stream.read, chunk_bytes))
+                chunk = await anyio.to_thread.run_sync(partial(stream.read, chunk_bytes))
                 if not chunk:
                     break
                 crc = zlib.crc32(chunk, crc)
                 written += len(chunk)
                 offset += len(chunk)
                 yield chunk
-        finally:
-            with anyio.CancelScope(shield=True):
-                await anyio.to_thread.run_sync(partial(_close_quietly, streamed.stream))
         if written != entry.size_bytes:
             raise StorageError("the stored object size changed while it was streaming")
         descriptor = _descriptor(crc, written, limit)
@@ -275,13 +270,6 @@ def _is_zip64(size_bytes: int, limit: int) -> bool:
     """Whether a 32-bit size field cannot hold ``size_bytes`` (or would collide)."""
 
     return size_bytes >= limit
-
-
-def _close_quietly(stream: BinaryIO) -> None:
-    """A broken or already-closed stream must never mask the download outcome."""
-
-    with suppress(Exception):
-        stream.close()
 
 
 __all__ = ["CHUNK_BYTES", "ZIP64_LIMIT", "ZipEntry", "zip_archive"]

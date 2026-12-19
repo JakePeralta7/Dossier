@@ -64,7 +64,7 @@ from app.services.workcache import (
     managed_source_key,
     pinned_source_paths,
 )
-from app.storage.base import ObjectStore, get_text
+from app.storage.base import ObjectStore, get_text, reading
 from app.storage.cache import WorkingSetCache
 
 logger = logging.getLogger("dossier.tracks")
@@ -374,13 +374,10 @@ class TrackAudio:
 
         store = self._store
         streamed = await store.get_stream(audio_cache_key(workspace_prefix, source_id))
-        try:
+        async with reading(streamed) as stream:
             downloaded_sha = await anyio.to_thread.run_sync(
-                partial(_copy_stream_to_file, streamed.stream, local)
+                partial(_copy_stream_to_file, stream, local)
             )
-        finally:
-            with anyio.CancelScope(shield=True), suppress(Exception):
-                await anyio.to_thread.run_sync(streamed.stream.close)
         if downloaded_sha != expected_sha256:
             with anyio.CancelScope(shield=True), suppress(Exception):
                 await anyio.to_thread.run_sync(partial(Path.unlink, local, missing_ok=True))
