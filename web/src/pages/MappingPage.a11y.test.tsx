@@ -1,8 +1,8 @@
+import { expectNoSeriousAxeViolations } from "@jakeperalta7/ui-components/test/axe";
 import { screen, within } from "@testing-library/react";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, it } from "vitest";
-import { expectNoSeriousAxeViolations } from "../test/axe";
 import { EPISODE_ID, makeIdentitySuggestions, makeTurn } from "../test/fixtures";
 import { renderWithQuery as render } from "../test/query";
 import { CLEARED_MATCH, serveReviewApi } from "../test/review-api";

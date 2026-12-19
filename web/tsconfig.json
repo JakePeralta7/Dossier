@@ -13,7 +13,11 @@
     "isolatedModules": true,
     "paths": {
       "@ui": ["./node_modules/@jakeperalta7/ui-components/src/index.ts"],
-      "@ui/*": ["./node_modules/@jakeperalta7/ui-components/src/*"]
+      "@ui/*": ["./node_modules/@jakeperalta7/ui-components/src/*"],
+      "@jakeperalta7/ui-components/lib/*": ["./node_modules/@jakeperalta7/ui-components/src/lib/*"],
+      "@jakeperalta7/ui-components/test/*": [
+        "./node_modules/@jakeperalta7/ui-components/src/test/*"
+      ]
     },
     "types": ["vite/client"]
   },

@@ -1,7 +1,7 @@
+import { expectNoSeriousAxeViolations } from "@jakeperalta7/ui-components/test/axe";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { expectNoSeriousAxeViolations } from "../../test/axe";
 import {
   EPISODE_ID,
   makeFaceCluster,

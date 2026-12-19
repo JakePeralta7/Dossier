@@ -221,7 +221,11 @@ describe("useEditorSession", () => {
 
   it("fails immediately on a session error: no encode is ever waited for", async () => {
     vi.spyOn(api, "createEditSession").mockRejectedValue(
-      new ApiError(404, "not found", { code: "NotFoundError", detail: "no project" }),
+      new ApiError({
+        status: 404,
+        message: "not found",
+        body: { code: "NotFoundError", detail: "no project" },
+      }),
     );
     render(<Harness episodeId={EPISODE_ID} />);
     stubIframe(makeEditor());
@@ -346,9 +350,13 @@ describe("useEditorSession", () => {
     await renderToEditing(makeEditSession(), editor);
     await waitFor(() => expect(latest().bundle).not.toBeNull());
     vi.mocked(api.getEditBundle).mockRejectedValue(
-      new ApiError(409, "the edit project moved since this editor session was opened", {
-        code: "ConflictError",
-        detail: "the edit project moved since this editor session was opened",
+      new ApiError({
+        status: 409,
+        message: "the edit project moved since this editor session was opened",
+        body: {
+          code: "ConflictError",
+          detail: "the edit project moved since this editor session was opened",
+        },
       }),
     );
 

@@ -1,3 +1,4 @@
+import { parseApiErrorBody } from "@jakeperalta7/ui-components/lib/http";
 import { describe, expect, it } from "vitest";
 import envelopesTable from "./error-envelopes.contract.json";
 import { ApiError, errorMessage, operatorMessage } from "./errors";
@@ -135,79 +136,60 @@ describe("errorMessage", () => {
   });
 });
 
-describe("ApiError dual-read fields", () => {
-  it("derives code/detail/fields from the house envelope additively", () => {
+describe("shared ApiError normalization", () => {
+  it("is the one error class re-exported by errors.ts", () => {
+    expect(parseApiErrorBody({}, { status: 400 })).toBeInstanceOf(ApiError);
+  });
+
+  it("normalizes the house envelope into code/detail/fields", () => {
     const body = {
       code: "ValidationError",
       detail: "request validation failed",
       fields: { name: "is required" },
     };
-    const error = new ApiError(422, "is required", body);
+    const error = parseApiErrorBody(body, { status: 422 });
     expect(error.status).toBe(422);
-    expect(error.message).toBe("is required");
-    expect(error.body).toBe(body);
     expect(error.code).toBe("ValidationError");
     expect(error.detail).toBe("request validation failed");
-    expect(error.fields).toEqual({ name: "is required" });
-    expect(error.cause).toBeUndefined();
+    expect(error.message).toBe("request validation failed");
+    expect(error.fields).toEqual({ name: ["is required"] });
+    expect(error.body).toBe(body);
   });
 
-  it("leaves code/detail/fields undefined for a non-envelope body", () => {
-    const error = new ApiError(500, "Request failed (500)", "boom");
-    expect(error.code).toBeUndefined();
+  it("keeps the status fallback code and empty fields for a non-envelope body", () => {
+    const error = parseApiErrorBody("boom", { status: 500 });
+    expect(error.code).toBe("http_500");
     expect(error.detail).toBeUndefined();
-    expect(error.fields).toBeUndefined();
+    expect(error.fields).toEqual({});
+    expect(error.errors).toEqual([]);
   });
 
-  it("explicit client-side code wins and records the cause", () => {
-    const cause = new Error("aborted");
-    const error = new ApiError(
-      0,
-      "Request timed out after 30s. Try again.",
-      undefined,
-      cause,
-      "timeout_error",
-    );
-    expect(error.code).toBe("timeout_error");
-    expect(error.detail).toBe("timeout_error");
-    expect(error.cause).toBe(cause);
-  });
-});
-
-describe("canonical problem envelope", () => {
-  const canonical = {
-    type: "about:blank",
-    title: "Unprocessable Entity",
-    status: 422,
-    detail: "request validation failed",
-    instance: "/api/shows",
-    code: "ValidationError",
-    request_id: "corr-123",
-    errors: [{ field: "name", code: "missing", detail: "Field required" }],
-  };
-
-  it("decodes the canonical members and derives the legacy fields map", () => {
-    const error = new ApiError(422, "Field required", canonical);
-    expect(error.type).toBe("about:blank");
+  it("reads the canonical members and derives fields from errors", () => {
+    const canonical = {
+      type: "about:blank",
+      title: "Unprocessable Entity",
+      status: 422,
+      detail: "request validation failed",
+      instance: "/api/shows",
+      code: "ValidationError",
+      request_id: "corr-123",
+      errors: [{ field: "name", code: "missing", detail: "Field required" }],
+    };
+    const error = parseApiErrorBody(canonical, { status: 422, requestId: "corr-123" });
     expect(error.title).toBe("Unprocessable Entity");
     expect(error.code).toBe("ValidationError");
     expect(error.detail).toBe("request validation failed");
     expect(error.requestId).toBe("corr-123");
     expect(error.errors).toEqual([{ field: "name", code: "missing", detail: "Field required" }]);
-    expect(error.fields).toEqual({ name: "Field required" });
-  });
-
-  it("keeps reading the legacy fields map when there is no errors array", () => {
-    const error = new ApiError(422, "is required", {
-      code: "ValidationError",
-      detail: "request validation failed",
-      fields: { name: "is required" },
-    });
-    expect(error.errors).toBeUndefined();
-    expect(error.fields).toEqual({ name: "is required" });
+    expect(error.fields.name).toContain("Field required");
   });
 
   it("prefers canonical field errors, then legacy fields, then detail and title", () => {
+    const canonical = {
+      title: "Unprocessable Entity",
+      detail: "request validation failed",
+      errors: [{ field: "name", code: "missing", detail: "Field required" }],
+    };
     expect(errorMessage(canonical, "fallback")).toBe("Field required");
     expect(
       errorMessage({ detail: "request validation failed", fields: { name: "is required" } }, "f"),
@@ -227,15 +209,16 @@ describe("shared canonical envelope table", () => {
     const message = errorMessage(body, "fallback");
     expect(message).not.toBe("fallback");
 
-    const error = new ApiError(Number(status), message, body);
+    const error = parseApiErrorBody(body, { status: Number(status) });
     expect(error.status).toBe(Number(status));
     expect(error.status).toBe(body.status);
-    expect(error.type).toBe(body.type);
     expect(error.title).toBe(body.title);
     expect(error.code).toBe(body.code);
     expect(error.detail).toBe(body.detail);
     expect(error.requestId).toBe(body.request_id);
-    expect(error.errors).toEqual(body.errors);
-    expect(error.fields).toEqual(body.fields);
+    if (body.errors) expect(error.errors).toEqual(expect.arrayContaining(body.errors));
+    for (const [field, detail] of Object.entries(body.fields ?? {})) {
+      expect(error.fields[field]).toContain(detail);
+    }
   });
 });

@@ -9,6 +9,7 @@ import {
   parseApiErrorDetail,
   parseEditRevision,
   setUnauthorizedHandler,
+  TimeoutError,
 } from "./client";
 import { getCsrfToken, setCsrfToken } from "./csrf";
 
@@ -295,14 +296,14 @@ describe("api client F2 contract (fake fetch)", () => {
     expect(init.signal).toBeInstanceOf(AbortSignal);
     expect(init.signal).not.toBe(caller.signal);
     expect(init.signal?.aborted).toBe(false);
-    expect((init.headers as Record<string, string>).Accept).toBe(
+    expect((init.headers as Headers).get("Accept")).toBe(
       "application/problem+json, application/json",
     );
   });
 
-  it("resolves a 200 with an empty body as null without parsing", async () => {
+  it("resolves a 200 with an empty body as undefined without parsing", async () => {
     fetchMock.mockResolvedValue(fakeResponse(200, ""));
-    await expect(api.health()).resolves.toBeNull();
+    await expect(api.health()).resolves.toBeUndefined();
   });
 
   it.each([
@@ -336,7 +337,7 @@ describe("api client F2 contract (fake fetch)", () => {
     expect(apiError.code).toBe("StorageError");
     expect(apiError.detail).toBe("object storage is unavailable");
     expect(apiError.message).toBe("object storage is unavailable");
-    expect(apiError.fields).toBeUndefined();
+    expect(apiError.fields).toEqual({});
     expect(apiError.body).toEqual(body);
   });
 
@@ -354,7 +355,7 @@ describe("api client F2 contract (fake fetch)", () => {
     expect(apiError.status).toBe(422);
     expect(apiError.code).toBe("ValidationError");
     expect(apiError.detail).toBe("request validation failed");
-    expect(apiError.fields).toEqual(body.fields);
+    expect(apiError.fields).toEqual({ name: ["is required"], title: ["is too short"] });
     expect(apiError.message).toBe("is required; is too short");
     expect(apiError.body).toEqual(body);
   });
@@ -368,10 +369,10 @@ describe("api client F2 contract (fake fetch)", () => {
     expect(apiError.status).toBe(500);
     expect(apiError.message).toBe("Request failed (500)");
     expect(apiError.body).toBe("boom");
-    expect(apiError.code).toBeUndefined();
+    expect(apiError.code).toBe("http_500");
   });
 
-  it("classifies network failure as a status-0 network_error ApiError with cause", async () => {
+  it("classifies network failure as a status-0 network_error ApiError", async () => {
     const failure = new TypeError("Failed to fetch");
     fetchMock.mockRejectedValue(failure);
 
@@ -380,11 +381,11 @@ describe("api client F2 contract (fake fetch)", () => {
     const apiError = error as ApiError;
     expect(apiError.status).toBe(0);
     expect(apiError.code).toBe("network_error");
-    expect(apiError.detail).toBe("network_error");
-    expect(apiError.cause).toBe(failure);
+    expect(apiError.message).toBe("Failed to fetch");
+    expect(apiError.detail).toBeUndefined();
   });
 
-  it("times out before headers as timeout_error with the abort as cause", async () => {
+  it("times out before headers as TimeoutError", async () => {
     vi.useFakeTimers();
     fetchMock.mockImplementation((_url: string, init?: RequestInit) => pendingUntilAbort(init));
 
@@ -393,15 +394,13 @@ describe("api client F2 contract (fake fetch)", () => {
     const error = await captured;
 
     expect(API_FETCH_TIMEOUT_MS).toBe(30_000);
-    expect(error).toBeInstanceOf(ApiError);
-    const apiError = error as ApiError;
-    expect(apiError.status).toBe(0);
-    expect(apiError.code).toBe("timeout_error");
-    expect(apiError.detail).toBe("timeout_error");
-    expect((apiError.cause as { name?: unknown })?.name).toBe("AbortError");
+    expect(error).toBeInstanceOf(TimeoutError);
+    const timeout = error as TimeoutError;
+    expect(timeout.timeoutMs).toBe(API_FETCH_TIMEOUT_MS);
+    expect(timeout.message).toBe("Request timed out after 30000ms");
   });
 
-  it("times out during the body read as timeout_error, not a raw abort", async () => {
+  it("times out during the body read as TimeoutError, not a raw abort", async () => {
     vi.useFakeTimers();
     fetchMock.mockImplementation((_url: string, init?: RequestInit) =>
       Promise.resolve(responseWithPendingBody(init)),
@@ -412,10 +411,8 @@ describe("api client F2 contract (fake fetch)", () => {
     await vi.advanceTimersByTimeAsync(API_FETCH_TIMEOUT_MS);
     const error = await captured;
 
-    expect(error).toBeInstanceOf(ApiError);
-    const apiError = error as ApiError;
-    expect(apiError.code).toBe("timeout_error");
-    expect((apiError.cause as { name?: unknown })?.name).toBe("AbortError");
+    expect(error).toBeInstanceOf(TimeoutError);
+    expect((error as TimeoutError).timeoutMs).toBe(API_FETCH_TIMEOUT_MS);
   });
 
   it("aborts a slow-drip body past the deadline as timeout, never success", async () => {
@@ -429,9 +426,8 @@ describe("api client F2 contract (fake fetch)", () => {
     await vi.advanceTimersByTimeAsync(API_FETCH_TIMEOUT_MS);
     const error = await captured;
 
-    expect(error).toBeInstanceOf(ApiError);
-    expect((error as ApiError).code).toBe("timeout_error");
-    expect((error as Error).message).toBe("Request timed out after 30s. Try again.");
+    expect(error).toBeInstanceOf(TimeoutError);
+    expect((error as Error).message).toBe("Request timed out after 30000ms");
   });
 
   it("classifies network failure during the body read as network_error", async () => {
@@ -445,8 +441,9 @@ describe("api client F2 contract (fake fetch)", () => {
     const error = await api.health().catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(ApiError);
     const apiError = error as ApiError;
+    expect(apiError.status).toBe(0);
     expect(apiError.code).toBe("network_error");
-    expect(apiError.cause).toBe(failure);
+    expect(apiError.message).toBe("body stream failed");
   });
 
   it("rethrows the caller abort reason unchanged, distinct from timeout", async () => {
@@ -592,5 +589,71 @@ describe("api client auth/CSRF handling", () => {
 
     await expect(api.session()).rejects.toBeInstanceOf(ApiError);
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("api client CSRF refresh-and-retry", () => {
+  const session = {
+    auth_enabled: true,
+    authenticated: true,
+    user: { email: "ada@example.test", name: "Ada Lovelace", preferred_username: "ada" },
+    csrf_token: "fresh-csrf",
+  };
+
+  it("retries a CSRF 403 exactly once with the refreshed token", async () => {
+    setCsrfToken("stale-csrf");
+    const seen: Array<string | null> = [];
+    let attempts = 0;
+    server.use(
+      http.get("/api/auth/session", () => HttpResponse.json(session)),
+      http.post("/api/shows", ({ request }) => {
+        seen.push(request.headers.get("x-csrf-token"));
+        attempts += 1;
+        if (attempts === 1) {
+          return HttpResponse.json(
+            { code: "csrf_invalid", detail: "CSRF token missing or invalid" },
+            { status: 403 },
+          );
+        }
+        return HttpResponse.json({ id: "show-1" });
+      }),
+    );
+
+    await expect(api.createShow("Retry me")).resolves.toEqual({ id: "show-1" });
+    expect(seen).toEqual(["stale-csrf", "fresh-csrf"]);
+    expect(getCsrfToken()).toBe("fresh-csrf");
+  });
+
+  it("surfaces the second CSRF 403 without a third attempt", async () => {
+    setCsrfToken("stale-csrf");
+    let attempts = 0;
+    server.use(
+      http.get("/api/auth/session", () => HttpResponse.json(session)),
+      http.post("/api/shows", () => {
+        attempts += 1;
+        return HttpResponse.json(
+          { code: "csrf_invalid", detail: "CSRF token missing or invalid" },
+          { status: 403 },
+        );
+      }),
+    );
+
+    const error = await api.createShow("Still rejected").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(403);
+    expect(attempts).toBe(2);
+  });
+
+  it("does not retry a 403 that is not a CSRF rejection", async () => {
+    let attempts = 0;
+    server.use(
+      http.post("/api/shows", () => {
+        attempts += 1;
+        return HttpResponse.json({ code: "forbidden", detail: "not allowed" }, { status: 403 });
+      }),
+    );
+
+    await expect(api.createShow("Denied")).rejects.toBeInstanceOf(ApiError);
+    expect(attempts).toBe(1);
   });
 });

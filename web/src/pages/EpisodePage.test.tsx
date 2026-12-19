@@ -1,3 +1,4 @@
+import { expectNoSeriousAxeViolations } from "@jakeperalta7/ui-components/test/axe";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
@@ -6,7 +7,6 @@ import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import type { EpisodeDetail, FaceTrack, Job, Season, SpeakerTurn } from "../api/types";
 import { resolveWidgetSlots } from "../core/registry";
-import { expectNoSeriousAxeViolations } from "../test/axe";
 import {
   EPISODE_ID,
   makeEpisode,

@@ -1,29 +1,42 @@
+import { ApiError } from "@jakeperalta7/ui-components/lib/http";
+import {
+  createQueryClient,
+  QUERY_RETRY_LIMIT,
+  shouldRetryQuery,
+} from "@jakeperalta7/ui-components/lib/query-client";
 import { describe, expect, it } from "vitest";
-import { ApiError } from "./errors";
-import { createQueryClient, shouldRetryQuery } from "./query-client";
+import { queryClient } from "./query-client";
 import { QUERY_KEYS } from "./query-keys";
 
+const apiError = (status: number) => new ApiError({ status, message: `status ${status}` });
+
 describe("shouldRetryQuery", () => {
-  it("never retries 4xx ApiErrors", () => {
-    expect(shouldRetryQuery(0, new ApiError(404, "missing", null))).toBe(false);
-    expect(shouldRetryQuery(0, new ApiError(403, "denied", null))).toBe(false);
+  it("never retries 4xx errors", () => {
+    expect(shouldRetryQuery(0, apiError(404))).toBe(false);
+    expect(shouldRetryQuery(0, apiError(403))).toBe(false);
   });
 
   it("retries transient failures at most twice", () => {
-    expect(shouldRetryQuery(0, new ApiError(503, "down", null))).toBe(true);
+    expect(shouldRetryQuery(0, apiError(503))).toBe(true);
     expect(shouldRetryQuery(1, new Error("network"))).toBe(true);
     expect(shouldRetryQuery(2, new Error("network"))).toBe(false);
+    expect(QUERY_RETRY_LIMIT).toBe(2);
   });
 });
 
-describe("createQueryClient", () => {
-  it("uses fleet defaults: 30s staleTime, no focus refetch, no mutation retry", () => {
-    const client = createQueryClient();
-    const queryDefaults = client.getDefaultOptions().queries;
-    const mutationDefaults = client.getDefaultOptions().mutations;
-    expect(queryDefaults?.staleTime).toBe(30_000);
-    expect(queryDefaults?.refetchOnWindowFocus).toBe(false);
-    expect(mutationDefaults?.retry).toBe(false);
+describe("app query client", () => {
+  it("uses the shared fleet defaults", () => {
+    const defaults = queryClient.getDefaultOptions().queries;
+    expect(defaults?.staleTime).toBe(30_000);
+    expect(defaults?.refetchOnWindowFocus).toBe(false);
+    expect(defaults?.retry).toBe(shouldRetryQuery);
+    expect(queryClient.getDefaultOptions().mutations?.retry).toBe(false);
+  });
+
+  it("keeps gcTime as the only global override", () => {
+    const client = createQueryClient({ gcTime: 60_000 });
+    expect(client.getDefaultOptions().queries?.gcTime).toBe(60_000);
+    expect(queryClient.getDefaultOptions().queries?.gcTime).toBeUndefined();
   });
 });
 
