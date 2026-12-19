@@ -15,11 +15,23 @@ from typing import Any, Protocol, runtime_checkable
 
 @runtime_checkable
 class PersistedSettingsSource(Protocol):
-    """Read-only persisted settings payload."""
+    """Read-only persisted settings payload.
 
-    values: Mapping[str, Any]
-    secrets: Mapping[str, str]
-    setup_completed_at: Any
+    Members are read-only properties, not mutable attributes: a source may
+    expose narrower concrete types (``dict[str, str]`` secrets) and a settable
+    protocol attribute would require the exact ``Mapping`` type (invariant).
+    Read-only members are covariant, so legacy dataclasses and snapshots both
+    satisfy the protocol.
+    """
+
+    @property
+    def values(self) -> Mapping[str, Any]: ...
+
+    @property
+    def secrets(self) -> Mapping[str, str]: ...
+
+    @property
+    def setup_completed_at(self) -> Any: ...
 
 
 def source_payload(
