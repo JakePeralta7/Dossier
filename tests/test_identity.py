@@ -18,7 +18,6 @@ from httpx import AsyncClient
 from sqlalchemy import func, select
 
 from app.api.deps import get_identity_service
-from app.config import settings
 from app.core.exceptions import ConflictError, InvalidOperationError
 from app.core.ids import new_uuid7
 from app.main import app
@@ -47,6 +46,7 @@ from app.services.matches import MatchService
 from app.services.pensieve import PensieveExportService
 from app.services.thresholds import resolve_face_thresholds, resolve_match_thresholds
 from tests.fakes import FakeObjectStore
+from tests.settings_support import apply_settings
 
 MODEL = "test-voice"
 FACE_MODEL = "test-face"
@@ -57,16 +57,16 @@ FACE_MODEL = "test-face"
 
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "voice_backend", MODEL)
-    monkeypatch.setattr(settings, "face_embed_backend", FACE_MODEL)
-    monkeypatch.setattr(settings, "match_floor", 0.65)
-    monkeypatch.setattr(settings, "match_margin", 0.06)
-    monkeypatch.setattr(settings, "face_match_floor", None)
-    monkeypatch.setattr(settings, "face_match_margin", None)
+    apply_settings(monkeypatch, voice_backend=MODEL)
+    apply_settings(monkeypatch, face_embed_backend=FACE_MODEL)
+    apply_settings(monkeypatch, match_floor=0.65)
+    apply_settings(monkeypatch, match_margin=0.06)
+    apply_settings(monkeypatch, face_match_floor=None)
+    apply_settings(monkeypatch, face_match_margin=None)
     # Voice calibration ships default-off; pin it so an ambient env cannot
     # change the expectations of the raw-cosine tests.
-    monkeypatch.setattr(settings, "voice_asnorm", False)
-    monkeypatch.setattr(settings, "voice_qmf_k", 0.0)
+    apply_settings(monkeypatch, voice_asnorm=False)
+    apply_settings(monkeypatch, voice_qmf_k=0.0)
 
 
 # --------------------------------------------------------------------------- builders
@@ -528,8 +528,8 @@ async def _single_person_score_episode(
 async def test_face_floor_gates_face_candidates_but_not_voice(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "face_match_floor", 0.9)
-    monkeypatch.setattr(settings, "face_match_margin", 0.06)
+    apply_settings(monkeypatch, face_match_floor=0.9)
+    apply_settings(monkeypatch, face_match_margin=0.06)
     episode, store = await _single_person_score_episode(uow, tmp_path, 0.8)
 
     result = await _suggest(uow, episode.id, store)
@@ -554,9 +554,9 @@ async def test_face_floor_gates_face_candidates_but_not_voice(
 async def test_voice_floor_gates_voice_candidates_but_not_face(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "match_floor", 0.9)
-    monkeypatch.setattr(settings, "face_match_floor", 0.5)
-    monkeypatch.setattr(settings, "face_match_margin", 0.06)
+    apply_settings(monkeypatch, match_floor=0.9)
+    apply_settings(monkeypatch, face_match_floor=0.5)
+    apply_settings(monkeypatch, face_match_margin=0.06)
     episode, store = await _single_person_score_episode(uow, tmp_path, 0.8)
 
     result = await _suggest(uow, episode.id, store)
@@ -577,8 +577,8 @@ async def test_face_margin_gates_face_candidates_but_not_voice(
 ) -> None:
     # Same top-1 score and same top-1/top-2 margin (0.1) for both modalities;
     # only the face margin gate (0.5, not the voice 0.06) rejects the face.
-    monkeypatch.setattr(settings, "face_match_floor", 0.65)
-    monkeypatch.setattr(settings, "face_match_margin", 0.5)
+    apply_settings(monkeypatch, face_match_floor=0.65)
+    apply_settings(monkeypatch, face_match_margin=0.5)
     show, episode, _datasets, _root, source_id, store = await _face_episode(uow, tmp_path)
     dana = await _person(uow, show.id, "Dana")
     noa = await _person(uow, show.id, "Noa")
@@ -711,7 +711,7 @@ async def test_face_skip_reason_table(
 ) -> None:
     show, episode, datasets, _root, source_id, store = await _face_episode(uow, tmp_path)
     if backend != "unchanged":
-        monkeypatch.setattr(settings, "face_embed_backend", backend)
+        apply_settings(monkeypatch, face_embed_backend=backend)
     dana = await _person(uow, show.id, "Dana")
     await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
     await _faceprint(uow, dana.id, _face_vector(1.0, 0.0), model=faceprint_model)
@@ -759,7 +759,7 @@ async def test_legacy_track_without_provenance_is_accepted_for_sface(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     show, episode, datasets, _root, source_id, store = await _face_episode(uow, tmp_path)
-    monkeypatch.setattr(settings, "face_embed_backend", "sface")
+    apply_settings(monkeypatch, face_embed_backend="sface")
     dana = await _person(uow, show.id, "Dana")
     await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
     await _faceprint(uow, dana.id, _face_vector(1.0, 0.0), model="sface")
@@ -783,7 +783,7 @@ async def test_track_with_matching_model_and_raw_dim_is_accepted(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     show, episode, datasets, _root, source_id, store = await _face_episode(uow, tmp_path)
-    monkeypatch.setattr(settings, "face_embed_backend", "sface")
+    apply_settings(monkeypatch, face_embed_backend="sface")
     dana = await _person(uow, show.id, "Dana")
     await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
     await _faceprint(uow, dana.id, _face_vector(1.0, 0.0), model="sface")
@@ -964,7 +964,7 @@ async def _cohort_episode(
 async def test_asnorm_excludes_the_target_person_from_the_cohort(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "voice_asnorm", True)
+    apply_settings(monkeypatch, voice_asnorm=True)
     episode, store, dana = await _cohort_episode(uow, tmp_path)
     # Folded in: face evidence in the same suggest call stays raw cosine.
     source_id = await _source(uow, episode.id)
@@ -988,7 +988,7 @@ async def test_asnorm_excludes_the_target_person_from_the_cohort(
 async def test_asnorm_small_cohort_falls_back_to_raw_cosines_in_suggest(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "voice_asnorm", True)
+    apply_settings(monkeypatch, voice_asnorm=True)
     show, episode, _datasets, root, store = await _episode(uow, tmp_path)
     await _turn(uow, episode.id, "S0")
     dana = await _person(uow, show.id, "Dana")
@@ -1030,7 +1030,7 @@ async def test_asnorm_and_qmf_default_off_is_identical_to_raw_cosine(
 async def test_qmf_raises_the_voice_gate_for_low_quality_queries(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "voice_qmf_k", 0.2)
+    apply_settings(monkeypatch, voice_qmf_k=0.2)
     show, episode, _datasets, root, store = await _episode(uow, tmp_path)
     await _turn(uow, episode.id, "S0")
     source_id = await _source(uow, episode.id)
@@ -1127,8 +1127,8 @@ async def test_face_threshold_resolver_precedence(
         "settings (no calibrated face model thresholds on record)",
     )
     # Face settings win over the legacy pair.
-    monkeypatch.setattr(settings, "face_match_floor", 0.81)
-    monkeypatch.setattr(settings, "face_match_margin", 0.21)
+    apply_settings(monkeypatch, face_match_floor=0.81)
+    apply_settings(monkeypatch, face_match_margin=0.21)
     configured = await resolve_face_thresholds(uow, None)
     assert configured == (
         0.81,
@@ -1159,8 +1159,8 @@ async def test_face_threshold_resolver_precedence(
 async def test_face_threshold_resolver_falls_back_on_partial_metrics(
     uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "face_match_floor", 0.81)
-    monkeypatch.setattr(settings, "face_match_margin", 0.21)
+    apply_settings(monkeypatch, face_match_floor=0.81)
+    apply_settings(monkeypatch, face_match_margin=0.21)
     partial = await uow.repository(Model).add(
         Model(
             kind="face",
@@ -1191,13 +1191,13 @@ async def test_face_threshold_resolver_falls_back_on_partial_metrics(
 async def test_face_threshold_resolver_inherits_legacy_per_setting(
     uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "face_match_floor", 0.81)
+    apply_settings(monkeypatch, face_match_floor=0.81)
     floor, margin, source = await resolve_face_thresholds(uow, None)
     assert (floor, margin) == (pytest.approx(0.81), pytest.approx(0.06))
     assert "face_match_floor + legacy match_margin" in source
 
-    monkeypatch.setattr(settings, "face_match_floor", None)
-    monkeypatch.setattr(settings, "face_match_margin", 0.21)
+    apply_settings(monkeypatch, face_match_floor=None)
+    apply_settings(monkeypatch, face_match_margin=0.21)
     floor, margin, source = await resolve_face_thresholds(uow, None)
     assert (floor, margin) == (pytest.approx(0.65), pytest.approx(0.21))
     assert "legacy match_floor + face_match_margin" in source
@@ -1219,8 +1219,8 @@ async def test_pensieve_thresholds_delegate_to_the_shared_resolver(
 ) -> None:
     # Folded in: Pensieve keeps the voice gates even when face gates are
     # configured and a calibrated face model is on record.
-    monkeypatch.setattr(settings, "face_match_floor", 0.81)
-    monkeypatch.setattr(settings, "face_match_margin", 0.21)
+    apply_settings(monkeypatch, face_match_floor=0.81)
+    apply_settings(monkeypatch, face_match_margin=0.21)
     face_model = await uow.repository(Model).add(
         Model(
             kind="face",

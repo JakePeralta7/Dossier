@@ -16,7 +16,6 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from app.config import settings
 from app.core.exceptions import (
     ConflictError,
     InvalidOperationError,
@@ -40,6 +39,7 @@ from app.services.paths import (
 )
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import FakeObjectStore
+from tests.settings_support import apply_settings
 
 WORKSPACE = "episodes/ep-one"
 
@@ -342,7 +342,7 @@ async def test_concurrent_second_saves_cannot_share_revision_two(
 async def test_oversized_project_is_rejected(
     service: EditProjectService, episode: Episode, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "edit_max_project_bytes", 32)
+    apply_settings(monkeypatch, edit_max_project_bytes=32)
 
     with pytest.raises(PayloadTooLargeError):
         await store(service, episode.id)

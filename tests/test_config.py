@@ -36,6 +36,7 @@ from app.core.settings_runtime import (
     validate_persisted_values,
 )
 from app.storage import resolve_s3_config
+from tests.settings_support import apply_settings
 
 PASSWORDLESS = "postgresql+psycopg://dossier@postgres:5432/dossier"
 
@@ -261,9 +262,9 @@ def test_asd_env_overrides(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
 def test_validate_backends_accepts_a_blank_face_embed_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app import checks, config
+    from app import checks
 
-    monkeypatch.setattr(config, "settings", Settings(face_embed_backend=""))
+    apply_settings(monkeypatch, face_embed_backend="")
 
     assert [error for error in checks.validate_backends() if error.startswith("face-embed")] == []
 

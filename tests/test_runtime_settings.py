@@ -25,12 +25,14 @@ from app.config import BOOTSTRAP_ONLY_FIELDS, Settings
 from app.core.settings_runtime import (
     PersistedSnapshot,
     RuntimeSettings,
+    StoredSecret,
     apply_snapshot_to_settings,
     bootstrap_identity,
     bootstrap_settings,
     current_runtime_settings,
     explicit_runtime_values,
     reset_runtime_settings_state,
+    resolve_stored_secret,
 )
 
 
@@ -185,9 +187,7 @@ def test_publish_is_request_and_app_scoped() -> None:
 async def test_setup_gate_reads_the_versioned_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     """The gate follows the published snapshot, not the mutable singleton."""
 
-    cfg = _fresh()
-    assert cfg.setup_complete is False
-    monkeypatch.setattr(middleware_module, "settings", cfg)
+    assert current_runtime_settings().setup_complete is False
 
     async def fake_run(scope: dict[str, Any], callback: Any) -> PersistedSnapshot:
         return PersistedSnapshot(
@@ -330,6 +330,28 @@ async def test_auth_gate_reads_the_versioned_snapshot(
     assert b"auth_misconfigured" in body
 
 
+def test_effective_view_carries_the_snapshot_marker_and_secret_bookkeeping() -> None:
+    """A request view handed to setup services keeps live-equivalent state."""
+
+    runtime = RuntimeSettings(
+        bootstrap=bootstrap_settings(_fresh()),
+        snapshot=PersistedSnapshot(
+            revision=3,
+            secret_keys=frozenset({"s3_access_key", "s3_secret_key"}),
+            secret_errors={"s3_secret_key": "settings_key_missing"},
+            setup_completed_at=datetime(2026, 12, 19, tzinfo=UTC),
+        ),
+    )
+
+    effective = runtime.effective()
+
+    assert effective.setup_complete is True
+    assert resolve_stored_secret(effective, "s3_secret_key") == StoredSecret(
+        value="", present=True, error="settings_key_missing"
+    )
+    assert resolve_stored_secret(effective, "s3_access_key").present is True
+
+
 def test_request_gates_do_not_read_gate_fields_from_the_live_singleton() -> None:
     """Acceptance ratchet: host/OIDC/setup gates resolve the request snapshot."""
 
@@ -380,3 +402,250 @@ def test_dependency_reads_the_request_snapshot_and_falls_back() -> None:
 
     fallback = get_runtime_settings(SimpleNamespace(state=SimpleNamespace()))
     assert isinstance(fallback, RuntimeSettings)
+
+
+# ------------------------------------------- request-path live settings budget
+
+# Every module that serves a request (HTTP or WebSocket) resolves values from
+# the request RuntimeSettings, never the mutable singleton. The single budgeted
+# import is the per-boot setup token lifecycle in app/api/setup.py: it is
+# process bootstrap, hands the object over and reads no field from it (status,
+# S3 probe and completion all use the request snapshot).
+_REQUEST_PATH_LIVE_SETTINGS_BUDGET = {
+    "app/api/websocket.py": 0,
+    "app/api/edits.py": 0,
+    "app/api/setup.py": 1,
+}
+_SETUP_TOKEN_HANDOFF = frozenset({"ensure_token_when_incomplete"})
+
+
+def test_request_paths_do_not_read_live_settings() -> None:
+    """Acceptance ratchet: websocket/edits/setup resolve the request view."""
+
+    offenders: list[tuple[str, int, str]] = []
+    for relative, import_budget in _REQUEST_PATH_LIVE_SETTINGS_BUDGET.items():
+        path = _ROOT / relative
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        imports = 0
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "app.config":
+                imports += sum(alias.name == "settings" for alias in node.names)
+            elif isinstance(node, ast.Import):
+                imports += sum(alias.name == "app.config" for alias in node.names)
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "settings"
+            ):
+                offenders.append((relative, node.lineno, f"settings.{node.attr}"))
+            if isinstance(node, ast.Call):
+                handoff = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+                arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
+                if (
+                    any(
+                        isinstance(argument, ast.Name) and argument.id == "settings"
+                        for argument in arguments
+                    )
+                    and handoff not in _SETUP_TOKEN_HANDOFF
+                ):
+                    offenders.append((relative, node.lineno, f"{handoff}(settings)"))
+        if imports > import_budget:
+            offenders.append((relative, 0, f"imports={imports} budget={import_budget}"))
+    assert offenders == []
+
+
+# ------------------------------------------- repo-wide settings import budget
+
+# Every module that imports the process settings singleton. New imports are
+# forbidden; a module that stops reading live settings must be removed here in
+# the same change, so the list only shrinks. Request-path modules are held to
+# the stricter budget above (websocket/edits: zero).
+_SETTINGS_IMPORT_ALLOWLIST = frozenset(
+    {
+        "app/__main__.py",
+        "app/api/deps.py",
+        "app/api/health.py",
+        "app/api/middleware.py",
+        "app/api/setup.py",
+        "app/checks.py",
+        "app/composition.py",
+        "app/core/settings_runtime.py",
+        "app/core/settings_sync.py",
+        "app/db/session.py",
+        "app/edit/token.py",
+        "app/main.py",
+        "app/media/vad.py",
+        "app/queue/client.py",
+        "app/queue/locks.py",
+        "app/queue/settings.py",
+        "app/queue/tasks.py",
+        "app/services/edit_build.py",
+        "app/services/edit_exports.py",
+        "app/services/edit_projects.py",
+        "app/services/edit_sessions.py",
+        "app/services/edit_translation.py",
+        "app/services/episodes.py",
+        "app/services/gc.py",
+        "app/services/identity.py",
+        "app/services/ingest.py",
+        "app/services/jobs.py",
+        "app/services/jobs_chain.py",
+        "app/services/jobs_routing.py",
+        "app/services/labels.py",
+        "app/services/match_enroll.py",
+        "app/services/match_face.py",
+        "app/services/match_mic.py",
+        "app/services/match_reads.py",
+        "app/services/match_write.py",
+        "app/services/matches.py",
+        "app/services/media.py",
+        "app/services/pensieve.py",
+        "app/services/pensieve_seed.py",
+        "app/services/resources.py",
+        "app/services/settings.py",
+        "app/services/settings_store.py",
+        "app/services/setup.py",
+        "app/services/thresholds.py",
+        "app/services/track_asd.py",
+        "app/services/track_asd_math.py",
+        "app/services/track_audio.py",
+        "app/services/track_audit.py",
+        "app/services/track_face_embed.py",
+        "app/services/track_faces.py",
+        "app/services/track_faces_math.py",
+        "app/services/track_reads.py",
+        "app/services/track_voice_embed.py",
+        "app/services/tracks.py",
+        "app/services/transcribe.py",
+        "app/services/workcache.py",
+    }
+)
+
+
+def test_live_settings_imports_only_shrink() -> None:
+    """Every module importing the process singleton is pinned and budgeted."""
+
+    found: set[str] = set()
+    for path in sorted((_ROOT / "app").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if (
+                (
+                    isinstance(node, ast.ImportFrom)
+                    and node.module == "app.config"
+                    and any(alias.name == "settings" for alias in node.names)
+                )
+                or isinstance(node, ast.Import)
+                and any(alias.name == "app.config" for alias in node.names)
+            ):
+                found.add(path.relative_to(_ROOT).as_posix())
+    assert found == set(_SETTINGS_IMPORT_ALLOWLIST)
+
+
+# ------------------------------------------- settings monkeypatch budget
+
+# The suite drives settings through the store (request-path tests, the shared
+# ``uow``) or through ``tests/settings_support.apply_settings`` (unit tests with
+# no request scope), never by monkeypatching the live object or a module's
+# Settings reference. Remaining budget entries are justified:
+# - bootstrap-only process configuration (env, config_dir, settings_key,
+#   editor_token_secret) cannot be part of a persisted snapshot;
+# - worker/queue modules keep their own module-level Settings reference,
+#   swapped by routing tests that run outside a request;
+# - the settings_support entry is that bridge's own bootstrap-field write.
+# Budgets only shrink: lowering a count means editing this table.
+_SETTINGS_MONKEYPATCH_BUDGET: dict[str, dict[str, int]] = {
+    # The bridge records undo for bootstrap fields, applier-touched fields and
+    # model paths (three setattr call sites), never a test's own patching.
+    "tests/settings_support.py": {"settings": 3},
+    "tests/test_api_setup.py": {"settings": 3},
+    "tests/test_auth_oidc.py": {"settings": 1},
+    "tests/test_edit_token.py": {"settings": 5},
+    "tests/test_plugin_registry.py": {"jobs_module.settings": 3},
+    "tests/test_queue.py": {
+        "jobs_module.settings": 1,
+        "task_module.settings": 5,
+        "worker.settings": 2,
+    },
+    "tests/test_repositories.py": {"settings": 1},
+    "tests/test_settings_api.py": {"settings": 2},
+    "tests/test_settings_store.py": {"settings": 2},
+    "tests/test_tracks.py": {"settings": 1},
+}
+
+
+def _settings_patch_target(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Name):
+        return "settings" if node.id == "settings" else None
+    if isinstance(node, ast.Attribute) and node.attr == "settings":
+        base = node.value
+        return f"{base.id}.settings" if isinstance(base, ast.Name) else "*.settings"
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value if node.value.endswith(".settings") else None
+    return None
+
+
+def test_settings_monkeypatch_budget_only_shrinks() -> None:
+    """Acceptance ratchet: no new monkeypatched settings in the suite."""
+
+    found: dict[str, dict[str, int]] = {}
+    for path in sorted((_ROOT / "tests").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        relative = path.relative_to(_ROOT).as_posix()
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "setattr"
+                and node.args
+            ):
+                continue
+            target = _settings_patch_target(node.args[0])
+            if target is None:
+                continue
+            counts = found.setdefault(relative, {})
+            counts[target] = counts.get(target, 0) + 1
+    over_budget = {
+        file: targets
+        for file, targets in found.items()
+        if any(
+            count > _SETTINGS_MONKEYPATCH_BUDGET.get(file, {}).get(target, 0)
+            for target, count in targets.items()
+        )
+    }
+    assert over_budget == {}
+
+
+# One bridge write: apply_settings restores the applier's bookkeeping after a
+# unit-test override so a later request refresh does not reset it.
+_PRIVATE_SETTINGS_WRITE_BUDGET = {
+    "tests/settings_support.py": {"_persisted_applied_fields": 1},
+}
+
+
+def test_no_test_writes_private_settings_fields() -> None:
+    """Acceptance ratchet: private marker fields are production bookkeeping."""
+
+    found: dict[str, dict[str, int]] = {}
+    for path in sorted((_ROOT / "tests").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        relative = path.relative_to(_ROOT).as_posix()
+        for node in ast.walk(tree):
+            targets: list[ast.expr] = []
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+                targets = [node.target]
+            for target in targets:
+                if isinstance(target, ast.Attribute) and target.attr.startswith("_persisted"):
+                    counts = found.setdefault(relative, {})
+                    counts[target.attr] = counts.get(target.attr, 0) + 1
+    over_budget = {
+        file: targets
+        for file, targets in found.items()
+        if any(
+            count > _PRIVATE_SETTINGS_WRITE_BUDGET.get(file, {}).get(name, 0)
+            for name, count in targets.items()
+        )
+    }
+    assert over_budget == {}

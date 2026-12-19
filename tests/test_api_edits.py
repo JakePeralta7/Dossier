@@ -19,7 +19,6 @@ from app.api.deps import (
     get_edit_translation_service,
 )
 from app.api.schemas.errors import ErrorOut
-from app.config import settings
 from app.core.ids import new_uuid7
 from app.main import app
 from app.models.episode import Episode
@@ -31,6 +30,7 @@ from app.services.edit_translation import EditTranslationService
 from app.services.paths import export_marker_key, export_media_key
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import FakeObjectStore
+from tests.settings_support import apply_settings, store_settings
 
 WORKSPACE = "episodes/edit-api"
 
@@ -108,14 +108,14 @@ def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any
 @pytest.fixture
 def datasets_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "datasets"
-    monkeypatch.setattr(settings, "datasets_dir", root)
+    apply_settings(monkeypatch, datasets_dir=root)
     return root
 
 
 @pytest.fixture
 def exports_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "exports"
-    monkeypatch.setattr(settings, "exports_dir", root)
+    apply_settings(monkeypatch, exports_dir=root)
     return root
 
 
@@ -323,9 +323,9 @@ async def test_unknown_revision_is_404(client: AsyncClient, episode: Episode) ->
 async def test_oversized_declared_body_is_413(
     client: AsyncClient,
     episode: Episode,
-    monkeypatch: pytest.MonkeyPatch,
+    uow: UnitOfWork,
 ) -> None:
-    monkeypatch.setattr(settings, "edit_max_project_bytes", 64)
+    await store_settings(uow, edit_max_project_bytes=64)
 
     response = await put(client, episode.id, b"x" * 65)
     assert_error(response, 413, "PayloadTooLargeError")
@@ -384,9 +384,9 @@ async def test_client_disconnect_during_the_put_body_is_a_quiet_400(
 async def test_oversized_streamed_body_stops_at_the_cap(
     client: AsyncClient,
     episode: Episode,
-    monkeypatch: pytest.MonkeyPatch,
+    uow: UnitOfWork,
 ) -> None:
-    monkeypatch.setattr(settings, "edit_max_project_bytes", 64)
+    await store_settings(uow, edit_max_project_bytes=64)
 
     async def body() -> AsyncIterator[bytes]:
         for _ in range(100):

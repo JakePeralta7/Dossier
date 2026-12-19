@@ -231,6 +231,13 @@ class RuntimeSettings:
                 )
             except ValidationError as exc:
                 raise SettingsValidationError(_validation_fields(exc)) from None
+            # Carry the snapshot's persisted bookkeeping exactly like the live
+            # applier does: setup_complete and resolve_stored_secret() read
+            # these private markers, and a caller may hand this view to the
+            # setup status/probe/complete services instead of the singleton.
+            cached._persisted_setup_completed_at = self.snapshot.setup_completed_at
+            cached._persisted_secret_keys = frozenset(self.snapshot.secret_keys)
+            cached._persisted_secret_errors = dict(self.snapshot.secret_errors)
             object.__setattr__(self, "_effective", cached)
         return cached
 

@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app.config import Settings, settings
+from app.config import Settings
 from app.core.exceptions import (
     ConflictError,
     InvalidOperationError,
@@ -32,6 +32,7 @@ from app.services.resources import ResourceService
 from tests.factories import ShowFactory
 from tests.fakes import FakeObjectStore
 from tests.media_fixtures import make_audio, make_font, make_image, make_video
+from tests.settings_support import apply_settings
 
 
 @contextmanager
@@ -368,7 +369,7 @@ async def test_oversized_upload_is_413_and_leaves_nothing(
     font_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "resources_max_bytes", font_path.stat().st_size - 1)
+    apply_settings(monkeypatch, resources_max_bytes=font_path.stat().st_size - 1)
 
     with upload(font_path, "big.ttf") as item, pytest.raises(PayloadTooLargeError):
         await service.create(show.id, kind="font", name="Big", upload=item)
@@ -384,7 +385,7 @@ async def test_per_show_quota_is_409(
     font_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "resources_max_per_show", 1)
+    apply_settings(monkeypatch, resources_max_per_show=1)
 
     with upload(font_path, "one.ttf") as item:
         await service.create(show.id, kind="font", name="One", upload=item)

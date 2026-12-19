@@ -242,7 +242,7 @@ def stub_model_download(monkeypatch: pytest.MonkeyPatch):
     synchronous (marker assertions right after the POST still hold).
     """
 
-    async def _download_ok() -> None:
+    async def _download_ok(_config: object = None) -> None:
         return None
 
     setup_service.reset_model_download_state()
@@ -805,12 +805,13 @@ async def test_complete_writes_encrypted_secrets_settings_marker_and_invalidates
     assert decrypt_secret(settings.settings_key, secrets["s3_access_key"]) == ACCESS_SENTINEL
     assert decrypt_secret(settings.settings_key, secrets["s3_secret_key"]) == SECRET_SENTINEL
 
-    # Live pickup without restart: the singleton was constructed before
-    # completion (its snapshot fields are empty) yet the factory seam
-    # resolves the persisted config.
-    assert resolve_s3_config(settings).configured is True
-    from app.core.settings_sync import read_snapshot_sync
+    # Live pickup without restart: the next request/task refresh applies the
+    # persisted config to the process view (the setup request itself reads an
+    # injected snapshot and never mutates the singleton).
+    from app.core.settings_sync import read_snapshot_sync, refresh_runtime_settings_sync
 
+    refresh_runtime_settings_sync(settings)
+    assert resolve_s3_config(settings).configured is True
     snapshot = read_snapshot_sync(settings)
     assert snapshot.setup_complete is True
     assert snapshot.values["s3_bucket"] == "media-bucket"
@@ -1268,7 +1269,7 @@ async def test_complete_blocked_when_model_download_fails_then_retry_completes(
 ) -> None:
     _stub_probe(monkeypatch, None)
 
-    async def fail() -> None:
+    async def fail(_config: object = None) -> None:
         raise ModelDownloadError("download_failed", "YuNet face detector: download failed")
 
     monkeypatch.setattr(setup_service, "_run_model_download", fail)
@@ -1301,7 +1302,7 @@ async def test_complete_blocked_when_model_download_fails_then_retry_completes(
     assert body["setup_complete"] is False
     _assert_secret_free(status.text)
 
-    async def ok() -> None:
+    async def ok(_config: object = None) -> None:
         return None
 
     monkeypatch.setattr(setup_service, "_run_model_download", ok)
@@ -1357,7 +1358,7 @@ async def test_download_models_endpoint_happy_and_idempotent_complete(
 
     calls: list[int] = []
 
-    async def ok() -> None:
+    async def ok(_config: object = None) -> None:
         calls.append(1)
 
     monkeypatch.setattr(setup_service, "_run_model_download", ok)
@@ -1384,7 +1385,7 @@ async def test_download_models_endpoint_failure_sets_failed_state(
     completed = await _complete(client, config_dir, force=True)
     assert completed.status_code == 200, completed.text
 
-    async def fail() -> None:
+    async def fail(_config: object = None) -> None:
         raise ModelDownloadError("upload_failed", "upload failed (object storage)")
 
     monkeypatch.setattr(setup_service, "_run_model_download", fail)
@@ -1410,7 +1411,7 @@ async def test_download_models_endpoint_already_running_is_422(
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def slow() -> None:
+    async def slow(_config: object = None) -> None:
         started.set()
         await release.wait()
 
@@ -1513,7 +1514,7 @@ async def test_bucket_probe_in_memory_states_keep_precedence(
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def slow() -> None:
+    async def slow(_config: object = None) -> None:
         started.set()
         await release.wait()
 
@@ -1528,7 +1529,7 @@ async def test_bucket_probe_in_memory_states_keep_precedence(
     assert (await task).status_code == 200
 
     # failed: the download endpoint records the failure state.
-    async def fail() -> None:
+    async def fail(_config: object = None) -> None:
         raise ModelDownloadError("download_failed", "download failed")
 
     setup_service.reset_model_download_state()
@@ -1541,7 +1542,7 @@ async def test_bucket_probe_in_memory_states_keep_precedence(
     assert fake.head_calls == []
 
     # complete: a successful run leaves the endpoint reporting complete.
-    async def ok() -> None:
+    async def ok(_config: object = None) -> None:
         return None
 
     setup_service.reset_model_download_state()
@@ -1617,23 +1618,25 @@ async def test_s3_settings_store_failure_falls_back_secret_free(
 async def test_operator_endpoint_shape_and_no_secrets(
     client: AsyncClient,
     config_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await _complete(client, config_dir, force=True)
-    monkeypatch.setattr(settings, "match_floor", 0.71)
-    monkeypatch.setattr(settings, "match_margin", 0.09)
-    monkeypatch.setattr(settings, "face_match_floor", None)
-    monkeypatch.setattr(settings, "face_match_margin", None)
-    monkeypatch.setattr(settings, "asr_language", None)
+    # Persist through the store: the request reads its own RuntimeSettings
+    # snapshot, so a live-singleton patch is invisible by design.
+    _set_setting_value("match_floor", 0.71)
+    _set_setting_value("match_margin", 0.09)
+    _set_setting_value("face_match_floor", None)
+    _set_setting_value("face_match_margin", None)
+    _set_setting_value("asr_language", None)
     # Representative effective values (one per field group) so the settings →
     # operator-facts mapping stays pinned without echoing every field.
-    monkeypatch.setattr(settings, "queue_names", "cpu,gpu:0")
-    monkeypatch.setattr(settings, "models_dir", config_dir / "models")
-    monkeypatch.setattr(settings, "upload_max_bytes", 12345)
-    monkeypatch.setattr(settings, "upload_max_files", 7)
-    monkeypatch.setattr(settings, "asr_backend", "test-asr-backend")
-    monkeypatch.setattr(settings, "voice_backend", "test-voice-backend")
-    monkeypatch.setattr(settings, "face_backend", "test-face-backend")
+    _set_setting_value("queue_names", "cpu,gpu:0")
+    _set_setting_value("models_dir", str(config_dir / "models"))
+    _set_setting_value("upload_max_bytes", 12345)
+    _set_setting_value("upload_max_files", 7)
+    _set_setting_value("asr_backend", "sherpa")
+    _set_setting_value("voice_backend", "test-voice-backend")
+    _set_setting_value("face_backend", "test-face-backend")
+    reset_runtime_settings_state()
 
     response = await client.get("/api/settings/operator")
 
@@ -1650,7 +1653,7 @@ async def test_operator_endpoint_shape_and_no_secrets(
     assert body["models_dir"] == str(config_dir / "models")
     assert body["upload_max_bytes"] == 12345
     assert body["upload_max_files"] == 7
-    assert body["asr_backend"] == "test-asr-backend"
+    assert body["asr_backend"] == "sherpa"
     assert body["voice_backend"] == "test-voice-backend"
     assert body["face_backend"] == "test-face-backend"
     # No secret material or secret-file plumbing anywhere in the payload.
@@ -1661,13 +1664,13 @@ async def test_operator_endpoint_shape_and_no_secrets(
 async def test_operator_endpoint_face_specific_overrides_legacy(
     client: AsyncClient,
     config_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await _complete(client, config_dir, force=True)
-    monkeypatch.setattr(settings, "match_floor", 0.71)
-    monkeypatch.setattr(settings, "match_margin", 0.09)
-    monkeypatch.setattr(settings, "face_match_floor", 0.81)
-    monkeypatch.setattr(settings, "face_match_margin", 0.12)
+    _set_setting_value("match_floor", 0.71)
+    _set_setting_value("match_margin", 0.09)
+    _set_setting_value("face_match_floor", 0.81)
+    _set_setting_value("face_match_margin", 0.12)
+    reset_runtime_settings_state()
 
     response = await client.get("/api/settings/operator")
 

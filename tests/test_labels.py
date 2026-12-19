@@ -25,7 +25,6 @@ from app.annotate.labels import (
 )
 from app.annotate.rttm import RttmParseError, RttmTurn, format_rttm, parse_rttm
 from app.api.deps import get_job_queue, get_match_service
-from app.config import settings
 from app.core.exceptions import (
     ConflictError,
     InvalidOperationError,
@@ -54,6 +53,7 @@ from app.services.matches import MatchService
 from app.services.people import PersonService
 from app.services.shows import ShowService
 from tests.fakes import FakeJobQueue, FakeObjectStore
+from tests.settings_support import apply_settings
 
 MODEL = "fake-voice"
 
@@ -793,7 +793,7 @@ async def test_export_task_outcome_and_refusal(
         await MatchService(uow, datasets_dir=datasets, store=store).unconfirm(
             episode.id, "mic:mic0"
         )
-    monkeypatch.setattr(settings, "datasets_dir", datasets)
+    apply_settings(monkeypatch, datasets_dir=datasets)
     monkeypatch.setattr(
         "app.queue.tasks.MatchService",
         lambda uow_: MatchService(uow_, datasets_dir=datasets, store=store),
@@ -827,7 +827,7 @@ async def test_export_task_outcome_and_refusal(
 async def test_enroll_normalises_and_replaces_prior_episode_row(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "voice_backend", MODEL)
+    apply_settings(monkeypatch, voice_backend=MODEL)
     show, episode, _, datasets, root, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
     dana = await _person(uow, show.id, "Dana")
@@ -874,7 +874,7 @@ async def test_enroll_normalises_and_replaces_prior_episode_row(
 async def test_enroll_fails_loudly_without_a_usable_voiceprint(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "voice_backend", MODEL)
+    apply_settings(monkeypatch, voice_backend=MODEL)
     show, episode, _, datasets, root, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
     dana = await _person(uow, show.id, "Dana")
@@ -916,9 +916,9 @@ async def test_match_api_status_codes_and_export_enqueue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     http = client
-    monkeypatch.setattr(settings, "voice_backend", MODEL)
+    apply_settings(monkeypatch, voice_backend=MODEL)
     show, episode, sources, datasets, root, store = await _setup(uow, tmp_path)
-    monkeypatch.setattr(settings, "datasets_dir", datasets)
+    apply_settings(monkeypatch, datasets_dir=datasets)
     app.dependency_overrides[get_match_service] = lambda: MatchService(
         uow, datasets_dir=datasets, store=store
     )

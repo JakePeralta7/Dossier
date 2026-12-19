@@ -33,6 +33,7 @@ from app.services.jobs_validation import (
     ANALYSIS_STAGES,
     RERUN_SUCCEEDED_KINDS,
 )
+from tests.settings_support import apply_settings
 
 
 def _spec(key: str = "demo", **overrides: object) -> PluginSpec:
@@ -389,7 +390,6 @@ def test_post_build_thaw_added_task_and_backend_do_not_false_fail(
     build_catalogs()
     from app.checks import validate_backends
     from app.config import Settings
-    from app.config import settings as app_settings
     from app.detect.registry import FACE_DETECTORS
     from app.queue.registry import TaskSpec
     from app.services import jobs as jobs_module
@@ -417,7 +417,7 @@ def test_post_build_thaw_added_task_and_backend_do_not_false_fail(
 
         # Neither validation surface false-fails on the snapshot gap.
         assert validate_catalogs() == []
-        monkeypatch.setattr(app_settings, "face_backend", backend_key)
+        apply_settings(monkeypatch, face_backend=backend_key)
         assert validate_backends() == []
 
         # The live registries still construct and route.
@@ -509,7 +509,6 @@ def test_constructed_voice_embedder_provenance_fails_closed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     import app.composition as composition
-    from app.config import settings as app_settings
 
     built = build_catalogs()
 
@@ -551,8 +550,7 @@ def test_constructed_voice_embedder_provenance_fails_closed(
         )
         return catalog
 
-    monkeypatch.setattr(app_settings, "voice_backend", "probe-voice")
-    monkeypatch.setattr(app_settings, "voice_model_path", tmp_path)
+    apply_settings(monkeypatch, voice_backend="probe-voice", voice_model_path=tmp_path)
     monkeypatch.setattr(composition, "_built", True)
     monkeypatch.setattr(
         composition,
@@ -587,7 +585,6 @@ def test_validate_backends_reads_catalog_provenance_fail_closed(
     from dataclasses import replace
 
     import app.composition as composition
-    import app.config as config_module
     from app.checks import validate_backends
 
     built = build_catalogs()
@@ -598,7 +595,7 @@ def test_validate_backends_reads_catalog_provenance_fail_closed(
     fake_built = dict(built)
     fake_built["voice-embedders"] = bad_voice
     monkeypatch.setattr(composition, "build_catalogs", lambda: fake_built)
-    monkeypatch.setattr(config_module.settings, "voice_backend", "ecapa-onnx")
+    apply_settings(monkeypatch, voice_backend="ecapa-onnx")
     errors = validate_backends()
     assert any("voice backend:" in error and "frontend" in error for error in errors), errors
     assert any("speechbrain-fbank" in error for error in errors), errors

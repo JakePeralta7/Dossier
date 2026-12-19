@@ -39,6 +39,7 @@ from app.repositories.auth import AuthSessionRepository, AuthUserRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services import setup as setup_service
 from app.services.auth import AuthService
+from tests.settings_support import apply_settings
 
 ISSUER = "https://issuer.example.test"
 CLIENT_ID = "dossier-client"
@@ -397,11 +398,11 @@ async def test_misconfigured_fails_closed_but_session_probe_works(
 def test_misconfigured_startup_warning_names_only_missing_settings(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(settings, "oidc_enabled", True)
-    monkeypatch.setattr(settings, "oidc_issuer_url", "")
-    monkeypatch.setattr(settings, "oidc_client_id", "configured-client")
-    monkeypatch.setattr(settings, "oidc_redirect_uri", "")
-    monkeypatch.setattr(settings, "oidc_client_secret", SecretStr(CLIENT_SECRET))
+    apply_settings(monkeypatch, oidc_enabled=True)
+    apply_settings(monkeypatch, oidc_issuer_url="")
+    apply_settings(monkeypatch, oidc_client_id="configured-client")
+    apply_settings(monkeypatch, oidc_redirect_uri="")
+    apply_settings(monkeypatch, oidc_client_secret=SecretStr(CLIENT_SECRET))
 
     from app.main import _log_auth_configuration
 
@@ -497,7 +498,7 @@ async def test_setup_wizard_usable_pre_setup_then_gate_enforced_post_setup(
     setup_service.reset_setup_token_state()
     setup_service.reset_model_download_state()
 
-    async def no_download() -> None:
+    async def no_download(_config: object = None) -> None:
         return None
 
     monkeypatch.setattr(setup_service, "_run_model_download", no_download)

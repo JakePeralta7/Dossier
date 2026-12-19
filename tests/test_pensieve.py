@@ -17,7 +17,6 @@ from httpx import AsyncClient
 
 from app import __version__
 from app.api.deps import get_job_queue, get_pensieve_export_service
-from app.config import settings
 from app.core.exceptions import InvalidOperationError
 from app.core.ids import new_uuid7
 from app.models.faceprint import Faceprint
@@ -47,6 +46,7 @@ from app.services.pensieve import (
 from app.services.people import PersonService
 from app.services.shows import ShowService
 from tests.fakes import FakeJobQueue, FakeObjectStore
+from tests.settings_support import apply_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 PENSIEVE_ROOT = Path(os.environ.get("PENSIEVE_ROOT", r"E:\Git\Pensieve"))
@@ -799,7 +799,7 @@ async def test_task_exports_seed_outcome(
 
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
-    monkeypatch.setattr(settings, "exports_dir", tmp_path / "exports")
+    apply_settings(monkeypatch, exports_dir=tmp_path / "exports")
     monkeypatch.setattr(
         "app.queue.tasks.PensieveExportService",
         lambda uow_: PensieveExportService(uow_, exports_store=fake_store, models_store=fake_store),

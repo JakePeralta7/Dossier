@@ -24,7 +24,7 @@ import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from app.api.deps import UoWDep, get_runtime_settings
+from app.api.deps import RuntimeSettingsDep, UoWDep, get_runtime_settings
 from app.api.errors import PROBLEM_MEDIA_TYPE, problem_payload
 from app.api.schemas.errors import errors
 from app.api.schemas.setup import (
@@ -37,6 +37,7 @@ from app.api.schemas.setup import (
 )
 from app.config import settings
 from app.core.exceptions import InvalidOperationError
+from app.core.settings_runtime import RuntimeSettings
 from app.services import setup as setup_service
 from app.services.model_download import ModelDownloadError
 from app.services.setup import SetupAuthState, SetupProblem
@@ -91,9 +92,11 @@ def _require_token(request: Request, provided: str | None, auth: SetupAuthState)
         raise HTTPException(status_code=403, detail="invalid setup token")
 
 
-async def _status_payload() -> dict:
+async def _status_payload(runtime: RuntimeSettings) -> dict:
+    """Status facts from this request's settings snapshot, never the singleton."""
+
     try:
-        return await setup_service.build_status_async(settings)
+        return await setup_service.build_status_async(runtime.effective())
     except ValueError:
         raise HTTPException(status_code=503, detail="setup configuration is unavailable") from None
 
@@ -119,13 +122,13 @@ def _problem_response(request: Request, problem: SetupProblem) -> JSONResponse:
     response_model=SetupStatusOut,
     responses={**errors(403, 404, 503)},
 )
-async def setup_status(request: Request) -> SetupStatusOut:
+async def setup_status(request: Request, runtime: RuntimeSettingsDep) -> SetupStatusOut:
     _require_incomplete(request)
     # No token required, but while incomplete the status surface is
     # loopback-Host-only like the rest of the bootstrap.
     _require_loopback(request)
     setup_service.ensure_token_when_incomplete(settings)
-    return SetupStatusOut.model_validate(await _status_payload())
+    return SetupStatusOut.model_validate(await _status_payload(runtime))
 
 
 @router.get(
@@ -133,7 +136,7 @@ async def setup_status(request: Request) -> SetupStatusOut:
     response_model=SetupStatusOut,
     responses={**errors(404, 503)},
 )
-async def s3_settings(request: Request) -> SetupStatusOut:
+async def s3_settings(request: Request, runtime: RuntimeSettingsDep) -> SetupStatusOut:
     """Post-setup read-only S3 facts for the Settings page.
 
     ``/setup/*`` locks out (404) after completion, so this separate
@@ -146,7 +149,7 @@ async def s3_settings(request: Request) -> SetupStatusOut:
             status_code=503,
             detail="initial setup is required before the API is available",
         )
-    return SetupStatusOut.model_validate(await _status_payload())
+    return SetupStatusOut.model_validate(await _status_payload(runtime))
 
 
 @router.get(
@@ -154,14 +157,14 @@ async def s3_settings(request: Request) -> SetupStatusOut:
     response_model=OperatorSettingsOut,
     responses={**errors(503)},
 )
-async def operator_settings(request: Request) -> OperatorSettingsOut:
+async def operator_settings(request: Request, runtime: RuntimeSettingsDep) -> OperatorSettingsOut:
     """Post-setup read-only operator facts for the Settings page.
 
     Backend selection, effective matching thresholds, ASD/voice tuning and
-    path/limit facts from the live settings. Secret-free by construction:
-    no credential values, no secret-file paths or contents. Calibrated
-    model thresholds, when present, override the settings-layer values
-    shown here at match time and are surfaced in Identity review.
+    path/limit facts from this request's settings snapshot. Secret-free by
+    construction: no credential values, no secret-file paths or contents.
+    Calibrated model thresholds, when present, override the settings-layer
+    values shown here at match time and are surfaced in Identity review.
     """
 
     if not _complete_live(request):
@@ -169,7 +172,9 @@ async def operator_settings(request: Request) -> OperatorSettingsOut:
             status_code=503,
             detail="initial setup is required before the API is available",
         )
-    return OperatorSettingsOut.model_validate(setup_service.build_operator_facts(settings))
+    return OperatorSettingsOut.model_validate(
+        setup_service.build_operator_facts(runtime.effective())
+    )
 
 
 @router.post(
@@ -177,7 +182,9 @@ async def operator_settings(request: Request) -> OperatorSettingsOut:
     response_model=SetupStatusOut,
     responses={**errors(404, 422, 503)},
 )
-async def download_models(request: Request) -> SetupStatusOut | JSONResponse:
+async def download_models(
+    request: Request, runtime: RuntimeSettingsDep
+) -> SetupStatusOut | JSONResponse:
     """Retry the pinned model download+upload against the live S3 config.
 
     Runs inline (awaited) through the same single-flight download the
@@ -187,7 +194,7 @@ async def download_models(request: Request) -> SetupStatusOut | JSONResponse:
     """
 
     if setup_service.model_download_snapshot()["models_state"] == "complete":
-        return SetupStatusOut.model_validate(await _status_payload())
+        return SetupStatusOut.model_validate(await _status_payload(runtime))
     try:
         await setup_service.run_model_download()
     except InvalidOperationError:
@@ -201,7 +208,7 @@ async def download_models(request: Request) -> SetupStatusOut | JSONResponse:
                 error_code=exc.code,
             ),
         )
-    return SetupStatusOut.model_validate(await _status_payload())
+    return SetupStatusOut.model_validate(await _status_payload(runtime))
 
 
 @router.post(
@@ -212,6 +219,7 @@ async def download_models(request: Request) -> SetupStatusOut | JSONResponse:
 async def test_s3(
     payload: SetupTestS3Request,
     request: Request,
+    runtime: RuntimeSettingsDep,
     auth: SetupAuthStateDep,
     setup_token: Annotated[str | None, Header()] = None,
 ) -> S3ConnectionTestOut:
@@ -221,7 +229,7 @@ async def test_s3(
     try:
         result = await anyio.to_thread.run_sync(
             lambda: setup_service.test_connection(
-                settings,
+                runtime.effective(),
                 endpoint_url=payload.s3_endpoint_url,
                 bucket=payload.s3_bucket,
                 region=payload.s3_region,
@@ -243,6 +251,7 @@ async def test_s3(
 async def complete_setup(
     payload: SetupCompleteRequest,
     request: Request,
+    runtime: RuntimeSettingsDep,
     uow: UoWDep,
     auth: SetupAuthStateDep,
     setup_token: Annotated[str | None, Header()] = None,
@@ -254,7 +263,7 @@ async def complete_setup(
         # Awaited on the loop: secrets/settings without marker, then the
         # model download (status polls answer concurrently), then marker.
         result = await setup_service.complete_setup_async(
-            settings,
+            runtime.effective(),
             endpoint_url=payload.s3_endpoint_url,
             bucket=payload.s3_bucket,
             region=payload.s3_region,

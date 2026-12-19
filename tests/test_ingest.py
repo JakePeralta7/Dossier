@@ -38,6 +38,7 @@ from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from tests.fakes import CountingStore, FakeObjectStore
 from tests.media_fixtures import make_bundle, make_video
+from tests.settings_support import apply_settings
 
 
 async def _season_id(uow, show_id: UUID) -> UUID:  # type: ignore[no-untyped-def]
@@ -660,9 +661,8 @@ async def test_upload_quotas_come_from_settings(
     """The service passes the settings quotas into staging and maps the
     staging ValueError onto InvalidOperationError (the table above only
     proves an explicit max_files argument is enforced)."""
-    from app.config import settings
 
-    monkeypatch.setattr(settings, "upload_max_files", 1)
+    apply_settings(monkeypatch, upload_max_files=1)
     show = await ShowService(uow).create("Quota Upload Show")
     items = [
         UploadItem("a.mp4", io.BytesIO(b"a")),

@@ -11,7 +11,6 @@ import pytest
 from httpx import AsyncClient
 
 from app.api.deps import get_track_service
-from app.config import settings
 from app.core.ids import new_uuid7
 from app.main import app
 from app.models.face_identity_match import FaceIdentityMatch
@@ -40,6 +39,7 @@ from app.services.speaker_evidence import (
 )
 from app.services.tracks import TrackService
 from tests.fakes import FakeObjectStore
+from tests.settings_support import apply_settings
 
 
 def _vec(*coords: float) -> list[float]:
@@ -329,8 +329,8 @@ async def _seed_voice_world(
 async def test_resolution_precedence_and_unattributed(
     uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "match_floor", 0.65)
-    monkeypatch.setattr(settings, "match_margin", 0.06)
+    apply_settings(monkeypatch, match_floor=0.65)
+    apply_settings(monkeypatch, match_margin=0.06)
     _show, episode, people, source = await _world(uow)
     store = FakeObjectStore()
     await _seed_voice_world(uow, episode, people, store)
@@ -406,8 +406,8 @@ async def test_resolution_precedence_and_unattributed(
 async def test_voiceprint_thresholds_come_from_model_metrics(
     uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "match_floor", 0.1)
-    monkeypatch.setattr(settings, "match_margin", 0.01)
+    apply_settings(monkeypatch, match_floor=0.1)
+    apply_settings(monkeypatch, match_margin=0.01)
     _show, episode, people, _source = await _world(uow)
     store = FakeObjectStore()
     await _seed_voice_world(uow, episode, people, store)
@@ -439,8 +439,8 @@ async def test_voiceprint_thresholds_come_from_model_metrics(
 async def test_manual_override_survives_reresolution(
     uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "match_floor", 0.65)
-    monkeypatch.setattr(settings, "match_margin", 0.06)
+    apply_settings(monkeypatch, match_floor=0.65)
+    apply_settings(monkeypatch, match_margin=0.06)
     _show, episode, people, _source = await _world(uow)
     store = FakeObjectStore()
     uow.session.add_all(
@@ -481,8 +481,8 @@ async def test_manual_override_survives_reresolution(
 async def test_resolution_endpoints_and_transcript_enrichment(
     client: AsyncClient, uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "match_floor", 0.65)
-    monkeypatch.setattr(settings, "match_margin", 0.06)
+    apply_settings(monkeypatch, match_floor=0.65)
+    apply_settings(monkeypatch, match_margin=0.06)
     _show, episode, people, _source = await _world(uow)
     store = FakeObjectStore()
     await _seed_voice_world(uow, episode, people, store)
@@ -541,8 +541,8 @@ async def test_resolution_endpoints_and_transcript_enrichment(
 async def test_list_turns_carries_person_and_summary(
     client: AsyncClient, uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "match_floor", 0.65)
-    monkeypatch.setattr(settings, "match_margin", 0.06)
+    apply_settings(monkeypatch, match_floor=0.65)
+    apply_settings(monkeypatch, match_margin=0.06)
     _show, episode, people, _source = await _world(uow)
     store = FakeObjectStore()
     uow.session.add_all(
@@ -573,8 +573,8 @@ async def test_refresh_after_embed_and_asd_updates_stale_turns(
 ) -> None:
     # Re-resolution tails: a turn abstained before embed_voices/detect_asd
     # must refresh after those stages land, without any confirmation.
-    monkeypatch.setattr(settings, "match_floor", 0.65)
-    monkeypatch.setattr(settings, "match_margin", 0.06)
+    apply_settings(monkeypatch, match_floor=0.65)
+    apply_settings(monkeypatch, match_margin=0.06)
     _show, episode, people, source = await _world(uow)
     store = FakeObjectStore()
     prefix = workspace_prefix_for(episode.workspace or "")

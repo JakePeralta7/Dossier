@@ -53,6 +53,7 @@ from app.services.paths import (
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import FakeObjectStore
 from tests.filmcraft_fakes import FakeRunner
+from tests.settings_support import apply_settings
 
 WORKSPACE = "episodes/ep-one"
 PREFIX = workspace_prefix_for(WORKSPACE)
@@ -930,8 +931,8 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
     from app.edit.plan import TurnSpan, build_plan
 
     # The download endpoint resolves the configured roots, not the service's.
-    monkeypatch.setattr(settings, "datasets_dir", datasets_dir)
-    monkeypatch.setattr(settings, "exports_dir", exports_dir)
+    apply_settings(monkeypatch, datasets_dir=datasets_dir)
+    apply_settings(monkeypatch, exports_dir=exports_dir)
     clip = synthetic_clip(tmp_path / "clip.mp4")
     plan = build_plan(
         turns=[TurnSpan("S0", 0.0, 3.0)],

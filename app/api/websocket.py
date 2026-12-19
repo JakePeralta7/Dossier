@@ -15,8 +15,8 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
+from app.api.deps import RuntimeSettingsDep
 from app.api.schemas.jobs import JobOut
-from app.config import settings
 from app.services.jobs import JobService
 from app.services.uow import open_uow
 
@@ -27,12 +27,17 @@ router = APIRouter(tags=["websocket"])
 JobFeed = Callable[[], Awaitable[list[dict[str, Any]]]]
 
 
-async def get_job_feed() -> JobFeed:
-    """A fresh snapshot per poll; the WebSocket lives longer than one UoW."""
+async def get_job_feed(runtime: RuntimeSettingsDep) -> JobFeed:
+    """A fresh snapshot per poll; the WebSocket lives longer than one UoW.
+
+    The feed size is read from the connection's settings snapshot, so one
+    socket keeps one revision even when a newer snapshot is applied
+    concurrently.
+    """
 
     async def feed() -> list[dict[str, Any]]:
         async with open_uow() as uow:
-            jobs = await JobService(uow).recent(limit=settings.jobs_ws_limit)
+            jobs = await JobService(uow).recent(limit=runtime.get("jobs_ws_limit"))
             return [JobOut.model_validate(job).model_dump(mode="json") for job in jobs]
 
     return feed
@@ -42,14 +47,18 @@ JobFeedDep = Annotated[JobFeed, Depends(get_job_feed)]
 
 
 @router.websocket("/ws/jobs")
-async def jobs_websocket(websocket: WebSocket, feed: JobFeedDep) -> None:
+async def jobs_websocket(
+    websocket: WebSocket,
+    feed: JobFeedDep,
+    runtime: RuntimeSettingsDep,
+) -> None:
     await websocket.accept()
     try:
         while True:
             await websocket.send_json({"type": "jobs", "items": await feed()})
             try:
                 message = await asyncio.wait_for(
-                    websocket.receive(), timeout=settings.jobs_ws_poll_s
+                    websocket.receive(), timeout=runtime.get("jobs_ws_poll_s")
                 )
             except TimeoutError:
                 continue

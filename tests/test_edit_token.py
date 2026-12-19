@@ -13,6 +13,7 @@ from app.config import settings
 from app.core.exceptions import UnauthorizedError
 from app.core.ids import new_uuid7
 from app.edit.token import MAX_TOKEN_CHARS, mint, verify
+from tests.settings_support import apply_settings
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 TOKEN_CHARS = re.compile(r"[A-Za-z0-9_-]+")
@@ -47,7 +48,7 @@ def test_minted_token_names_the_episode_and_expiry() -> None:
 def test_the_default_ttl_comes_from_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "editor_token_ttl_s", 1234)
+    apply_settings(monkeypatch, editor_token_ttl_s=1234)
     minted = mint(new_uuid7(), now=NOW)
     assert minted.expires_at == NOW + timedelta(seconds=1234)
 

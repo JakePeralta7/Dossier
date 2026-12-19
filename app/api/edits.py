@@ -34,6 +34,7 @@ from app.api.deps import (
     EpisodeServiceDep,
     JobQueueDep,
     JobServiceDep,
+    RuntimeSettingsDep,
 )
 from app.api.responses import (
     drop_implausible_range,
@@ -49,7 +50,6 @@ from app.api.schemas.edits import (
 )
 from app.api.schemas.errors import errors
 from app.api.schemas.jobs import JobOut
-from app.config import settings
 from app.core.exceptions import PayloadTooLargeError, UnauthorizedError
 from app.edit.token import MAX_TOKEN_CHARS, UNAUTHORIZED_DETAIL
 from app.services.edit_bundle_zip import zip_archive
@@ -144,6 +144,7 @@ async def put_edit_project(
     request: Request,
     service: EditProjectServiceDep,
     translations: EditTranslationServiceDep,
+    runtime: RuntimeSettingsDep,
     token: Annotated[str | None, Query(max_length=MAX_TOKEN_CHARS)] = None,
     browser: Annotated[bool, Query()] = False,
 ) -> EditRevisionOut:
@@ -176,7 +177,7 @@ async def put_edit_project(
                 f'(the current head is "rev-{current}")'
             ),
         )
-    content = await _read_bounded(request, settings.edit_max_project_bytes)
+    content = await _read_bounded(request, runtime.get("edit_max_project_bytes"))
     if browser:
         row = await translations.save_browser_project(
             episode_id,
