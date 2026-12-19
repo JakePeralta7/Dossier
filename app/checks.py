@@ -21,11 +21,12 @@ from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from pathlib import Path
 
-from sqlalchemy import CheckConstraint, MetaData, create_engine, text
+from sqlalchemy import CheckConstraint, MetaData, text
 from sqlalchemy.pool import NullPool
 
 from app.core.registry import Registry, UnknownRegistration
 from app.db.base import Base
+from app.db.engine import create_sync_engine
 from app.models.registry import MODEL_REGISTRY
 from app.repositories.registry import REPOSITORY_REGISTRY
 
@@ -258,7 +259,7 @@ def check_schema() -> int:
     expected_tables = set(Base.metadata.tables)
     expected_columns = _expected_columns()
     vector_dimensions = _vector_dimensions()
-    engine = create_engine(_sync_url(), poolclass=NullPool)
+    engine = create_sync_engine(_sync_url(), None, poolclass=NullPool)
     errors: list[str] = []
     try:
         with engine.connect() as connection:

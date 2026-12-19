@@ -1097,12 +1097,13 @@ def complete_setup(
     }
 
     async def _run_flow() -> dict[str, Any]:
-        from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+        from sqlalchemy.ext.asyncio import AsyncSession
         from sqlalchemy.pool import NullPool
 
+        from app.db.engine import create_async_db_engine
         from app.repositories.unit_of_work import UnitOfWork
 
-        engine = create_async_engine(config.database_url, poolclass=NullPool)
+        engine = create_async_db_engine(config.database_url, config, poolclass=NullPool)
         try:
             async with (
                 AsyncSession(engine, expire_on_commit=False, autoflush=False) as session,

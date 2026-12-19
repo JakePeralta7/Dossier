@@ -7,19 +7,12 @@ startup check performs the connection.
 
 from __future__ import annotations
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import settings
+from app.db.engine import create_async_db_engine
 
-engine = create_async_engine(
-    settings.database_url,
-    echo=settings.db_echo,
-    pool_pre_ping=True,
-    pool_size=settings.db_pool_size,
-    max_overflow=settings.db_max_overflow,
-    pool_recycle=settings.db_pool_recycle_s,
-    pool_timeout=settings.db_pool_timeout_s,
-)
+engine = create_async_db_engine(settings.database_url, settings, echo=settings.db_echo)
 
 SessionFactory: async_sessionmaker[AsyncSession] = async_sessionmaker(
     engine,
