@@ -352,6 +352,24 @@ def test_effective_view_carries_the_snapshot_marker_and_secret_bookkeeping() -> 
     assert resolve_stored_secret(effective, "s3_access_key").present is True
 
 
+def test_effective_view_reapplies_snapshot_instead_of_pinning_prior_values() -> None:
+    """Setup completion rewrites the same view; prior snapshot fields are not explicit."""
+
+    runtime = RuntimeSettings(
+        bootstrap=bootstrap_settings(_fresh()),
+        snapshot=PersistedSnapshot(revision=2, values={"s3_bucket": "old-bucket"}),
+    )
+    effective = runtime.effective()
+    assert effective.s3_bucket == "old-bucket"
+
+    apply_snapshot_to_settings(
+        PersistedSnapshot(revision=3, values={"s3_bucket": "corrected-bucket"}),
+        effective,
+    )
+
+    assert effective.s3_bucket == "corrected-bucket"
+
+
 def test_request_gates_do_not_read_gate_fields_from_the_live_singleton() -> None:
     """Acceptance ratchet: host/OIDC/setup gates resolve the request snapshot."""
 
@@ -456,10 +474,11 @@ def test_request_paths_do_not_read_live_settings() -> None:
 
 # ------------------------------------------- repo-wide settings import budget
 
-# Every module that imports the process settings singleton. New imports are
-# forbidden; a module that stops reading live settings must be removed here in
-# the same change, so the list only shrinks. Request-path modules are held to
-# the stricter budget above (websocket/edits: zero).
+# Every module in app/, migrations/ and tools/ that imports the process settings
+# singleton. New imports are forbidden; a module that stops reading live
+# settings must be removed here in the same change, so the list only shrinks.
+# Request-path modules are held to the stricter budget above (websocket/edits:
+# zero).
 _SETTINGS_IMPORT_ALLOWLIST = frozenset(
     {
         "app/__main__.py",
@@ -518,6 +537,9 @@ _SETTINGS_IMPORT_ALLOWLIST = frozenset(
         "app/services/tracks.py",
         "app/services/transcribe.py",
         "app/services/workcache.py",
+        "migrations/env.py",
+        "tools/eval_episode.py",
+        "tools/fetch_models.py",
     }
 )
 
@@ -526,7 +548,12 @@ def test_live_settings_imports_only_shrink() -> None:
     """Every module importing the process singleton is pinned and budgeted."""
 
     found: set[str] = set()
-    for path in sorted((_ROOT / "app").rglob("*.py")):
+    paths = [
+        path
+        for directory in ("app", "migrations", "tools")
+        for path in sorted((_ROOT / directory).rglob("*.py"))
+    ]
+    for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if (
@@ -564,8 +591,8 @@ _SETTINGS_MONKEYPATCH_BUDGET: dict[str, dict[str, int]] = {
     "tests/test_plugin_registry.py": {"jobs_module.settings": 3},
     "tests/test_queue.py": {
         "jobs_module.settings": 1,
-        "task_module.settings": 5,
-        "worker.settings": 2,
+        "task_module.settings": 8,
+        "worker.settings": 4,
     },
     "tests/test_repositories.py": {"settings": 1},
     "tests/test_settings_api.py": {"settings": 2},
@@ -574,14 +601,27 @@ _SETTINGS_MONKEYPATCH_BUDGET: dict[str, dict[str, int]] = {
 }
 
 
-def _settings_patch_target(node: ast.expr) -> str | None:
-    if isinstance(node, ast.Name):
-        return "settings" if node.id == "settings" else None
-    if isinstance(node, ast.Attribute) and node.attr == "settings":
-        base = node.value
-        return f"{base.id}.settings" if isinstance(base, ast.Name) else "*.settings"
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value if node.value.endswith(".settings") else None
+def _settings_patch_target(node: ast.Call) -> str | None:
+    """The settings reference a ``setattr`` call patches, if any.
+
+    Both the live-object form (``setattr(settings, "x", value)``) and the
+    module-reference form (``setattr(jobs_module, "settings", value)``) count.
+    """
+
+    target = node.args[0]
+    attribute = node.args[1] if len(node.args) > 1 else None
+    name = attribute.value if isinstance(attribute, ast.Constant) else None
+    if isinstance(target, ast.Name):
+        if target.id == "settings":
+            return "settings"
+        return f"{target.id}.settings" if name == "settings" else None
+    if isinstance(target, ast.Attribute):
+        if target.attr == "settings":
+            base = target.value
+            return f"{base.id}.settings" if isinstance(base, ast.Name) else "*.settings"
+        return "*.settings" if name == "settings" else None
+    if isinstance(target, ast.Constant) and isinstance(target.value, str):
+        return target.value if target.value.endswith(".settings") else None
     return None
 
 
@@ -600,7 +640,7 @@ def test_settings_monkeypatch_budget_only_shrinks() -> None:
                 and node.args
             ):
                 continue
-            target = _settings_patch_target(node.args[0])
+            target = _settings_patch_target(node)
             if target is None:
                 continue
             counts = found.setdefault(relative, {})

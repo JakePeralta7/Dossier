@@ -238,6 +238,11 @@ class RuntimeSettings:
             cached._persisted_setup_completed_at = self.snapshot.setup_completed_at
             cached._persisted_secret_keys = frozenset(self.snapshot.secret_keys)
             cached._persisted_secret_errors = dict(self.snapshot.secret_errors)
+            # Only the caller's init kwargs are explicit, never the fields the
+            # snapshot happened to contain when this view was built: a later
+            # apply_snapshot_to_settings() (setup completion) must be able to
+            # re-apply changed values instead of skipping them as pinned.
+            cached._explicit_init_fields = frozenset(self.explicit)
             object.__setattr__(self, "_effective", cached)
         return cached
 

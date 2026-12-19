@@ -1319,6 +1319,54 @@ async def test_complete_blocked_when_model_download_fails_then_retry_completes(
     _assert_secret_free(retry.text)
 
 
+async def test_complete_retry_uses_corrected_s3_values_for_download_and_status(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed download's persisted values never pin the retry's config."""
+
+    seen: list[Any] = []
+
+    async def flaky(_config: Any = None) -> None:
+        seen.append(_config)
+        if len(seen) == 1:
+            raise ModelDownloadError("download_failed", "download failed")
+
+    monkeypatch.setattr(setup_service, "_run_model_download", flaky)
+    token = _token()
+
+    first = await client.post(
+        "/setup/complete",
+        json={**PAYLOAD, "force": True},
+        headers={"X-Setup-Token": token},
+    )
+    assert first.status_code == 422, first.text
+    assert first.json()["error_code"] == "download_failed"
+    # The failed attempt persisted its values without the marker.
+    assert _db_values()["s3_bucket"] == "media-bucket"
+
+    corrected = {
+        **PAYLOAD,
+        "s3_bucket": "corrected-bucket",
+        "s3_endpoint_url": "https://corrected.example.test:9000",
+        "force": True,
+    }
+    retry = await client.post(
+        "/setup/complete",
+        json=corrected,
+        headers={"X-Setup-Token": token},
+    )
+
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["setup_complete"] is True
+    assert retry.json()["s3_bucket"] == "corrected-bucket"
+    assert retry.json()["s3_endpoint_url"] == "https://corrected.example.test:9000"
+    # The download runs after the write, against the just-corrected config.
+    assert len(seen) == 2
+    assert seen[-1].s3_bucket == "corrected-bucket"
+    assert seen[-1].s3_endpoint_url == "https://corrected.example.test:9000"
+    _assert_secret_free(retry.text)
+
+
 async def test_status_models_fields_present_pre_and_post_setup(
     client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
