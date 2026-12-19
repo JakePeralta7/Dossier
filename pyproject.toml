@@ -38,6 +38,10 @@ dependencies = [
   # (av 18 still accepts it and has a cp314 wheel).
   "av>=11,<19",
   "authlib==1.9.12",
+  # Framework-free auth primitives (constant-time compare, session-token
+  # hashing, cookie attributes, setup-token policy) shared by the ecosystem
+  # apps; exact pin per the shared-package rule.
+  "quoin-auth==0.1.0",
 ]
 
 [project.optional-dependencies]
