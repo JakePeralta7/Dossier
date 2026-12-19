@@ -1,9 +1,8 @@
 """Analysis-chain lifecycle for JobService: create/resume/advance/fail/pump.
 
 Stage collaborator of the JobService facade (app.services.jobs). Chain
-CAS transitions and resume-row-id semantics are unchanged; every
-cross-call to a JobService method routes through the facade host so
-class-attribute patches on JobService (e.g. _stage_row_for) still land.
+CAS transitions and resume-row-id semantics are unchanged; sibling parts
+and the row create/mark-running entry points are injected explicitly.
 """
 
 from __future__ import annotations

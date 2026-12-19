@@ -24,6 +24,7 @@ from app.services.track_program_mix import TrackProgramMix
 from app.services.track_reads import TrackReads
 from app.services.track_resolution import TrackResolution
 from app.services.track_voice_embed import TrackVoiceEmbed
+from app.services.tracks import TrackService
 from app.storage.base import ObjectStore
 from app.storage.cache import WorkingSetCache
 
@@ -88,6 +89,15 @@ def _scorer(
 
 async def _analysis(name: str, payload: Any, *, root: Path, workspace_prefix: str | None) -> None:
     return None
+
+
+def test_private_delegators_do_not_grow() -> None:
+    # Deprecated one-line delegators on the facade: the set may shrink as
+    # callers migrate to parts, never grow.
+    private = [
+        name for name in vars(TrackService) if name.startswith("_") and not name.startswith("__")
+    ]
+    assert len(private) <= 51
 
 
 def test_parts_construct_without_a_host() -> None:

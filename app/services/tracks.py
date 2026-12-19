@@ -117,7 +117,13 @@ Progress = Callable[[float, str], Awaitable[None]]
 
 
 class TrackService(BaseService):
-    """Detect and cluster faces, diarize, embed voices and score active speakers."""
+    """Detect and cluster faces, diarize, embed voices and score active speakers.
+
+    The private one-line delegators kept here are deprecated compatibility
+    shims for existing callers (mostly tests): new code uses the owning part
+    (self._faces, self._audit, self._audio, ...) directly. They are removed
+    once those callers migrate (expiry: next OOP-07 slice).
+    """
 
     def __init__(
         self,
