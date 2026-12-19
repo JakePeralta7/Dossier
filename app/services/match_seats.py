@@ -10,7 +10,7 @@ import logging
 import math
 import statistics
 from collections import defaultdict
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 from uuid import UUID
 
 from app.core.exceptions import (
@@ -23,28 +23,34 @@ from app.repositories.episode import EpisodeRepository
 from app.repositories.person import (
     SeatRepository,
 )
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.match_dtos import (
     DerivedSeat,
     DerivedSeatRemoved,
     DeriveSeatsResult,
 )
-from app.services.match_reads import _FaceGrouping, _float_or_none
+from app.services.match_reads import MatchReads, _FaceGrouping, _float_or_none
 from app.services.match_reads import (
     missing_evidence as missing_evidence,
 )
-
-if TYPE_CHECKING:
-    from app.services.matches import MatchService
+from app.services.match_write import MatchWrite
 
 logger = logging.getLogger("dossier.matches")
+
+# Seat-cascade episode enumeration: page size mirrors the repository
+# default; the cap (100 pages = 10,000 episodes) bounds the loop
+# provably and fails loudly instead of truncating the desired set.
+_SHOW_EPISODE_PAGE_SIZE = 100
+_SHOW_EPISODE_MAX_PAGES = 100
 
 
 class MatchSeats:
     """Stage collaborator of MatchService."""
 
-    def __init__(self, host: MatchService) -> None:
-        self._host = host
-        self._uow = host._uow
+    def __init__(self, uow: UnitOfWork, *, reads: MatchReads, write: MatchWrite) -> None:
+        self._uow = uow
+        self._reads = reads
+        self._write = write
 
     def _desired_seats_from_grouping(
         self, grouping: _FaceGrouping
@@ -53,7 +59,7 @@ class MatchSeats:
 
         samples: dict[tuple[UUID, str], list[tuple[float, float]]] = defaultdict(list)
         for _key, group in grouping.groups:
-            overview = self._host._cluster_overview(grouping, group)
+            overview = self._reads._cluster_overview(grouping, group)
             if not overview.confirmed or overview.person_id is None:
                 continue
             for track in group:
@@ -88,19 +94,19 @@ class MatchSeats:
         repo = self._uow.repo(EpisodeRepository)
         episodes: list[Episode] = []
         seen: set[UUID] = set()
-        for _page in range(self._host._show_episode_max_pages):
+        for _page in range(_SHOW_EPISODE_MAX_PAGES):
             batch = await repo.list_for_show(
-                show_id, limit=self._host._show_episode_page_size, offset=len(episodes)
+                show_id, limit=_SHOW_EPISODE_PAGE_SIZE, offset=len(episodes)
             )
             for episode in batch:
                 if episode.id not in seen:
                     seen.add(episode.id)
                     episodes.append(episode)
-            if len(batch) < self._host._show_episode_page_size:
+            if len(batch) < _SHOW_EPISODE_PAGE_SIZE:
                 return episodes
         raise InvalidOperationError(
             f"show {show_id} exceeds the "
-            f"{self._host._show_episode_page_size * self._host._show_episode_max_pages}-episode "
+            f"{_SHOW_EPISODE_PAGE_SIZE * _SHOW_EPISODE_MAX_PAGES}-episode "
             "seat-cascade cap; refusing to reconcile seats against a "
             "truncated episode list"
         )
@@ -133,13 +139,13 @@ class MatchSeats:
         """
 
         seats_repo = self._uow.repo(SeatRepository)
-        desired = self._host._desired_seats_from_grouping(grouping)
-        episodes = await self._host._all_show_episodes(episode.show_id)
+        desired = self._desired_seats_from_grouping(grouping)
+        episodes = await self._all_show_episodes(episode.show_id)
         for other in episodes:
             if other.id == episode.id:
                 continue
-            other_grouping = await self._host._face_grouping(other)
-            for key, value in self._host._desired_seats_from_grouping(other_grouping).items():
+            other_grouping = await self._reads._face_grouping(other)
+            for key, value in self._desired_seats_from_grouping(other_grouping).items():
                 desired.setdefault(key, value)
         existing = {
             (seat.person_id, seat.camera_key): seat
@@ -221,14 +227,14 @@ class MatchSeats:
         """
 
         async with (
-            self._host._write.conflict_on_retryable(
+            self._write.conflict_on_retryable(
                 "face clusters were updated concurrently; retry the operation"
             ),
             self._uow.transaction(),
         ):
-            episode = await self._host._lock_episode(episode_id)
-            grouping = await self._host._face_grouping(episode)
-            seats, removed = await self._host._apply_derived_seats(episode, grouping)
+            episode = await self._write._lock_episode(episode_id)
+            grouping = await self._reads._face_grouping(episode)
+            seats, removed = await self._apply_derived_seats(episode, grouping)
             return DeriveSeatsResult(seats=seats, removed=removed)
 
 

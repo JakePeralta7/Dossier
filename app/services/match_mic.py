@@ -9,7 +9,6 @@ import logging
 import re
 from collections import defaultdict
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
 from uuid import UUID
 
 from app.config import settings
@@ -33,6 +32,7 @@ from app.repositories.track import (
     PersonMatchRepository,
     SpeakerTurnRepository,
 )
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.match_dtos import (
     CarryoverConfirmResult,
     CarryoverPreview,
@@ -41,13 +41,11 @@ from app.services.match_dtos import (
     CarryoverTier,
     SplitResult,
 )
+from app.services.match_reads import MatchReads
 from app.services.match_reads import (
     missing_evidence as missing_evidence,
 )
-from app.services.match_write import _match_snapshot
-
-if TYPE_CHECKING:
-    from app.services.matches import MatchService
+from app.services.match_write import MatchWrite, _match_snapshot
 
 logger = logging.getLogger("dossier.matches")
 
@@ -55,9 +53,10 @@ logger = logging.getLogger("dossier.matches")
 class MatchMic:
     """Stage collaborator of MatchService."""
 
-    def __init__(self, host: MatchService) -> None:
-        self._host = host
-        self._uow = host._uow
+    def __init__(self, uow: UnitOfWork, *, reads: MatchReads, write: MatchWrite) -> None:
+        self._uow = uow
+        self._reads = reads
+        self._write = write
 
     async def preview_carryover(self, episode_id: UUID) -> CarryoverPreview:
         """Propose mic carry-over from the latest prior episode; never writes.
@@ -69,8 +68,8 @@ class MatchMic:
         not consulted anywhere in this preview.
         """
 
-        episode = await self._host.require_episode(episode_id)
-        template = await self._host._carryover_template(episode)
+        episode = await self._reads.require_episode(episode_id)
+        template = await self._write._carryover_template(episode)
         if template is None:
             return CarryoverPreview(
                 episode_id=episode_id,
@@ -79,7 +78,7 @@ class MatchMic:
                 rows=(),
             )
         template_title = template.title.strip() or None
-        overview_rows = await self._host.overview(episode_id)
+        overview_rows = await self._reads.overview(episode_id)
         mic_rows = [
             row for row in overview_rows if row.cluster.startswith("mic:") and not row.confirmed
         ]
@@ -230,13 +229,13 @@ class MatchMic:
         matches_repo = self._uow.repo(PersonMatchRepository)
         confirmed_matches: list[PersonMatch] = []
         async with (
-            self._host._write.conflict_on_retryable(
+            self._write.conflict_on_retryable(
                 "the mic mappings were updated concurrently; retry the operation"
             ),
             self._uow.transaction(),
         ):
-            episode = await self._host._lock_episode(episode_id)
-            template = await self._host._carryover_template(episode)
+            episode = await self._write._lock_episode(episode_id)
+            template = await self._write._carryover_template(episode)
             if template is None:
                 raise InvalidOperationError(
                     "this show has no earlier episode to carry mic mappings over from"
@@ -249,7 +248,7 @@ class MatchMic:
                     raise InvalidOperationError(
                         f"carry-over applies only to dedicated mic clusters, not {name!r}"
                     )
-                await self._host._require_known_cluster(episode_id, name)
+                await self._write._require_known_cluster(episode_id, name)
                 existing = await matches_repo.for_cluster(episode_id, name)
                 if existing is not None and existing.confirmed:
                     raise InvalidOperationError(f"cluster {name!r} is already confirmed")
@@ -281,7 +280,7 @@ class MatchMic:
                 await self._uow.session.flush()
                 await self._uow.session.refresh(match)
                 source = sources_by_key.get(name.removeprefix("mic:"))
-                await self._host._record_event(
+                await self._write._record_event(
                     episode_id=episode_id,
                     cluster=match.cluster,
                     action="confirm",
@@ -301,7 +300,7 @@ class MatchMic:
                     },
                 )
                 confirmed_matches.append(match)
-        await self._host._refresh_attribution(episode_id)
+        await self._write._refresh_attribution(episode_id)
         return CarryoverConfirmResult(
             template_episode_id=template.id,
             matches=tuple(confirmed_matches),
@@ -329,15 +328,15 @@ class MatchMic:
 
         matches = self._uow.repo(PersonMatchRepository)
         async with (
-            self._host._write.conflict_on_retryable(
+            self._write.conflict_on_retryable(
                 f"cluster {name!r} was updated concurrently; retry the operation"
             ),
             self._uow.transaction(),
         ):
             # Lock first, then read: a concurrent stamp or merge for this
             # episode cannot change the row between our read and write.
-            episode = await self._host._lock_episode(episode_id)
-            await self._host._require_known_cluster(episode_id, name)
+            episode = await self._write._lock_episode(episode_id)
+            await self._write._require_known_cluster(episode_id, name)
             existing = await matches.for_cluster(episode_id, name)
 
             person = None
@@ -375,12 +374,12 @@ class MatchMic:
                 and track is not None
                 and track.embedding is not None
             ):
-                await self._host._sync_faceprint(
+                await self._write._sync_faceprint(
                     person_id=match.person_id,
                     episode_id=episode_id,
                     track=track,
                 )
-            await self._host._record_event(
+            await self._write._record_event(
                 episode_id=episode_id,
                 cluster=match.cluster,
                 action="confirm" if confirmed else "assign",
@@ -391,7 +390,7 @@ class MatchMic:
                     "after": _match_snapshot(match),
                 },
             )
-        await self._host._refresh_attribution(episode_id)
+        await self._write._refresh_attribution(episode_id)
         return match
 
     async def merge_clusters(self, episode_id: UUID, from_cluster: str, into_cluster: str) -> int:
@@ -413,12 +412,12 @@ class MatchMic:
         matches_repo = self._uow.repo(PersonMatchRepository)
         moved = 0
         async with (
-            self._host._write.conflict_on_retryable(
+            self._write.conflict_on_retryable(
                 f"merge of {source!r} into {target!r} was updated concurrently; retry the operation"
             ),
             self._uow.transaction(),
         ):
-            await self._host._lock_episode(episode_id)
+            await self._write._lock_episode(episode_id)
             turns = await turns_repo.list_for_episode(episode_id)
             matches = await matches_repo.list_for_episode(episode_id)
             known = {turn.cluster for turn in turns} | {match.cluster for match in matches}
@@ -469,7 +468,7 @@ class MatchMic:
                         target_match.margin = source_match.margin
                     await self._uow.session.delete(source_match)
             await self._uow.session.flush()
-            await self._host._record_event(
+            await self._write._record_event(
                 episode_id=episode_id,
                 cluster=target,
                 action="merge",
@@ -491,7 +490,7 @@ class MatchMic:
             episode_id,
             moved,
         )
-        await self._host._refresh_attribution(episode_id)
+        await self._write._refresh_attribution(episode_id)
         return moved
 
     async def unconfirm(self, episode_id: UUID, cluster: str) -> PersonMatch:
@@ -502,12 +501,12 @@ class MatchMic:
             raise InvalidOperationError("cluster must not be empty")
         matches = self._uow.repo(PersonMatchRepository)
         async with (
-            self._host._write.conflict_on_retryable(
+            self._write.conflict_on_retryable(
                 f"cluster {name!r} was updated concurrently; retry the operation"
             ),
             self._uow.transaction(),
         ):
-            await self._host._lock_episode(episode_id)
+            await self._write._lock_episode(episode_id)
             existing = await matches.for_cluster(episode_id, name)
             if existing is None:
                 raise NotFoundError("match", f"{episode_id}/{name}")
@@ -515,7 +514,7 @@ class MatchMic:
             existing.confirmed = False
             await self._uow.session.flush()
             await self._uow.session.refresh(existing)
-            await self._host._record_event(
+            await self._write._record_event(
                 episode_id=episode_id,
                 cluster=name,
                 action="unconfirm",
@@ -526,7 +525,7 @@ class MatchMic:
                     "after": _match_snapshot(existing),
                 },
             )
-        await self._host._refresh_attribution(episode_id)
+        await self._write._refresh_attribution(episode_id)
         return existing
 
     async def split_cluster(
@@ -557,12 +556,12 @@ class MatchMic:
         turns_repo = self._uow.repo(SpeakerTurnRepository)
         matches_repo = self._uow.repo(PersonMatchRepository)
         async with (
-            self._host._write.conflict_on_retryable(
+            self._write.conflict_on_retryable(
                 f"split of {source!r} was updated concurrently; retry the operation"
             ),
             self._uow.transaction(),
         ):
-            await self._host._lock_episode(episode_id)
+            await self._write._lock_episode(episode_id)
             turns = await turns_repo.list_for_episode(episode_id)
             matches = await matches_repo.list_for_episode(episode_id)
             known = {turn.cluster for turn in turns} | {match.cluster for match in matches}
@@ -625,7 +624,7 @@ class MatchMic:
                     source_outcome = "deleted"
                 else:
                     source_outcome = "kept"
-            await self._host._record_event(
+            await self._write._record_event(
                 episode_id=episode_id,
                 cluster=target,
                 action="split",
@@ -639,7 +638,7 @@ class MatchMic:
                 },
             )
             result = SplitResult(cluster=target, moved=len(selected))
-        await self._host._refresh_attribution(episode_id)
+        await self._write._refresh_attribution(episode_id)
         return result
 
 

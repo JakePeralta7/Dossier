@@ -760,10 +760,10 @@ async def test_show_episode_pagination_cap_is_loud(
     uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _show, episode, _sources, _a, _b, _tracks = await _world(uow)
-    import app.services.matches as matches_module
+    import app.services.match_seats as match_seats_module
     from app.repositories.episode import EpisodeRepository
 
-    monkeypatch.setattr(matches_module, "_SHOW_EPISODE_MAX_PAGES", 2)
+    monkeypatch.setattr(match_seats_module, "_SHOW_EPISODE_MAX_PAGES", 2)
 
     async def endless(self, show_id, *, limit=100, offset=0):  # type: ignore[no-untyped-def]
         return [type("Ep", (), {"id": new_uuid7()})() for _ in range(limit)]
@@ -771,7 +771,7 @@ async def test_show_episode_pagination_cap_is_loud(
     monkeypatch.setattr(EpisodeRepository, "list_for_show", endless)
     service = MatchService(uow, store=FakeObjectStore())
     with pytest.raises(InvalidOperationError, match="cap"):
-        await service._all_show_episodes(episode.show_id)
+        await service._seats._all_show_episodes(episode.show_id)
 
 
 async def test_api_enrol_fit_auto_assign_seats(client: AsyncClient, uow: UnitOfWork) -> None:

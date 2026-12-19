@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 from app.config import settings
@@ -27,6 +27,7 @@ from app.repositories.track import (
     PersonMatchRepository,
     SpeakerTurnRepository,
 )
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.face_clusters import (
     FaceClusterTrack,
     cannot_link,
@@ -43,13 +44,12 @@ from app.services.match_dtos import (
     SeedCandidate,
     SeedProposal,
 )
+from app.services.match_reads import MatchReads
 from app.services.match_reads import (
     missing_evidence as missing_evidence,
 )
-from app.services.match_write import _face_assignment_snapshot
-
-if TYPE_CHECKING:
-    from app.services.matches import MatchService
+from app.services.match_seats import MatchSeats
+from app.services.match_write import MatchWrite, _face_assignment_snapshot
 
 logger = logging.getLogger("dossier.matches")
 
@@ -57,9 +57,18 @@ logger = logging.getLogger("dossier.matches")
 class MatchFace:
     """Stage collaborator of MatchService."""
 
-    def __init__(self, host: MatchService) -> None:
-        self._host = host
-        self._uow = host._uow
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        reads: MatchReads,
+        write: MatchWrite,
+        seats: MatchSeats,
+    ) -> None:
+        self._uow = uow
+        self._reads = reads
+        self._write = write
+        self._seats = seats
 
     async def assign_face_cluster(
         self,
@@ -82,14 +91,14 @@ class MatchFace:
             raise InvalidOperationError("face cluster key must not be empty")
         assignments = self._uow.repo(FaceIdentityMatchRepository)
         async with (
-            self._host._write.conflict_on_retryable(
+            self._write.conflict_on_retryable(
                 f"face cluster {key!r} was updated concurrently; retry the operation"
             ),
             self._uow.transaction(),
         ):
-            episode = await self._host._lock_episode(episode_id)
-            grouping = await self._host._face_grouping(episode)
-            group = self._host._group_by_key(grouping, key)
+            episode = await self._write._lock_episode(episode_id)
+            grouping = await self._reads._face_grouping(episode)
+            group = self._write._group_by_key(grouping, key)
 
             person = None
             if person_id is not None:
@@ -116,19 +125,19 @@ class MatchFace:
                 row.confirmed = bool(confirmed)
             await self._uow.session.flush()
 
-            representative = grouping.track_rows[self._host._representative(group).id]
+            representative = grouping.track_rows[self._reads._representative(group).id]
             if (
                 confirmed
                 and person is not None
                 and settings.face_embed_backend
                 and representative.embedding is not None
             ):
-                await self._host._sync_faceprint(
+                await self._write._sync_faceprint(
                     person_id=person.id,
                     episode_id=episode_id,
                     track=representative,
                 )
-            await self._host._record_event(
+            await self._write._record_event(
                 episode_id=episode_id,
                 cluster=key,
                 action="face_confirm" if confirmed else "face_assign",
@@ -142,13 +151,13 @@ class MatchFace:
                     },
                 },
             )
-            refreshed = await self._host._face_grouping(episode)
-            await self._host._apply_derived_seats(episode, refreshed)
-            result = self._host._cluster_overview(
-                refreshed, self._host._group_by_key(refreshed, key)
+            refreshed = await self._reads._face_grouping(episode)
+            await self._seats._apply_derived_seats(episode, refreshed)
+            result = self._reads._cluster_overview(
+                refreshed, self._write._group_by_key(refreshed, key)
             )
 
-        await self._host._refresh_speaker_resolution(episode_id)
+        await self._write._refresh_speaker_resolution(episode_id)
         return result
 
     async def enrol_face_exemplar(
@@ -179,18 +188,18 @@ class MatchFace:
         assignments = self._uow.repo(FaceIdentityMatchRepository)
         faceprints = self._uow.repo(FaceprintRepository)
         async with (
-            self._host._write.conflict_on_retryable(
+            self._write.conflict_on_retryable(
                 f"face cluster {key!r} was updated concurrently; retry the operation"
             ),
             self._uow.transaction(),
         ):
-            episode = await self._host._lock_episode(episode_id)
-            grouping = await self._host._face_grouping(episode)
-            group = self._host._group_by_key(grouping, key)
+            episode = await self._write._lock_episode(episode_id)
+            grouping = await self._reads._face_grouping(episode)
+            group = self._write._group_by_key(grouping, key)
             person = await self._uow.repository(Person).require(person_id)
             if person.show_id != episode.show_id:
                 raise InvalidOperationError("the person belongs to a different show")
-            representative = grouping.track_rows[self._host._representative(group).id]
+            representative = grouping.track_rows[self._reads._representative(group).id]
             if representative.embedding is None or not face_provenance_accepted(
                 representative.embedding_model,
                 settings.face_embed_backend,
@@ -207,7 +216,7 @@ class MatchFace:
             existing_ids = {
                 row.id for row in await faceprints.list_for_scope(person.id, model_name, episode_id)
             }
-            print_row = await self._host._sync_faceprint(
+            print_row = await self._write._sync_faceprint(
                 person_id=person.id, episode_id=episode_id, track=representative
             )
             if print_row is None:
@@ -225,7 +234,7 @@ class MatchFace:
                 row.person_id = person.id
                 row.confirmed = True
             await self._uow.session.flush()
-            await self._host._record_event(
+            await self._write._record_event(
                 episode_id=episode_id,
                 cluster=key,
                 action="face_confirm",
@@ -240,18 +249,18 @@ class MatchFace:
                     "deduped": not created,
                 },
             )
-            refreshed = await self._host._face_grouping(episode)
-            await self._host._apply_derived_seats(episode, refreshed)
+            refreshed = await self._reads._face_grouping(episode)
+            await self._seats._apply_derived_seats(episode, refreshed)
             result = EnrollExemplarResult(
-                cluster=self._host._cluster_overview(
-                    refreshed, self._host._group_by_key(refreshed, key)
+                cluster=self._reads._cluster_overview(
+                    refreshed, self._write._group_by_key(refreshed, key)
                 ),
                 faceprint_id=print_row.id,
                 faceprint_created=created,
                 deduped=not created,
             )
 
-        await self._host._refresh_speaker_resolution(episode_id)
+        await self._write._refresh_speaker_resolution(episode_id)
         return result
 
     async def _mic_cluster_by_person(self, episode_id: UUID) -> dict[UUID, str]:
@@ -273,10 +282,10 @@ class MatchFace:
         still confirms (or picks another cluster) via enrolment.
         """
 
-        episode = await self._host.require_episode(episode_id)
-        grouping = await self._host._face_grouping(episode)
+        episode = await self._reads.require_episode(episode_id)
+        grouping = await self._reads._face_grouping(episode)
         turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
-        mic_by_person = await self._host._mic_cluster_by_person(episode_id)
+        mic_by_person = await self._mic_cluster_by_person(episode_id)
         people = await self._uow.repo(PersonRepository).list_by_show(episode.show_id)
         all_tracks = [track for _key, group in grouping.groups for track in group]
         baseline = _samples_by_camera(all_tracks)
@@ -286,7 +295,7 @@ class MatchFace:
                 (float(cast(Any, turn.start_s)), float(cast(Any, turn.end_s)))
             )
         overviews = {
-            key: self._host._cluster_overview(grouping, group) for key, group in grouping.groups
+            key: self._reads._cluster_overview(grouping, group) for key, group in grouping.groups
         }
         proposals: list[SeedProposal] = []
         for person in people:
@@ -360,15 +369,15 @@ class MatchFace:
         if source_key == target_key:
             raise InvalidOperationError("choose two different face clusters")
         async with (
-            self._host._write.conflict_on_retryable(
+            self._write.conflict_on_retryable(
                 "the face clusters were updated concurrently; retry the operation"
             ),
             self._uow.transaction(),
         ):
-            episode = await self._host._lock_episode(episode_id)
-            grouping = await self._host._face_grouping(episode)
-            source_group = self._host._group_by_key(grouping, source_key)
-            target_group = self._host._group_by_key(grouping, target_key)
+            episode = await self._write._lock_episode(episode_id)
+            grouping = await self._reads._face_grouping(episode)
+            source_group = self._write._group_by_key(grouping, source_key)
+            target_group = self._write._group_by_key(grouping, target_key)
             if any(cannot_link(left, right) for left in source_group for right in target_group):
                 raise InvalidOperationError(
                     "these face clusters share a frame; they cannot be one face"
@@ -380,21 +389,21 @@ class MatchFace:
             for track in (*source_group, *target_group):
                 grouping.track_rows[track.id].operator_cluster = label
             await self._uow.session.flush()
-            await self._host._record_event(
+            await self._write._record_event(
                 episode_id=episode_id,
                 cluster=target_key,
                 action="face_merge",
-                face_track_id=self._host._representative(target_group).id,
+                face_track_id=self._reads._representative(target_group).id,
                 from_cluster=source_key,
                 payload={"track_ids": [str(track.id) for track in (*source_group, *target_group)]},
             )
-            refreshed = await self._host._face_grouping(episode)
-            merged = self._host._group_containing(
-                refreshed, self._host._representative(target_group).id
+            refreshed = await self._reads._face_grouping(episode)
+            merged = self._write._group_containing(
+                refreshed, self._reads._representative(target_group).id
             )
-            result = self._host._cluster_overview(refreshed, merged)
+            result = self._reads._cluster_overview(refreshed, merged)
 
-        await self._host._refresh_speaker_resolution(episode_id)
+        await self._write._refresh_speaker_resolution(episode_id)
         return result
 
     async def split_face_cluster(
@@ -413,14 +422,14 @@ class MatchFace:
         if not ordered:
             raise InvalidOperationError("choose at least one track to split out")
         async with (
-            self._host._write.conflict_on_retryable(
+            self._write.conflict_on_retryable(
                 "the face cluster was updated concurrently; retry the operation"
             ),
             self._uow.transaction(),
         ):
-            episode = await self._host._lock_episode(episode_id)
-            grouping = await self._host._face_grouping(episode)
-            group = self._host._group_by_key(grouping, key)
+            episode = await self._write._lock_episode(episode_id)
+            grouping = await self._reads._face_grouping(episode)
+            group = self._write._group_by_key(grouping, key)
             group_ids = {track.id for track in group}
             if not set(ordered) < group_ids:
                 raise InvalidOperationError(
@@ -433,18 +442,18 @@ class MatchFace:
                     subset_label if track.id in set(ordered) else remainder_label
                 )
             await self._uow.session.flush()
-            await self._host._record_event(
+            await self._write._record_event(
                 episode_id=episode_id,
                 cluster=key,
                 action="face_split",
                 face_track_id=ordered[0],
                 payload={"track_ids": [str(track_id) for track_id in ordered]},
             )
-            refreshed = await self._host._face_grouping(episode)
-            subset = self._host._group_containing(refreshed, ordered[0])
-            result = self._host._cluster_overview(refreshed, subset)
+            refreshed = await self._reads._face_grouping(episode)
+            subset = self._write._group_containing(refreshed, ordered[0])
+            result = self._reads._cluster_overview(refreshed, subset)
 
-        await self._host._refresh_speaker_resolution(episode_id)
+        await self._write._refresh_speaker_resolution(episode_id)
         return result
 
     async def set_face_track_excluded(
@@ -453,12 +462,12 @@ class MatchFace:
         """Exclude (phantom) or re-include one face track in this episode."""
 
         async with (
-            self._host._write.conflict_on_retryable(
+            self._write.conflict_on_retryable(
                 "the face track was updated concurrently; retry the operation"
             ),
             self._uow.transaction(),
         ):
-            episode = await self._host._lock_episode(episode_id)
+            episode = await self._write._lock_episode(episode_id)
             track = await self._uow.repository(FaceTrack).require(face_track_id)
             if track.episode_id != episode_id:
                 raise InvalidOperationError("the face track belongs to a different episode")
@@ -468,18 +477,18 @@ class MatchFace:
                 if row is not None:
                     await self._uow.session.delete(row)
             await self._uow.session.flush()
-            await self._host._record_event(
+            await self._write._record_event(
                 episode_id=episode_id,
                 cluster=track.cluster,
                 action="face_exclude" if excluded else "face_include",
                 face_track_id=track.id,
                 payload={},
             )
-            grouping = await self._host._face_grouping(episode)
-            await self._host._apply_derived_seats(episode, grouping)
-            result = self._host._face_overview(grouping)
+            grouping = await self._reads._face_grouping(episode)
+            await self._seats._apply_derived_seats(episode, grouping)
+            result = self._reads._face_overview(grouping)
 
-        await self._host._refresh_speaker_resolution(episode_id)
+        await self._write._refresh_speaker_resolution(episode_id)
         return result
 
 
