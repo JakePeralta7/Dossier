@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import jobsPy from "../../../../app/api/schemas/jobs.py?raw";
+import enumsPy from "../../../../app/core/enums.py?raw";
 import tasksPy from "../../../../app/queue/tasks.py?raw";
 import type { AnalysisJobKind } from "../../api/client";
 import type { JobKind, JobStatus } from "../../api/types";
@@ -20,8 +21,9 @@ import {
  * registry. The transport kind is an open string, so this parse is the only
  * guard against drift: backend kinds come from the @register_task calls in
  * app/queue/tasks.py and backend statuses from the JobStatus literal in
- * app/api/schemas/jobs.py. Adding a backend kind without adding meta (or
- * vice versa) fails here.
+ * app/api/schemas/jobs.py, which composes the members of the core
+ * JobStatus StrEnum in app/core/enums.py. Adding a backend kind or status
+ * without adding meta (or vice versa) fails here.
  */
 
 type Equal<A, B> =
@@ -57,9 +59,31 @@ function backendKinds(): string[] {
   return [...tasksPy.matchAll(/@register_task\(\s*"([^"]+)"/g)].map((match) => match[1]);
 }
 
+function coreStatusValues(): Map<string, string> {
+  const block =
+    /class JobStatus\(StrEnum\):\r?\n((?:[ \t]+\w+[ \t]*=[ \t]*"[^"]*"\r?\n?)+)/.exec(
+      enumsPy,
+    )?.[1] ?? "";
+  const values = new Map<string, string>();
+  for (const match of block.matchAll(/(\w+)[ \t]*=[ \t]*"([^"]*)"/g)) {
+    values.set(match[1], match[2]);
+  }
+  return values;
+}
+
 function backendStatuses(): string[] {
+  // The API literal composes CoreJobStatus members instead of repeating the
+  // strings, so resolve every reference to its enum value. An unknown member
+  // stays visible as "unresolved:<name>" and fails the contract below.
   const literal = /JobStatus\s*=\s*Literal\[([^\]]*)\]/.exec(jobsPy)?.[1] ?? "";
-  return [...literal.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  const core = coreStatusValues();
+  const statuses: string[] = [];
+  for (const match of literal.matchAll(/(?:"([^"]+)"|CoreJobStatus\.(\w+))/g)) {
+    const direct = match[1];
+    const member = match[2];
+    statuses.push(direct ?? core.get(member ?? "") ?? `unresolved:${member}`);
+  }
+  return statuses;
 }
 
 describe("job kind registry contract", () => {
