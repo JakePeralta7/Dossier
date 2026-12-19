@@ -560,6 +560,15 @@ def test_constructed_voice_embedder_provenance_fails_closed(
         {"tasks": built["tasks"], "voice-embedders": make_catalog(ProbeEmbedder)},
     )
     assert isinstance(composition.create_voice_embedder(), ProbeEmbedder)
+    # Injected settings are used instead of the singleton: the factory is a
+    # composition seam for request/task callers that already resolved them.
+    from app.config import Settings
+
+    injected_path = tmp_path / "injected.onnx"
+    injected = Settings(voice_backend="probe-voice", voice_model_path=injected_path)
+    embedder = composition.create_voice_embedder(config=injected)
+    assert isinstance(embedder, ProbeEmbedder)
+    assert embedder.model_path == injected_path
     # 192 vs 512 fail closed at construction.
     monkeypatch.setattr(composition, "_catalogs", {"voice-embedders": make_catalog(FaceSizedProbe)})
     with pytest.raises(RuntimeError, match="dimension 512.*192"):

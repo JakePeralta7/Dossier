@@ -10,10 +10,10 @@ Four layers, outermost first (see ``app.main``):
   ``http.response.start`` to stamp); lifespan scopes pass through.
 
 - :class:`TrustedHostMiddleware` - the post-setup DNS-rebinding defense.
-  A ``Host`` outside ``settings.trusted_host_set`` (configured hosts plus
-  loopback and the in-process test names, always) is rejected: HTTP gets
-  the house error envelope with 400, a WebSocket is closed with policy
-  code 1008 before accept.
+  A ``Host`` outside the request's effective trusted-host set (configured
+  hosts plus loopback and the in-process test names, always) is rejected:
+  HTTP gets the house error envelope with 400, a WebSocket is closed with
+  policy code 1008 before accept.
 - :class:`SetupGateMiddleware` - first-run gating. While live setup is
   incomplete, only ``/health`` (liveness must never flap), ``/readyz``,
   ``/setup/*`` and the SPA serving paths (``/``, ``/ui``...) pass; every
@@ -63,12 +63,14 @@ from app.api.errors import PROBLEM_MEDIA_TYPE, problem_payload
 from app.config import settings
 from app.core.auth import CSRF_HEADER, SESSION_COOKIE, constant_time_equals
 from app.core.logging import install_json_logging, request_id_var
+from app.core.settings_errors import SettingsValidationError
 from app.core.settings_runtime import (
     PersistedSnapshot,
     RuntimeSettings,
     bootstrap_identity,
     bootstrap_settings,
     cached_snapshot_for,
+    current_runtime_settings,
     explicit_runtime_values,
 )
 from app.services.auth import AuthService, ResolvedSession
@@ -349,26 +351,52 @@ class TrustedHostMiddleware:
             # persisted configuration, so a stored host is trusted on the
             # first request and removed hosts stop being trusted across
             # replicas. Store failure fails closed rather than falling back
-            # to defaults.
-            if path != "/health" and await _refresh_live_settings(scope) is None:
-                if scope["type"] == "websocket":
-                    await send({"type": "websocket.close", "code": 1013})
-                else:
-                    await _send_http_json(
-                        send,
-                        503,
-                        {
-                            "code": "setup_required",
-                            "detail": "setup configuration is unavailable",
-                        },
-                        path=path,
-                    )
-                return
+            # to defaults. /health reads the in-memory runtime view instead
+            # (bootstrap layer + last applied snapshot), never the store.
+            if path == "/health":
+                runtime = current_runtime_settings()
+            else:
+                refreshed = await _refresh_live_settings(scope)
+                if refreshed is None:
+                    if scope["type"] == "websocket":
+                        await send({"type": "websocket.close", "code": 1013})
+                    else:
+                        await _send_http_json(
+                            send,
+                            503,
+                            {
+                                "code": "setup_required",
+                                "detail": "setup configuration is unavailable",
+                            },
+                            path=path,
+                        )
+                    return
+                runtime = refreshed
+            try:
+                trusted_hosts = runtime.effective().trusted_host_set
+            except SettingsValidationError:
+                if path != "/health":
+                    if scope["type"] == "websocket":
+                        await send({"type": "websocket.close", "code": 1013})
+                    else:
+                        await _send_http_json(
+                            send,
+                            503,
+                            {
+                                "code": "setup_required",
+                                "detail": "setup configuration is unavailable",
+                            },
+                            path=path,
+                        )
+                    return
+                # Liveness must keep answering: the bootstrap layer still
+                # carries the loopback defaults when the overlay is invalid.
+                trusted_hosts = bootstrap_settings(settings).trusted_host_set
             host = parse_host_header(_host_from_scope(scope))
             # A missing Host is rejected fail-closed like any untrusted
             # one: real HTTP/1.1 (and the in-process test transports)
             # always carry a trusted Host, so nothing legitimate changes.
-            if not host or host not in settings.trusted_host_set:
+            if not host or host not in trusted_hosts:
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                 else:
@@ -485,7 +513,26 @@ class AuthGateMiddleware:
 
         # Persisted OIDC configuration is refreshed before the gate decides;
         # unreadable store state fails closed instead of falling open/disabled.
-        if await _refresh_live_settings(scope) is None:
+        runtime = await _refresh_live_settings(scope)
+        if runtime is None:
+            if is_http:
+                await _send_http_json(
+                    send,
+                    503,
+                    {
+                        "code": "auth_unavailable",
+                        "detail": "authentication service is unavailable",
+                    },
+                    path=path,
+                )
+            else:
+                await send({"type": "websocket.close", "code": 1008})
+            return
+        try:
+            config = runtime.effective()
+        except SettingsValidationError:
+            config = None
+        if config is None:
             if is_http:
                 await _send_http_json(
                     send,
@@ -501,11 +548,11 @@ class AuthGateMiddleware:
             return
 
         # Disabled auth is a complete bypass: zero behavior/header changes.
-        if not settings.auth_enabled:
+        if not config.auth_enabled:
             await self.app(scope, receive, send)
             return
 
-        if settings.auth_misconfigured:
+        if config.auth_misconfigured:
             if public:
                 await self.app(scope, receive, send)
                 return
@@ -523,7 +570,7 @@ class AuthGateMiddleware:
                 await send({"type": "websocket.close", "code": 1008})
             return
 
-        if settings.oidc_client_secret_unavailable:
+        if runtime.secret_error("oidc_client_secret") is not None:
             if public:
                 await self.app(scope, receive, send)
                 return
