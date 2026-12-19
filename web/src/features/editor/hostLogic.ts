@@ -4,6 +4,7 @@
 // validated with `isEpisodeUuid` from `web/src/api/format.ts` instead.
 
 import { formatBytes } from "../../api/format";
+import type { EditSession } from "../../api/types";
 
 export interface ImportItem {
   name: string;
@@ -20,11 +21,11 @@ export interface CollectImportsResult {
   invalid: number;
 }
 
-/** The session file lists `collectImports` reads; malformed values are tolerated. */
-export interface SessionFileLists {
-  media?: unknown;
-  resources?: unknown;
-}
+/**
+ * The session file lists `collectImports` reads, taken from the generated
+ * session type; malformed values are still tolerated at runtime.
+ */
+export type SessionFileLists = Partial<Pick<EditSession, "media" | "resources">>;
 
 /**
  * Append the capability token to a session URL as a query parameter.
@@ -156,11 +157,12 @@ export function scrubToken(text: unknown): string {
 }
 
 /** Total bytes a session's media states, or null when any item leaves it out. */
-export function totalMediaBytes(media: unknown): number | null {
+export function totalMediaBytes(media: EditSession["media"] | null | undefined): number | null {
   if (!Array.isArray(media) || media.length === 0) return null;
   let total = 0;
   for (const item of media) {
-    const record = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
+    const record =
+      item && typeof item === "object" ? (item as unknown as Record<string, unknown>) : null;
     const size = record?.size_bytes;
     if (typeof size !== "number" || !Number.isFinite(size) || size < 0) return null;
     total += size;
@@ -174,7 +176,9 @@ export function totalMediaBytes(media: unknown): number | null {
  * opens and the browser releases them when the tab closes. Null for a session
  * without media (nothing is transferred).
  */
-export function mastersNotice(session: { media?: unknown } | null | undefined): string | null {
+export function mastersNotice(
+  session: Partial<Pick<EditSession, "media">> | null | undefined,
+): string | null {
   const media = session?.media;
   if (!Array.isArray(media) || media.length === 0) return null;
   const count = media.length;

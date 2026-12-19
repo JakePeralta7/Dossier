@@ -1,5 +1,5 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../../api/client";
+import { api, parseApiErrorDetail, parseEditRevision } from "../../api/client";
 import { formatBytes, isEpisodeUuid } from "../../api/format";
 import type { EditBundle, EditSession } from "../../api/types";
 import {
@@ -170,11 +170,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 async function readSaveErrorDetail(response: Response): Promise<string> {
   let detail = "";
   try {
-    const body = (await response.json()) as unknown;
-    if (isRecord(body)) {
-      if (typeof body.detail === "string") detail = body.detail;
-      else if (typeof body.code === "string") detail = body.code;
-    }
+    detail = parseApiErrorDetail(await response.json());
   } catch {
     // Not the JSON envelope; the status line is all we have.
   }
@@ -595,9 +591,8 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
     if (!isCurrent(control)) return;
 
     if (response.ok) {
-      const saved = (await response.json().catch(() => null)) as unknown;
-      const revision =
-        isRecord(saved) && typeof saved.revision === "number" ? saved.revision : null;
+      const saved = parseEditRevision(await response.json().catch(() => null));
+      const revision = saved?.revision ?? null;
       // The session's base is now behind the head by design; the editor is
       // offered Reopen instead of a second import into the running editor.
       control.stale = true;
