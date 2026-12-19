@@ -67,6 +67,7 @@ from app.services.track_voice_math import (
 from app.services.workcache import (
     pinned_source_path,
 )
+from app.storage.base import get_text
 
 if TYPE_CHECKING:
     from app.services.tracks import TrackService
@@ -308,8 +309,9 @@ class TrackAudit:
         """
 
         try:
-            handle = await self._store.get_stream(self._mic_truth_cache_key(prefix, source_id))
-            payload = json.loads(handle.stream.read())
+            payload = json.loads(
+                await get_text(self._store, self._mic_truth_cache_key(prefix, source_id))
+            )
             if not isinstance(payload, dict) or payload.get("fingerprint") != fingerprint:
                 return None
             raw = payload.get("intervals")
