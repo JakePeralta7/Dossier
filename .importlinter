@@ -36,6 +36,17 @@ forbidden_modules =
 # contract still fails on any direct import of a repository or the API.
 allow_indirect_imports = true
 
+[importlinter:contract:jobs-validation-avoids-queue]
+name = Job validation reads the task catalog port, not the queue task graph
+type = forbidden
+source_modules =
+    app.services.jobs_validation
+forbidden_modules =
+    app.queue
+# The catalog default resolves app.composition lazily inside a function, and
+# composition imports the queue; only a direct queue import bypasses the port.
+allow_indirect_imports = true
+
 [importlinter:contract:storage-is-infrastructure]
 name = Storage is infrastructure, not a consumer of the application layers
 type = forbidden

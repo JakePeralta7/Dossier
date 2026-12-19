@@ -57,6 +57,10 @@ Hard rules, enforced by `import-linter` (`.importlinter`):
 - `app/detect`, `app/embed` and `app/annotate` implement protocols in `app/core/protocols.py` and
   are selected through a registry. They never import API, services, repositories or models.
 - Queue tasks call services; they never call repositories directly.
+- Job validation (`app/services/jobs_validation.py`) reads task specs through the
+  `TaskCatalog` port (`app/services/task_catalog.py`) and never imports the `app.queue`
+  handler graph; `app.composition` owns the queue wiring.
+- `app/storage` is infrastructure below the layer graph: it never imports the API or services.
 - `app/checks.py` and `migrations/` sit outside the layer graph because they deliberately inspect
   models and schema.
 
@@ -693,6 +697,9 @@ or pointer flip as the commit). The Tier 2 working-set cache
 consumers with pin leases; the models download cache
 (`app/storage/models.py`) reuses the same mechanics under `models_dir`;
 GC (`app/services/gc.py`) is listing-based and fail-closed.
+Storage owns the object-key vocabulary it needs (`app/storage/keys.py`,
+re-exported by `app/services/paths.py` for existing importers), so it
+stays independent of the application layers above it.
 The train profile never imports `app/`: `training/dossier_training/
 storage.py` is its own minimal sync client for dataset materialization
 and run/model uploads.
