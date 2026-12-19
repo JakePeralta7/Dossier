@@ -156,23 +156,54 @@ def _isolated_data_roots(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Point the live Settings data roots at this test's tmp directory.
+    """Point every data root at this test's tmp directory.
 
-    Code under test that falls back to a Settings default must never touch the
-    host's `/data` volume mounts. A test that pins a specific root still
-    monkeypatches it itself and wins until its own teardown.
+    Code under test that falls back to a default must never touch the host's
+    `/data` volume mounts: the live Settings roots are patched (model paths
+    rebased with them), and the training worker's direct PostgreSQL reads fall
+    back to the same tree only when the database has no persisted value. A test
+    that pins a specific root still monkeypatches it itself and wins until its
+    own teardown.
     """
 
-    from app.config import settings
+    from app.config import MODEL_PATH_FIELDS, settings
 
-    for name in (
-        "datasets_dir",
-        "models_dir",
-        "exports_dir",
-        "resources_dir",
-        "storage_cache_dir",
-    ):
-        monkeypatch.setattr(settings, name, tmp_path / name)
+    previous_models_dir = Path(settings.models_dir)
+    roots = {
+        "datasets_dir": tmp_path / "datasets_dir",
+        "upload_dir": tmp_path / "upload_dir",
+        "models_dir": tmp_path / "models_dir",
+        "exports_dir": tmp_path / "exports_dir",
+        "resources_dir": tmp_path / "resources_dir",
+        "storage_cache_dir": tmp_path / "storage_cache_dir",
+    }
+    for name, root in roots.items():
+        monkeypatch.setattr(settings, name, root)
+    for name in MODEL_PATH_FIELDS:
+        value = getattr(settings, name)
+        if value is None:
+            continue
+        path = Path(value)
+        if path.is_relative_to(previous_models_dir):
+            monkeypatch.setattr(
+                settings, name, roots["models_dir"] / path.relative_to(previous_models_dir)
+            )
+
+    # The training worker resolves datasets/models straight from PostgreSQL
+    # (its own env has no app Settings), so the Settings patch cannot reach it.
+    # Keep persisted values when the store has them; otherwise fall back to
+    # this test's temp roots instead of the /data defaults.
+    import dossier_training.storage as training_storage
+
+    read_persisted_value = training_storage.read_persisted_value
+
+    def isolated_read(key: str) -> object:
+        value = read_persisted_value(key)
+        if value is None and key in ("datasets_dir", "models_dir"):
+            return str(roots[key])
+        return value
+
+    monkeypatch.setattr(training_storage, "read_persisted_value", isolated_read)
 
 
 @pytest.fixture(autouse=True)

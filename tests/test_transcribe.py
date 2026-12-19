@@ -10,6 +10,7 @@ outputs with the first.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import threading
@@ -500,6 +501,11 @@ async def test_a_cancelled_run_leaves_no_outputs_or_temp_audio(
             await task
     finally:
         release.set()
+        # Also on the timeout path: never leave the service task pending.
+        if not task.done():
+            task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
 
     assert not [key for key in store.objects if "/transcript/" in key or "/captions/" in key]
 
