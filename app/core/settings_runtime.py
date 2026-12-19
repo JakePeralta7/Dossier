@@ -28,6 +28,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from pydantic import SecretStr, ValidationError
@@ -35,6 +36,7 @@ from pydantic import SecretStr, ValidationError
 from app.config import (
     BOOTSTRAP_ONLY_FIELDS,
     MODEL_PATH_FIELDS,
+    PERSISTED_ALL_FIELDS,
     PERSISTED_FIELDS,
     PERSISTED_SECRET_FIELDS,
     Settings,
@@ -155,20 +157,47 @@ def bootstrap_settings(config: Settings | None = None) -> Settings:
     )
 
 
+def explicit_runtime_values(config: Settings | None = None) -> dict[str, Any]:
+    """Persisted fields the caller set explicitly (init kwargs win over the store).
+
+    Mirrors the precedence documented on :class:`Settings` and enforced by
+    :func:`apply_snapshot_to_settings`: explicit init kwargs > persisted
+    PostgreSQL values > defaults. Bootstrap-only fields are not included (the
+    bootstrap layer always carries them).
+    """
+
+    source = config if config is not None else settings
+    return {
+        name: getattr(source, name)
+        for name in sorted(source._explicit_init_fields)
+        if name in PERSISTED_ALL_FIELDS
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class RuntimeSettings:
     """One consistent, versioned view of the runtime settings.
 
-    ``bootstrap`` is the immutable process configuration; ``snapshot`` is the
-    versioned PostgreSQL overlay. Readers resolve values through :meth:`get`
-    (or :meth:`effective`) instead of re-reading the mutable module
-    singleton, so one request/task sees one revision even when another task
-    applies a newer snapshot concurrently.
+    ``bootstrap`` is the immutable process configuration, ``snapshot`` is the
+    versioned PostgreSQL overlay and ``explicit`` carries persisted fields
+    the caller passed as init kwargs (they keep winning over the store, as
+    in :func:`apply_snapshot_to_settings`). Readers resolve values through
+    :meth:`get` (or :meth:`effective`) instead of re-reading the mutable
+    module singleton, so one request/task sees one revision even when
+    another task applies a newer snapshot concurrently.
+
+    The dataclass is frozen and the explicit mapping is read-only; only the
+    lazily built effective model is cached internally (treat it as
+    read-only - the request UoW owns any further application).
     """
 
     bootstrap: Settings
     snapshot: PersistedSnapshot = field(default_factory=PersistedSnapshot)
+    explicit: Mapping[str, Any] = field(default_factory=dict)
     _effective: Settings | None = field(default=None, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "explicit", MappingProxyType(dict(self.explicit)))
 
     @property
     def revision(self) -> int:
@@ -183,14 +212,25 @@ class RuntimeSettings:
         return self.snapshot.secret_errors.get(name)
 
     def effective(self) -> Settings:
-        """The validated ``Settings`` for this snapshot (bootstrap pinned)."""
+        """The validated ``Settings`` for this snapshot.
+
+        Bootstrap fields and explicit init kwargs are pinned; the persisted
+        overlay fills everything else. Same precedence as the live applier.
+        """
         cached = self._effective
         if cached is None:
-            cached = build_effective_settings(
-                self.snapshot.values,
-                base=self.bootstrap,
-                secrets=self.snapshot.secrets,
-            )
+            template = self.bootstrap
+            if self.explicit:
+                template = self.bootstrap.model_copy(update=dict(self.explicit))
+            try:
+                cached = _build_settings(
+                    self.snapshot.values,
+                    template=template,
+                    explicit_fields=frozenset(self.explicit),
+                    secrets=self.snapshot.secrets,
+                )
+            except ValidationError as exc:
+                raise SettingsValidationError(_validation_fields(exc)) from None
             object.__setattr__(self, "_effective", cached)
         return cached
 
@@ -207,6 +247,7 @@ def current_runtime_settings(config: Settings | None = None) -> RuntimeSettings:
     return RuntimeSettings(
         bootstrap=bootstrap_settings(source),
         snapshot=cached_snapshot_for(source) or PersistedSnapshot(),
+        explicit=explicit_runtime_values(source),
     )
 
 
@@ -603,6 +644,7 @@ __all__ = [
     "apply_snapshot_to_settings",
     "bootstrap_identity",
     "bootstrap_settings",
+    "explicit_runtime_values",
     "assemble_snapshot",
     "coerce_marker",
     "build_effective_settings",

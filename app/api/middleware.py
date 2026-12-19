@@ -69,6 +69,7 @@ from app.core.settings_runtime import (
     bootstrap_identity,
     bootstrap_settings,
     cached_snapshot_for,
+    explicit_runtime_values,
 )
 from app.services.auth import AuthService, ResolvedSession
 from app.services.settings_store import SettingsStoreService
@@ -282,7 +283,11 @@ def publish_runtime_settings(scope: dict[str, Any], snapshot: PersistedSnapshot)
         if app_state is not None:
             app_state.bootstrap_settings = cached
     bootstrap = cached[1]
-    runtime = RuntimeSettings(bootstrap=bootstrap, snapshot=snapshot)
+    runtime = RuntimeSettings(
+        bootstrap=bootstrap,
+        snapshot=snapshot,
+        explicit=explicit_runtime_values(settings),
+    )
     state = _scope_state(scope)
     state["settings_runtime"] = runtime
     state["settings_revision"] = runtime.revision

@@ -27,6 +27,7 @@ from app.core.settings_runtime import (
     bootstrap_identity,
     bootstrap_settings,
     current_runtime_settings,
+    explicit_runtime_values,
     reset_runtime_settings_state,
 )
 
@@ -92,6 +93,50 @@ def test_runtime_view_is_a_stable_version_across_later_applies() -> None:
         current = current_runtime_settings()
         assert current.revision == 2
         assert current.get("match_floor") == pytest.approx(0.8)
+    finally:
+        reset_runtime_settings_state()
+
+
+def test_explicit_init_kwargs_win_over_the_snapshot() -> None:
+    cfg = _fresh(
+        s3_bucket="init-bucket",
+        match_floor=0.9,
+        s3_access_key="init-akid",
+    )
+    runtime = RuntimeSettings(
+        bootstrap=bootstrap_settings(cfg),
+        snapshot=PersistedSnapshot(
+            revision=2,
+            values={"s3_bucket": "stored-bucket", "match_floor": 0.7, "s3_region": "eu-x-1"},
+            secrets={"s3_access_key": "stored-akid"},
+            secret_keys=frozenset({"s3_access_key"}),
+        ),
+        explicit=explicit_runtime_values(cfg),
+    )
+
+    # Same precedence as apply_snapshot_to_settings: init kwargs > persisted.
+    assert runtime.get("s3_bucket") == "init-bucket"
+    assert runtime.get("match_floor") == pytest.approx(0.9)
+    assert runtime.get("s3_access_key") == SecretStr("init-akid")
+    # Non-explicit fields still follow the snapshot.
+    assert runtime.get("s3_region") == "eu-x-1"
+    # The explicit mapping is read-only.
+    with pytest.raises(TypeError):
+        runtime.explicit["s3_bucket"] = "mutated"  # type: ignore[index]
+
+
+def test_current_view_carries_explicit_init_fields(tmp_path: Path) -> None:
+    reset_runtime_settings_state()
+    try:
+        cfg = _fresh(config_dir=tmp_path, s3_bucket="init-bucket")
+        apply_snapshot_to_settings(
+            PersistedSnapshot(revision=3, values={"s3_bucket": "stored-bucket"}),
+            cfg,
+        )
+        runtime = current_runtime_settings(cfg)
+
+        assert runtime.revision == 3
+        assert runtime.get("s3_bucket") == "init-bucket"
     finally:
         reset_runtime_settings_state()
 
