@@ -28,6 +28,7 @@ import {
   sourceKindLabel,
 } from "../api/format";
 import type { EpisodeDetail, FaceTrack, Job, Source, SpeakerTurn } from "../api/types";
+import { episodeTrail } from "../components/breadcrumbs";
 import { resolveWidgetSlots, type WidgetA11yContract, type WidgetSlot } from "../core/registry";
 import { useEpisodePage } from "../features/episode/useEpisodePage";
 import { EpisodeStatsPanel } from "../features/stats/StatsPanel";
@@ -150,7 +151,6 @@ export function EpisodePage() {
     model.onLoadedMetadata(event.currentTarget.duration);
   const handleTimeUpdate = (event: SyntheticEvent<HTMLMediaElement>) =>
     model.onTimeUpdate(event.currentTarget.currentTime);
-  const showTo = model.episode ? `/shows/${model.episode.show_id}` : "/shows";
   const seasonId = model.episode?.season_id ?? "";
   const workspaceContext: EpisodeWorkspaceContext | null = model.episode
     ? { ...model, episode: model.episode }
@@ -180,12 +180,12 @@ export function EpisodePage() {
       icon={<Film className="text-fg-muted" size={22} />}
       breadcrumbs={
         <Breadcrumbs
-          items={[
-            { label: "Shows", to: "/shows" },
-            { label: model.episode?.show_name ?? "Show", to: showTo },
-            { label: model.episode?.season_name ?? "Needs season", to: showTo },
-            { label: model.episode?.title || "Episode" },
-          ]}
+          items={episodeTrail({
+            showId: model.episode?.show_id,
+            showName: model.episode?.show_name,
+            seasonName: model.episode?.season_name,
+            episodeTitle: model.episode?.title,
+          })}
         />
       }
       actions={

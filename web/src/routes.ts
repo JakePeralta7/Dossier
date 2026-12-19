@@ -1,15 +1,15 @@
-import { dashboardRoute } from "../features/dashboard/route";
-import { editorRoute } from "../features/editor/route";
-import { episodeRoute } from "../features/episode/route";
-import { jobsRoute } from "../features/jobs/route";
-import { mappingRoute } from "../features/mapping/route";
-import { modelsRoute } from "../features/models/route";
-import { peopleRoute } from "../features/people/route";
-import { settingsRoute } from "../features/settings/route";
-import { setupRoute } from "../features/setup/route";
-import { showRoute } from "../features/show/route";
-import { showsRoute } from "../features/shows/route";
-import type { RouteFeature } from "./registry";
+import type { RouteFeature } from "./core/registry";
+import { dashboardRoute } from "./features/dashboard/route";
+import { editorRoute } from "./features/editor/route";
+import { episodeRoute } from "./features/episode/route";
+import { jobsRoute } from "./features/jobs/route";
+import { mappingRoute } from "./features/mapping/route";
+import { modelsRoute } from "./features/models/route";
+import { peopleRoute } from "./features/people/route";
+import { settingsRoute } from "./features/settings/route";
+import { setupRoute } from "./features/setup/route";
+import { showRoute } from "./features/show/route";
+import { showsRoute } from "./features/shows/route";
 
 /**
  * The ONE static route composition root for the web app. Descriptors carry

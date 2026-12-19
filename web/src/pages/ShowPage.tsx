@@ -1,45 +1,30 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
 import {
-  type BadgeVariant,
   Breadcrumbs,
   Button,
-  Card,
-  CardBody,
-  CardHeader,
   ConfirmDialog,
   Dialog,
-  EmptyState,
   ErrorState,
   Field,
   Input,
   Loading,
   PageLayout,
   Select,
-  StatusBadge,
   TabItem,
   TabList,
   TabPanel,
   Tabs,
 } from "@ui";
-import {
-  Clapperboard,
-  Clock,
-  Download,
-  FileUp,
-  FolderOpen,
-  Pencil,
-  Plus,
-  Trash2,
-} from "lucide-react";
-import { lazy, type ReactNode, Suspense, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { api } from "../api/client";
-import { formatDateTime, formatDuration } from "../api/format";
-import { QUERY_KEYS } from "../api/query-keys";
-import type { Episode, Season } from "../api/types";
+import { Clapperboard, Download, FileUp, FolderOpen, Plus } from "lucide-react";
+import { lazy, type ReactNode, Suspense } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import type { Season } from "../api/types";
+import { showTrail } from "../components/breadcrumbs";
 import { resolveWidgetSlots, type WidgetA11yContract, type WidgetSlot } from "../core/registry";
+import { ShowEpisodesPanel } from "../features/show/ShowEpisodesPanel";
+import { useEpisodeSearch } from "../features/show/useEpisodeSearch";
 import { useShowDialogs } from "../features/show/useShowDialogs";
-import { formatRelativeTime } from "../features/timeline/jobPresentation";
+import { useShowExport } from "../features/show/useShowExport";
+import { useShowPageData } from "../features/show/useShowPageData";
 
 // Tab panels load on first open, after the ShowPage route chunk itself: the
 // resources and stats surfaces stay out of the show page's initial chunk.
@@ -114,46 +99,14 @@ export const SHOW_TAB_SLOTS: readonly ShowTabSlot[] = [
   },
 ];
 
-const EPISODE_TONES: Record<string, BadgeVariant> = {
-  pending: "neutral",
-  ingesting: "warning",
-  ready: "success",
-  failed: "danger",
-};
-
 export function ShowPage() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const showQuery = useQuery({
-    queryKey: QUERY_KEYS.shows.detail(id),
-    queryFn: ({ signal }) => api.getShow(id, signal),
-    enabled: Boolean(id),
-  });
-  const episodesQuery = useQuery({
-    queryKey: QUERY_KEYS.shows.episodes(id),
-    queryFn: ({ signal }) => api.listEpisodes(id, 100, 0, signal),
-    enabled: Boolean(id),
-  });
-  const seasonsQuery = useQuery({
-    queryKey: QUERY_KEYS.shows.seasons(id),
-    queryFn: ({ signal }) => api.listSeasons(id, signal),
-    enabled: Boolean(id),
-  });
-  const show = showQuery.data ?? null;
-  const episodes = episodesQuery.data?.items ?? [];
-  const seasons = seasonsQuery.data ?? [];
-  const episodeTotal = episodesQuery.data?.total ?? 0;
-  const loading = showQuery.isPending || episodesQuery.isPending || seasonsQuery.isPending;
-  const error = showQuery.error ?? episodesQuery.error ?? seasonsQuery.error;
-
-  const [exporting, setExporting] = useState(false);
-  const [exportNote, setExportNote] = useState<string | null>(null);
-  const [episodeSearch, setEpisodeSearch] = useState("");
-
-  const load = async () => {
-    await Promise.all([showQuery.refetch(), episodesQuery.refetch(), seasonsQuery.refetch()]);
-  };
-  const dialogs = useShowDialogs({ showId: id, reload: load, navigate });
+  const data = useShowPageData(id);
+  const { show, seasons, loading, error, load } = data;
+  const search = useEpisodeSearch(data.episodes, data.seasons);
+  const { exporting, exportNote, exportToPensieve } = useShowExport(id);
+  const dialogs = useShowDialogs({ showId: id, reload: data.load, navigate });
   const {
     upload: {
       open,
@@ -176,201 +129,23 @@ export function ShowPage() {
     delete: { season: seasonToDelete, deleting: deletingSeason, error: deleteSeasonError },
   } = dialogs.state;
   const uploadCap = dialogs.uploadCap;
-  const exportPensieveMut = useMutation({
-    mutationFn: () => api.exportShowPensieve(id),
-  });
 
-  const exportToPensieve = async () => {
-    setExportNote(null);
-    setExporting(true);
-    try {
-      await exportPensieveMut.mutateAsync();
-      setExportNote("Pensieve export queued.");
-    } catch (err) {
-      setExportNote(err instanceof Error ? err.message : "Export failed.");
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  // Client-side only: the loaded episode page (already fetched above) is
-  // filtered by title; no new endpoint and no refetch per keystroke.
-  const episodeSearchTerm = episodeSearch.trim().toLocaleLowerCase();
-  const visibleEpisodes = episodeSearchTerm
-    ? episodes.filter((episode) => episode.title.toLocaleLowerCase().includes(episodeSearchTerm))
-    : episodes;
-  const seasonGroups = seasons.map((season) => ({
-    season,
-    items: visibleEpisodes.filter((episode) => episode.season_id === season.id),
-  }));
-  const knownSeasonIds = new Set(seasons.map((season) => season.id));
-  const unseasonedEpisodes = visibleEpisodes.filter(
-    (episode) => !episode.season_id || !knownSeasonIds.has(episode.season_id),
-  );
-
-  const episodeRow = (episode: Episode) => {
-    const addedLabel = formatRelativeTime(episode.created_at) ?? formatDateTime(episode.created_at);
-    return (
-      <div
-        key={episode.id}
-        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border px-4 py-3 transition-colors hover:border-accent-500"
-      >
-        <Link to={`/episodes/${episode.id}`} className="min-w-0 flex-1">
-          <p className="truncate font-medium text-fg">{episode.title || "Untitled episode"}</p>
-          <p className="flex flex-wrap items-center gap-1 text-xs text-fg-muted">
-            <Clock aria-hidden="true" size={12} className="shrink-0" />
-            <span>{formatDuration(episode.duration_s)}</span>
-            {addedLabel ? <span>· Added {addedLabel}</span> : null}
-          </p>
-        </Link>
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-          <StatusBadge status={episode.status} toneMap={EPISODE_TONES} />
-          <Button asChild variant="secondary" size="sm">
-            <Link to={`/episodes/${episode.id}/editor`}>
-              <Clapperboard size={15} /> Open in editor
-            </Link>
-          </Button>
-        </div>
-      </div>
-    );
-  };
   const showTabContext: ShowTabRenderContext = {
     showId: id,
-    seasons,
+    seasons: data.seasons,
     episodesPanel: (
-      <>
-        {duplicateNotice ? (
-          <p role="status" className="mb-4 text-sm text-fg-muted">
-            That program file is already imported as{" "}
-            <Link to={`/episodes/${duplicateNotice.id}`} className="font-medium text-fg underline">
-              {duplicateNotice.title}
-            </Link>{" "}
-            — nothing was imported and analysis was not restarted.
-          </p>
-        ) : null}
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Card variant="bordered" padding="none" className="lg:col-span-2">
-            <CardHeader
-              title="Episodes"
-              actions={
-                <div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center">
-                  <span className="text-sm text-fg-muted">{episodeTotal} total</span>
-                  <Button variant="secondary" size="sm" onClick={() => dialogs.openNewSeason()}>
-                    <Plus size={15} /> New season
-                  </Button>
-                </div>
-              }
-            />
-            <CardBody>
-              {episodes.length === 0 && seasons.length === 0 ? (
-                <EmptyState
-                  title="No episodes"
-                  description="Upload a bundle of angles and microphones."
-                  action={
-                    <Button onClick={() => dialogs.openUpload()}>
-                      <Plus size={16} /> Add an episode
-                    </Button>
-                  }
-                />
-              ) : (
-                <div className="space-y-6">
-                  <div className="max-w-sm">
-                    <Field label="Search episodes">
-                      <Input
-                        value={episodeSearch}
-                        onChange={(event) => setEpisodeSearch(event.target.value)}
-                        placeholder="Filter by title"
-                      />
-                    </Field>
-                    <p className="mt-1 text-xs text-fg-muted">
-                      Searches the first 100 episodes loaded on this page.
-                    </p>
-                  </div>
-                  {episodeSearchTerm && visibleEpisodes.length === 0 ? (
-                    <p
-                      role="status"
-                      className="flex flex-wrap items-center gap-2 text-sm text-fg-muted"
-                    >
-                      <span>No episodes match “{episodeSearch.trim()}”.</span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setEpisodeSearch("")}
-                      >
-                        Clear search
-                      </Button>
-                    </p>
-                  ) : null}
-                  {(episodeSearchTerm
-                    ? seasonGroups.filter((group) => group.items.length > 0)
-                    : seasonGroups
-                  ).map(({ season, items }) => (
-                    <section key={season.id} aria-label={season.name}>
-                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                        <h3 className="text-sm font-semibold text-fg">
-                          {season.name}{" "}
-                          <span className="font-normal text-fg-muted">
-                            ({episodeSearchTerm ? items.length : season.episode_count} episode
-                            {(episodeSearchTerm ? items.length : season.episode_count) === 1
-                              ? ""
-                              : "s"}
-                            )
-                          </span>
-                        </h3>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => dialogs.openRenameSeason(season)}
-                          >
-                            <Pencil size={14} /> Rename
-                          </Button>
-                          <Button
-                            variant="danger-outline"
-                            size="sm"
-                            onClick={() => dialogs.openDeleteSeason(season)}
-                          >
-                            <Trash2 size={14} /> Delete
-                          </Button>
-                        </div>
-                      </div>
-                      {items.length > 0 ? (
-                        <div className="space-y-2">{items.map(episodeRow)}</div>
-                      ) : (
-                        <p className="text-sm text-fg-muted">No episodes in this season yet.</p>
-                      )}
-                    </section>
-                  ))}
-                  {unseasonedEpisodes.length > 0 ? (
-                    <section aria-label="Needs season">
-                      <div className="mb-2">
-                        <h3 className="text-sm font-semibold text-fg">
-                          Needs season{" "}
-                          <span className="font-normal text-fg-muted">
-                            ({unseasonedEpisodes.length} episode
-                            {unseasonedEpisodes.length === 1 ? "" : "s"})
-                          </span>
-                        </h3>
-                      </div>
-                      <div className="space-y-2">{unseasonedEpisodes.map(episodeRow)}</div>
-                    </section>
-                  ) : null}
-                </div>
-              )}
-            </CardBody>
-          </Card>
-
-          <Card variant="bordered" padding="none">
-            <CardHeader title="Roster" description="People, voiceprints, seats and consent." />
-            <CardBody>
-              <Link className="text-sm text-accent-600 hover:underline" to={`/shows/${id}/people`}>
-                Open roster
-              </Link>
-            </CardBody>
-          </Card>
-        </div>
-      </>
+      <ShowEpisodesPanel
+        showId={id}
+        episodes={data.episodes}
+        seasons={data.seasons}
+        episodeTotal={data.episodeTotal}
+        duplicateNotice={duplicateNotice}
+        search={search}
+        onOpenUpload={dialogs.openUpload}
+        onOpenNewSeason={dialogs.openNewSeason}
+        onOpenRenameSeason={dialogs.openRenameSeason}
+        onOpenDeleteSeason={dialogs.openDeleteSeason}
+      />
     ),
   };
   const showTabs = resolveWidgetSlots(SHOW_TAB_SLOTS, showTabContext);
@@ -380,9 +155,7 @@ export function ShowPage() {
       title={show?.name ?? "Show"}
       subtitle={show ? `Language ${show.language.toUpperCase()}` : "Show"}
       icon={<Clapperboard className="text-fg-muted" size={22} />}
-      breadcrumbs={
-        <Breadcrumbs items={[{ label: "Shows", to: "/shows" }, { label: show?.name ?? "Show" }]} />
-      }
+      breadcrumbs={<Breadcrumbs items={showTrail(show)} />}
       actions={
         <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           <Button variant="secondary" onClick={() => void exportToPensieve()} loading={exporting}>

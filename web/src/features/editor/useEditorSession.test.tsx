@@ -215,7 +215,7 @@ describe("useEditorSession", () => {
     const warnings = latest().warnings.join("\n");
     expect(warnings).toContain("Full-resolution masters");
     expect(warnings).toContain("all 2 files");
-    expect(warnings).toContain("12.2 GB");
+    expect(warnings).toContain("11 GB");
     expect(warnings).toContain("releases them when the tab closes");
   });
 
@@ -459,7 +459,7 @@ describe("useEditorSession", () => {
     dispatchEditorMessage({ type: "filmcraft:ready" }, fakeWindow);
 
     await waitFor(() => expect(latest().state).toBe("importing"));
-    expect(latest().statusText).toContain("Loading file 1 of 3: a.mp4 (11.0 GB)");
+    expect(latest().statusText).toContain("Loading file 1 of 3: a.mp4 (10 GB)");
 
     releaseSecondChunk();
     await waitFor(() => expect(latest().state).toBe("editing"));

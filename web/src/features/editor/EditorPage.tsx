@@ -3,9 +3,8 @@ import { ArrowLeft } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../../api/client";
-import { isEpisodeUuid } from "../../api/format";
+import { formatBytes, isEpisodeUuid } from "../../api/format";
 import type { EpisodeDetail } from "../../api/types";
-import { formatBytes } from "./hostLogic";
 import { type EditorSessionState, useEditorSession } from "./useEditorSession";
 
 const INVALID_EPISODE_MESSAGE =

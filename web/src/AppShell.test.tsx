@@ -3,8 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
-import { renderWithQuery as render } from "../test/query";
 import { AppShell, navSectionForPath } from "./AppShell";
+import { renderWithQuery as render } from "./test/query";
 
 function StubPage() {
   return <h1>Stub page</h1>;

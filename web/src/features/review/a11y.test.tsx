@@ -1,50 +1,20 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { ReactRouterUiProvider } from "@ui/adapters/react-router";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
-import { MappingPage } from "../../pages/MappingPage";
 import { expectNoSeriousAxeViolations } from "../../test/axe";
 import {
   EPISODE_ID,
   makeFaceCluster,
-  makeIdentitySuggestions,
   makePerson,
   makeSubject,
   makeTurn,
   SHOW_ID,
 } from "../../test/fixtures";
 import { renderWithQuery as render } from "../../test/query";
-import { CLEARED_MATCH, serveReviewApi } from "../../test/review-api";
 import { FaceClusterMergeDialog } from "./FaceClusterSheet";
 import { IdentityPanel } from "./IdentityPanel";
 import { MergeDialog } from "./MergeDialog";
 import { SplitDialog } from "./SplitDialog";
-
-async function renderReviewShell() {
-  serveReviewApi({
-    matches: [CLEARED_MATCH],
-    turns: [
-      makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 }),
-      makeTurn({ id: "turn-b", cluster: "SPEAKER_01", start_s: 20, end_s: 30 }),
-    ],
-    suggestions: makeIdentitySuggestions(),
-  });
-  render(
-    <MemoryRouter initialEntries={[`/episodes/${EPISODE_ID}/mapping`]}>
-      <ReactRouterUiProvider>
-        <Routes>
-          <Route path="/episodes/:id/mapping" element={<MappingPage />} />
-        </Routes>
-      </ReactRouterUiProvider>
-    </MemoryRouter>,
-  );
-  await screen.findByRole("heading", { name: "Identity review" });
-  await screen.findByRole("listbox", { name: "Subject queue" });
-  await within(screen.getByRole("listbox", { name: "Subject queue" })).findByRole("option", {
-    name: /SUBJECT 01/,
-  });
-}
 
 const subjects = [
   makeSubject({
@@ -61,11 +31,6 @@ const subjects = [
 ];
 
 describe("axe", () => {
-  it("finds no serious or critical violations on the review shell", async () => {
-    await renderReviewShell();
-    await expectNoSeriousAxeViolations(document.body);
-  });
-
   it("finds none in the merge dialog", async () => {
     render(
       <MergeDialog

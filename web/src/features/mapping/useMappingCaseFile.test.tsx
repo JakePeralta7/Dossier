@@ -151,7 +151,8 @@ describe("useMappingCaseFile", () => {
     await waitFor(() => expect(result.current.drafts["mic:host"]?.personId ?? "").toBe(""));
     expect(result.current.dismissedClusters.size).toBe(0);
     expect(result.current.selectedFaceKey).toBeNull();
-    expect(result.current.selectedCluster).not.toBeNull();
+    // The new episode's case file selects its first subject, not the old one.
+    await waitFor(() => expect(result.current.selectedCluster).toBe("mic:host"));
   });
 
   it("reloads the case file when completedJobs changes after the priming render", async () => {

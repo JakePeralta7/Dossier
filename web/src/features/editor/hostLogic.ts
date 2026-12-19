@@ -3,6 +3,8 @@
 // can be unit tested. Episode-id parsing is not ported: the route param is
 // validated with `isEpisodeUuid` from `web/src/api/format.ts` instead.
 
+import { formatBytes } from "../../api/format";
+
 export interface ImportItem {
   name: string;
   url: string;
@@ -151,13 +153,6 @@ export function scrubToken(text: unknown): string {
   // Tokens are URL-safe base64: stop at a separator so the message around the
   // token ("...?token=abc: HTTP 401") survives.
   return String(text).replace(/token=[^&\s"':]+/gi, "token=…");
-}
-
-/** A byte count in the operator's language (decimal units, one decimal). */
-export function formatBytes(bytes: number): string {
-  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
-  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(0)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1_000))} KB`;
 }
 
 /** Total bytes a session's media states, or null when any item leaves it out. */
