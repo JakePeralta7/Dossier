@@ -23,6 +23,7 @@ from pydantic import BaseModel
 
 from app.api.deps import UoWDep
 from app.config import settings
+from app.core.settings_runtime import build_effective_settings
 from app.db.session import engine
 from app.services.health import (
     DependencyState,
@@ -200,8 +201,11 @@ async def readyz(uow: UoWDep, probes: HealthProbesDep) -> JSONResponse:
     """
 
     try:
-        await SettingsStoreService(uow).refresh_live(ensure_legacy=True, force=True)
-        complete = bool(settings.setup_complete)
+        snapshot = await SettingsStoreService(uow).refresh_live(ensure_legacy=True, force=True)
+        # Read this request's applied revision, not the mutable singleton:
+        # another request may apply a newer snapshot while this one runs.
+        complete = snapshot.setup_complete
+        effective = build_effective_settings(snapshot.values, secrets=snapshot.secrets)
     except Exception as exc:  # noqa: BLE001 - store outage is a dependency failure
         # Not the pre-setup body: a store outage is a failed dependency, not
         # evidence that setup is incomplete. Log the type only (never values).
@@ -214,7 +218,7 @@ async def readyz(uow: UoWDep, probes: HealthProbesDep) -> JSONResponse:
             headers=_NO_STORE_HEADERS,
         )
     try:
-        s3_configured = resolve_s3_config(settings).configured
+        s3_configured = resolve_s3_config(effective).configured
     except ValueError:
         s3_configured = False
     if not s3_configured:

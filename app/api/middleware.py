@@ -296,12 +296,18 @@ def publish_runtime_settings(scope: dict[str, Any], snapshot: PersistedSnapshot)
     return runtime
 
 
-async def _refresh_live_settings(scope: dict[str, Any]) -> bool:
-    """Refresh the PostgreSQL settings snapshot; False means unavailable."""
+async def _refresh_live_settings(scope: dict[str, Any]) -> RuntimeSettings | None:
+    """Refresh the PostgreSQL settings snapshot; None means unavailable.
+
+    Returns the request-scoped :class:`RuntimeSettings` published from the
+    applied revision so gate decisions read the same versioned view handlers
+    do instead of re-reading the mutable process singleton.
+    """
 
     state = _scope_state(scope)
     if state.get("settings_refreshed"):
-        return True
+        runtime = state.get("settings_runtime")
+        return runtime if isinstance(runtime, RuntimeSettings) else None
     try:
         snapshot = await _run_with_uow(
             scope,
@@ -309,23 +315,21 @@ async def _refresh_live_settings(scope: dict[str, Any]) -> bool:
         )
     except Exception as exc:  # noqa: BLE001 - fail closed, log type only
         logger.warning("settings store refresh failed (%s)", type(exc).__name__)
-        return False
+        return None
     if not isinstance(snapshot, PersistedSnapshot):
         snapshot = cached_snapshot_for(settings) or PersistedSnapshot()
-    publish_runtime_settings(scope, snapshot)
+    runtime = publish_runtime_settings(scope, snapshot)
     state["settings_refreshed"] = True
-    return True
+    return runtime
 
 
 async def _setup_complete_live(scope: dict[str, Any]) -> bool | None:
-    """True/False from PostgreSQL, or None when the store is unavailable."""
+    """True/False from the versioned PostgreSQL snapshot, or None when unavailable."""
 
-    if not await _refresh_live_settings(scope):
+    runtime = await _refresh_live_settings(scope)
+    if runtime is None:
         return None
-    try:
-        return bool(settings.setup_complete)
-    except ValueError:
-        return None
+    return runtime.setup_complete
 
 
 class TrustedHostMiddleware:
@@ -346,7 +350,7 @@ class TrustedHostMiddleware:
             # first request and removed hosts stop being trusted across
             # replicas. Store failure fails closed rather than falling back
             # to defaults.
-            if path != "/health" and not await _refresh_live_settings(scope):
+            if path != "/health" and await _refresh_live_settings(scope) is None:
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1013})
                 else:
@@ -481,7 +485,7 @@ class AuthGateMiddleware:
 
         # Persisted OIDC configuration is refreshed before the gate decides;
         # unreadable store state fails closed instead of falling open/disabled.
-        if not await _refresh_live_settings(scope):
+        if await _refresh_live_settings(scope) is None:
             if is_http:
                 await _send_http_json(
                     send,
