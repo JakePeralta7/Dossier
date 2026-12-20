@@ -198,6 +198,11 @@ A standalone Python client for this API lives in
 [clients/python](clients/python/README.md) (`dossier-client`, its own uv project and
 CI job). It is not installed with the server and is not a workspace member.
 
+A standalone stdio MCP server for the same API lives in
+[mcp/dossier-mcp](mcp/dossier-mcp/README.md) (`dossier-mcp`, its own uv project and
+CI job, read-only by default and wrapping `dossier-client`). It is not installed with
+the server and is not a workspace member either.
+
 See [docs/architecture.md](docs/architecture.md#dd3---optional-oidc-auth-gate-default-off-2026-12-16),
 [DD4](docs/architecture.md#dd4---scoped-api-tokens-and-the-public-apiv1-contract-2026-12-20) and
 [docs/infra.md](docs/infra.md#authentication-optional-oidc) for the design and operator

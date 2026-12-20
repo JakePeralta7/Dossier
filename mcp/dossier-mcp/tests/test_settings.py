@@ -1,0 +1,102 @@
+"""Settings parsing: environment only, secure defaults and secret reprs."""
+
+from __future__ import annotations
+
+from dataclasses import FrozenInstanceError
+
+import pytest
+
+from dossier_mcp.settings import Settings, env_bool, load_settings
+
+URL = "http://127.0.0.1:8080"
+TOKEN = "dos_this_is_a_fake_fixture_token"
+
+
+def test_defaults_are_secure_and_token_less() -> None:
+    settings = load_settings({"DOSSIER_URL": URL})
+    assert settings.url == URL
+    assert settings.read_only is True
+    assert settings.timeout == 30.0
+    assert settings.max_rows == 100
+    assert settings.token_configured is False
+
+
+def test_url_is_required() -> None:
+    with pytest.raises(RuntimeError, match="DOSSIER_URL is required"):
+        load_settings({})
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "relative/path",
+        "ftp://example.test",
+        "http://",
+        "http://user:secret@127.0.0.1:8080",
+        "http://127.0.0.1:8080?token=x",
+    ],
+)
+def test_url_is_validated(url: str) -> None:
+    with pytest.raises(RuntimeError):
+        load_settings({"DOSSIER_URL": url})
+
+
+def test_token_is_never_in_the_repr() -> None:
+    settings = load_settings({"DOSSIER_URL": URL, "DOSSIER_API_TOKEN": TOKEN})
+    assert settings.token_configured is True
+    assert TOKEN not in repr(settings)
+    assert "replace-me" not in repr(settings)
+
+
+def test_writes_require_a_token() -> None:
+    with pytest.raises(RuntimeError, match="DOSSIER_API_TOKEN is required"):
+        load_settings({"DOSSIER_URL": URL, "DOSSIER_READ_ONLY": "false"})
+
+
+def test_writes_with_a_token_are_allowed() -> None:
+    settings = load_settings(
+        {"DOSSIER_URL": URL, "DOSSIER_READ_ONLY": "false", "DOSSIER_API_TOKEN": TOKEN}
+    )
+    assert settings.read_only is False
+    assert settings.token_configured is True
+
+
+@pytest.mark.parametrize("raw", ["1", "true", "YES", "on"])
+def test_boolean_true_spellings(raw: str) -> None:
+    assert env_bool("FLAG", {"FLAG": raw}, False) is True
+
+
+@pytest.mark.parametrize("raw", ["0", "false", "NO", "off"])
+def test_boolean_false_spellings(raw: str) -> None:
+    assert env_bool("FLAG", {"FLAG": raw}, True) is False
+
+
+def test_boolean_rejects_garbage() -> None:
+    with pytest.raises(RuntimeError, match="FLAG"):
+        env_bool("FLAG", {"FLAG": "maybe"}, True)
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "nan", "inf", "121", "abc"])
+def test_timeout_is_bounded(raw: str) -> None:
+    with pytest.raises(RuntimeError, match="DOSSIER_TIMEOUT"):
+        load_settings({"DOSSIER_URL": URL, "DOSSIER_TIMEOUT": raw})
+
+
+def test_timeout_accepts_the_ceiling() -> None:
+    assert load_settings({"DOSSIER_URL": URL, "DOSSIER_TIMEOUT": "120"}).timeout == 120.0
+
+
+@pytest.mark.parametrize("raw", ["0", "-3", "abc"])
+def test_max_rows_is_positive(raw: str) -> None:
+    with pytest.raises(RuntimeError, match="DOSSIER_MAX_ROWS"):
+        load_settings({"DOSSIER_URL": URL, "DOSSIER_MAX_ROWS": raw})
+
+
+def test_max_rows_override() -> None:
+    assert load_settings({"DOSSIER_URL": URL, "DOSSIER_MAX_ROWS": "7"}).max_rows == 7
+
+
+def test_settings_is_frozen() -> None:
+    settings = Settings(url=URL)
+    with pytest.raises(FrozenInstanceError):
+        settings.url = "http://other"  # type: ignore[misc]

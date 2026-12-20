@@ -17,6 +17,13 @@ updates:
     groups:
       python-client:
         patterns: ["*"]
+  - package-ecosystem: uv
+    directory: /mcp/dossier-mcp
+    schedule:
+      interval: weekly
+    groups:
+      python-mcp:
+        patterns: ["*"]
   - package-ecosystem: pip
     directory: /training
     schedule:
@@ -37,6 +44,13 @@ updates:
       interval: weekly
     groups:
       npm:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /mcp/dossier-mcp
+    schedule:
+      interval: weekly
+    groups:
+      docker-mcp:
         patterns: ["*"]
   - package-ecosystem: docker
     directory: /docker

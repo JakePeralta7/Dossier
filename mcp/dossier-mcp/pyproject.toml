@@ -1,0 +1,55 @@
+[project]
+name = "dossier-mcp"
+version = "0.1.0"
+description = "MCP server (stdio) for the Dossier REST API: shows, seasons, episodes, people, identity, jobs, tracks, turns, transcript, stats, resources, exports and training."
+readme = "README.md"
+requires-python = ">=3.14"
+license = { text = "MIT" }
+dependencies = [
+    # First-party client pinned exactly; the path source keeps the monorepo
+    # checkout resolvable until the PyPI release is published.
+    "dossier-client==0.1.0",
+    "mcp>=2.3,<3",
+    "httpx>=0.28.1,<1",
+    "pydantic>=2.14.4,<3",
+]
+
+[tool.uv.sources]
+dossier-client = { path = "../../clients/python" }
+
+[project.scripts]
+dossier-mcp = "dossier_mcp.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2,<10",
+    "mypy>=2.4,<3",
+    "ruff>=0.17.6,<1",
+    "pyyaml>=6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dossier_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: tests that need a live seeded Dossier (set DOSSIER_INTEGRATION=1)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "C4"]
+
+[tool.mypy]
+python_version = "3.14"
+check_untyped_defs = true
+warn_unused_ignores = true
+ignore_missing_imports = true

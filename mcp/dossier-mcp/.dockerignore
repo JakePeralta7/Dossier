@@ -1,0 +1,15 @@
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.mypy_cache
+tests/
+*.egg-info
+dist/
+build/
+.git
+.github/
+Dockerfile
+AGENTS.md
+uv.lock
