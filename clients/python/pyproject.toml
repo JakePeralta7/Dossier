@@ -1,0 +1,102 @@
+[project]
+name = "dossier-client"
+version = "0.1.0"
+description = "Python client for the Dossier public programmatic API (/api/v1)."
+readme = "README.md"
+requires-python = ">=3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["dossier", "api-client"]
+classifiers = [
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+dependencies = [
+    "httpx>=0.28.1,<1",
+    "pydantic>=2.14.4,<3",
+]
+
+[project.urls]
+Homepage = "https://github.com/JakePeralta7/Dossier"
+Source = "https://github.com/JakePeralta7/Dossier/tree/main/clients/python"
+Changelog = "https://github.com/JakePeralta7/Dossier/blob/main/clients/python/CHANGELOG.md"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0,<10",
+    "pytest-asyncio>=1.5.0,<2",
+    "ruff>=0.17.6,<1",
+    "mypy>=2.4,<3",
+    "import-linter>=2.17,<3",
+    "datamodel-code-generator",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.17,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = "src"
+module-name = "dossier_client"
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "C4"]
+
+[tool.ruff.lint.per-file-ignores]
+# Generated from the public contract: its docstrings are the contract's prose.
+"src/dossier_client/models/_generated.py" = ["E501"]
+
+[tool.mypy]
+python_version = "3.14"
+check_untyped_defs = true
+warn_unused_ignores = true
+ignore_missing_imports = true
+
+# _generated.py is datamodel-code-generator output; it is checked for freshness
+# and linted, but hand-written mypy precision does not apply to generated code.
+[[tool.mypy.overrides]]
+module = "dossier_client.models._generated"
+ignore_errors = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.importlinter]
+root_package = "dossier_client"
+# The forbidden contract below names packages outside the project (the server
+# and the future MCP package), so external packages must be considered.
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "dossier_client layers"
+type = "layers"
+layers = [
+    "(dossier_client.client)",
+    "(dossier_client.resources)",
+    "(dossier_client.executor)",
+    "(dossier_client.registry) | dossier_client.plugins | dossier_client.pagination",
+    "dossier_client.transport",
+    "dossier_client.errors",
+    "dossier_client.models",
+]
+
+[[tool.importlinter.contracts]]
+name = "plugins are independent of transport"
+type = "independence"
+modules = [
+    "dossier_client.plugins",
+    "dossier_client.transport",
+]
+
+[[tool.importlinter.contracts]]
+name = "dossier_client never imports the server or the MCP package"
+type = "forbidden"
+source_modules = ["dossier_client"]
+forbidden_modules = ["app", "dossier_mcp"]

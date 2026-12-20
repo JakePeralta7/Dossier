@@ -1,0 +1,10 @@
+# Independent uv project: its environment, caches and build output are local.
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.import_linter_cache/
+dist/
+*.egg-info/
