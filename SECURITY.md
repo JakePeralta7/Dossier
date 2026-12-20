@@ -50,6 +50,11 @@ unauthenticated on a trusted LAN by design; the documented loopback hardening is
 an enabled but incomplete OIDC configuration fails closed (503 `auth_misconfigured` on
 protected API routes, WebSockets close 1008 before accept, public paths limited to
 health/readiness/auth/setup/static).
+When OIDC is enabled, users may also mint scoped `dos_` API tokens (hashed at rest,
+required expiry, immediate revocation, session-only management). Bearer auth never falls back
+to a cookie, is refused on settings/setup/token-management/OIDC/logout paths, and `/ws/jobs`
+stays cookie-only; a read token can read all show data because there are no per-user roles. See
+DD4 in [docs/architecture.md](docs/architecture.md#dd4---scoped-api-tokens-and-the-public-apiv1-contract-2026-12-20).
 When OIDC is disabled, the remaining gates are the loopback-only setup-token wizard, the
 trusted-`Host` allowlist, and per-session editor capability tokens; see
 [docs/infra.md](docs/infra.md#published-bind-dd1). This also means settings are editable
@@ -82,3 +87,6 @@ to list which versions receive security fixes.
   state-cookie HMAC key (`oidc_state.key`) on the config volume; OIDC settings are
   UI-owned and persisted in Postgres with the client secret encrypted under
   `DOSSIER_SETTINGS_KEY` (the legacy `settings.json` is an import-only archive).
+- API tokens are stored only as SHA-256 digests (with a unique index) and always expire;
+  the plaintext is revealed once at creation. Token hashes are part of Postgres backups -
+  protect them like the database itself - and are never logged.

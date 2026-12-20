@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Programmatic access: hashed, scoped, revocable, expiring `dos_` API tokens
+  (`auth_tokens`, migration `0026`) with Bearer authentication that takes
+  precedence over the session cookie (uniform 401, no fallback), CSRF waived
+  only after database validation, `read`/`write` scopes, a forbidden-path
+  policy for settings/setup/token-management/OIDC/logout, one-minute
+  `last_used_at` throttling, and session-only token management
+  (`GET/POST /api/auth/tokens`, `DELETE /api/auth/tokens/{token_id}`) plus a
+  Settings API-access card (one-time reveal, list, revoke, expiry). Adds the
+  additive allowlisted `/api/v1` surface, the committed public contract
+  `docs/api/public-v1.openapi.json` with `bearerAuth`/`cookieAuth`, an
+  OpenAPI security-scheme enrichment, and `dos_` log redaction. Records DD4
+  in `docs/architecture.md` against hub ADR 0022.
+
 - Settings persistence and API: PostgreSQL-backed runtime settings, encrypted
   secrets and setup state (migration `0025`) with a global revision,
   bootstrap `DOSSIER_SETTINGS_KEY` encryption, one-time names-only legacy

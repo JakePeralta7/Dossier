@@ -663,6 +663,80 @@ Compose is the only runtime (see [infra.md](infra.md)). DT10 close-out:
   `docs/infra.md` (Authentication (optional OIDC)).
 - **Date.** 2026-12-16.
 
+### DD4 - Scoped API tokens and the public /api/v1 contract (2026-12-20)
+
+- **Context.** Dossier's API is unversioned `/api` with optional OIDC
+  sessions, no roles and no programmatic credentials. Scripts, the future
+  Python client and the future MCP server need a scoped, revocable,
+  expiring credential and a stable public contract. The ecosystem program
+  contract is hub ADR 0022 (`0022-api-token-client-mcp-program.md` in the
+  ecosystem hub), which sets the shared token format, scope, expiry, CSRF,
+  forbidden-path and packaging canon; this record is Dossier's local
+  decision.
+- **Decision.** Add hashed `dos_` API tokens (`auth_tokens`, migration
+  `0026`) owned by `auth_users`, and the additive public programmatic
+  surface `/api/v1`. Existing UI/session routes under `/api` are
+  unchanged. Concretely:
+  - **Format/storage.** `dos_` + 32 urlsafe bytes (256 bits); only the
+    SHA-256 hex digest is stored (unique index). The plaintext is returned
+    once by the create endpoint and never again, never logged and never
+    in error details. Deleting a user cascades to their tokens.
+  - **Scopes.** `read`/`write` only, default `read`, `write` implies
+    `read`. Safe methods need `read` or `write`; unsafe methods need
+    `write`. Server-side enforcement is the authorization boundary.
+  - **Expiry/revocation.** `expires_at` is required (90-day default,
+    365-day maximum, no never-expires option). Expired and revoked tokens
+    are rejected on every request; revocation is immediate (one DB lookup
+    per request). Rotation is create-new-then-revoke-old; no in-place
+    rotate endpoint in v1.
+  - **Precedence/CSRF.** Only `Authorization: Bearer` is accepted (never
+    a query parameter or cookie). A present invalid/expired/revoked bearer
+    answers the uniform 401 `auth_required` and never falls back to the
+    session cookie. CSRF is waived only after the bearer validated in the
+    database, and never on login/logout/OIDC/setup paths.
+  - **Forbidden families.** A validated token gets 403 `scope_forbidden`
+    on `/api/settings` (it can disable OIDC or change the issuer),
+    `/api/setup`, `/setup`, `/api/auth/tokens`, `/api/auth/oidc` and
+    `/api/auth/logout` (plus their `/api/v1` equivalents). Read-only
+    tokens get 403 `insufficient_scope` on unsafe methods.
+  - **Management.** `POST/GET /api/auth/tokens` and
+    `DELETE /api/auth/tokens/{token_id}` are session-only (the gate and
+    the route dependency both refuse token callers) and CSRF-protected;
+    each user sees only their own tokens. The Settings UI creates
+    (one-time reveal), lists and revokes them; it shows an explanatory
+    notice while OIDC is disabled.
+  - **Auth-disabled behavior.** DD1 is preserved exactly: when OIDC is
+    disabled the gate ignores any bearer header (pass-through) and the
+    token routes answer 404 `oidc_not_configured`. The WebSocket
+    `/ws/jobs` stays session-cookie-only (no token tickets in v1);
+    programmatic clients poll `GET /api/jobs`.
+  - **Public contract.** `/api/v1` re-exposes an explicit allowlist of
+    JSON business operations (settings/setup/auth/OIDC/token management,
+    editor capability sessions, multipart uploads, binary media/downloads,
+    text exports and the WebSocket are excluded), each with a stable
+    explicit operation id. `docs/api/public-v1.openapi.json` is the
+    committed public contract with `bearerAuth` (and `cookieAuth`)
+    security schemes; `tools/export_public_api.py --check` enforces
+    freshness and `tools/export_openapi.py` keeps the full UI snapshot
+    fresh.
+  - **Session probe.** `GET /api/auth/session` reports a bearer caller as
+    authenticated with its user and a null CSRF token (tokens never carry
+    one); cookie sessions, disabled auth and unauthenticated probes keep the
+    exact pre-token response shape (no new response fields).
+  - **Redaction.** Log redaction covers `dos_` token shapes in addition to
+    `Bearer` headers and token query values; create/revoke audit lines carry
+    only ids, name, user id and scopes.
+- **Consequences.** A read token can read every show's data (including
+  media and biometric metadata) because Dossier still has no per-user data
+  isolation; tokens never replace TLS or network controls under DD1.
+  Token hashes travel in Postgres backups (plaintext never does), and
+  losing a token means minting a new one. The public contract is JSON-only
+  and additive, so the SPA and existing consumers are unaffected;
+  `/api/v1` becomes the versioned surface new external consumers target
+  (ADR 0008 path-major). Per-user roles, OAuth delegation, token auth on
+  WebSockets and fine-grained scopes remain out of v1.
+- **Date.** 2026-12-20.
+
 ## Current state
 
 M0 through M8 are implemented. M0 installed the scaffold, security headers, DB base/mixins,

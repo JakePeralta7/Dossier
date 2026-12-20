@@ -98,6 +98,11 @@ Voiceprints and faceprints are biometric templates:
 - Only the `api` container publishes a port (LAN-direct by default as above; it
   also serves the browser editor at `/editor/`). Postgres and Valkey stay
   on the internal network.
+- API tokens (OIDC enabled) are stored as SHA-256 digests in `auth_tokens` with
+  owner, name, scopes, expiry and last-used metadata; the plaintext is never
+  persisted. A read token can read all show data, including media and biometric
+  metadata, because there is no per-user data isolation. Token hashes are
+  included in `pgdata` backups; revoke a token if a backup leaks.
 - The pinned third-party editor JavaScript now runs same-origin with full
   Dossier origin reach, unlike the former credential-less confined container.
   That exposure is bounded by the access model above (OIDC gate when enabled,

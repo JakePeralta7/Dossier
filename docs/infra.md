@@ -272,6 +272,20 @@ required values, and rejects clearing one while it stays enabled. The UI form is
   require `X-CSRF-Token` matching the session-bound token (403 `csrf_invalid`); GETs are
   exempt. The login flow uses a signed 5-minute `dossier_oidc_state` cookie and validates
   `next` as a local path only.
+- **API tokens and the public API.** When OIDC is enabled, signed-in users mint
+  `dos_` tokens (Settings > API access tokens, or `POST/GET /api/auth/tokens` and
+  `DELETE /api/auth/tokens/{token_id}` with the session CSRF header) for
+  `Authorization: Bearer` calls. Only the SHA-256 digest is stored (`auth_tokens`,
+  migration `0026`); expiry is required (90 d default, 365 d maximum), scopes are
+  `read`/`write` (write implies read), revocation is immediate and `last_used_at`
+  updates at most once a minute. Tokens are refused on settings, setup, token
+  management, OIDC/login/logout and editor capability paths, and never
+  authenticate `/ws/jobs`. With OIDC disabled a bearer header is ignored and the
+  token routes answer 404. The committed public contract is
+  `docs/api/public-v1.openapi.json`: an allowlisted, JSON-only `/api/v1`
+  surface with `bearerAuth`/`cookieAuth`; existing `/api` UI routes are
+  unchanged. Token hashes are part of `pgdata` backups; the plaintext exists
+  only in the client that received it, so revoke and re-mint after a leak.
 - **Reverse proxy / TLS guidance.** When TLS terminates at a reverse proxy and the API
   itself sees plain HTTP, enable the Secure-cookies toggle so auth cookies always carry
   `Secure` regardless of the scheme the API observes; serve the app over HTTPS only in

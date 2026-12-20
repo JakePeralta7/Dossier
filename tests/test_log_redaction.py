@@ -40,6 +40,7 @@ OWNED_NAMES = frozenset(
         "_SENSITIVE_VALUE",
         "_URL_USERINFO",
         "_BEARER",
+        "_API_TOKEN",
         "_QUOTED",
         "_QUOTED_SECRET",
         "REDACTED",
@@ -161,6 +162,13 @@ def test_filter_keeps_trailing_query_params_after_token() -> None:
     record = _record("%s", ("/edit/media?token=" + TOKEN + "&range=1",))
     assert RedactionFilter().filter(record) is True
     assert record.args == ("/edit/media?token=" + REDACTED + "&range=1",)
+
+
+def test_api_tokens_are_redacted_by_shape() -> None:
+    token = "dos_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0UvW"
+    assert redact_text(f"Bearer {token}") == "Bearer [REDACTED]"
+    assert redact_text(f"lookup failed for {token}") == "lookup failed for dos_[REDACTED]"
+    assert redact_text("dos_short stays") == "dos_short stays"
 
 
 def test_redact_secrets_leaves_plain_text_alone() -> None:

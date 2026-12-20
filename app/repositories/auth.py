@@ -1,8 +1,8 @@
-"""Auth identity and session queries.
+"""Auth identity, session and API-token queries.
 
-All methods are SQL-only; the auth service owns transaction boundaries and the
-unit of work commits. ``AuthSession`` rows are looked up by the sha256 hex
-digest of the raw cookie token, never by the token itself.
+All methods are SQL-only; the auth services own transaction boundaries and the
+unit of work commits. ``AuthSession`` and ``AuthToken`` rows are looked up by
+the sha256 hex digest of the raw credential, never by the credential itself.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from sqlalchemy import delete, or_, select
 
 from app.core.auth import SESSION_IDLE_SECONDS, SESSION_MAX_SECONDS
 from app.core.exceptions import NotFoundError
-from app.models.auth import AuthSession, AuthUser
+from app.models.auth import AuthSession, AuthToken, AuthUser
 from app.repositories.base import BaseRepository
 from app.repositories.registry import register_repository
 
@@ -101,4 +101,41 @@ class AuthSessionRepository(BaseRepository[AuthSession]):
         return int(cast(Any, result).rowcount or 0)
 
 
-__all__ = ["AuthSessionRepository", "AuthUserRepository"]
+@register_repository(AuthToken)
+class AuthTokenRepository(BaseRepository[AuthToken]):
+    model = AuthToken
+
+    async def get_with_user(self, token_hash: str) -> tuple[AuthToken, AuthUser] | None:
+        stmt = (
+            select(AuthToken, AuthUser)
+            .join(AuthUser, AuthUser.id == AuthToken.user_id)
+            .where(AuthToken.token_hash == token_hash)
+        )
+        row = (await self._session.execute(stmt)).first()
+        if row is None:
+            return None
+        token_row, user = row
+        return token_row, user
+
+    async def list_for_user(self, user_id: UUID) -> list[AuthToken]:
+        stmt = (
+            self._select()
+            .where(AuthToken.user_id == user_id)
+            .order_by(AuthToken.created_at.desc(), AuthToken.id.desc())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def find_for_user(self, user_id: UUID, token_id: UUID) -> AuthToken | None:
+        stmt = self._select().where(AuthToken.user_id == user_id, AuthToken.id == token_id)
+        return (await self._session.scalars(stmt)).first()
+
+    async def touch_last_used(self, record: AuthToken, *, now: datetime) -> None:
+        record.last_used_at = now
+        await self._session.flush()
+
+    async def revoke(self, record: AuthToken, *, now: datetime) -> None:
+        record.revoked_at = now
+        await self._session.flush()
+
+
+__all__ = ["AuthSessionRepository", "AuthTokenRepository", "AuthUserRepository"]

@@ -14,7 +14,12 @@ class AuthUserOut(APIModel):
 
 
 class AuthSessionOut(APIModel):
-    """Public auth probe: whether auth is on and whether this session is valid."""
+    """Public auth probe: whether auth is on and whether this request is valid.
+
+    A Bearer API-token caller is reported as authenticated with its user and a
+    null CSRF token (tokens never carry one); cookie sessions, disabled auth
+    and unauthenticated probes keep the exact pre-token response shape.
+    """
 
     auth_enabled: bool
     authenticated: bool

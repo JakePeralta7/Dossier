@@ -589,3 +589,43 @@ describe("SettingsPage axe", () => {
     await expectNoSeriousAxeViolations(document.body);
   });
 });
+
+describe("SettingsPage API access tokens", () => {
+  it("lists tokens when OIDC is enabled", async () => {
+    serveSettings(makeView({ values: { oidc_enabled: true } }));
+    server.use(
+      http.get("/api/auth/tokens", () =>
+        HttpResponse.json({
+          items: [
+            {
+              id: "0193f000-0000-7000-8000-000000000001",
+              name: "laptop-cli",
+              scopes: ["read"],
+              created_at: "2026-12-20T10:00:00Z",
+              updated_at: "2026-12-20T10:00:00Z",
+              last_used_at: null,
+              expires_at: "2027-03-20T10:00:00Z",
+              revoked_at: null,
+              age_days: 0,
+              days_until_expiry: 90,
+              rotation_due: false,
+              rotation_reasons: [],
+            },
+          ],
+        }),
+      ),
+    );
+    renderSettings();
+
+    expect(await screen.findByText("API access tokens")).toBeInTheDocument();
+    expect(await screen.findByText("laptop-cli")).toBeInTheDocument();
+  });
+
+  it("explains that tokens need OIDC when it is disabled", async () => {
+    serveSettings();
+    renderSettings();
+
+    expect(await screen.findByText(/Enable OIDC authentication/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Token name")).not.toBeInTheDocument();
+  });
+});

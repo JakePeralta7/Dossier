@@ -52,6 +52,11 @@ _URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@]+):([^@\s/]+)@")
 # ``Bearer <token>`` authorization headers.
 _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 
+# Dossier API tokens (``dos_`` + urlsafe payload) can surface without the
+# ``Bearer`` scheme - exception text, structured fields, copied URLs - so the
+# token shape itself is a credential rule. The prefix stays readable.
+_API_TOKEN = re.compile(r"\bdos_[A-Za-z0-9_-]{16,}")
+
 # Single- or double-quoted literals, escapes included.
 _QUOTED = re.compile(r"'([^'\\]|\\.)*'|\"([^\"\\]|\\.)*\"")
 
@@ -131,6 +136,7 @@ def redact_secrets(text: str) -> str:
 
     text = _URL_USERINFO.sub("\\1:" + SECRET + "@", text)
     text = _BEARER.sub("Bearer " + SECRET, text)
+    text = _API_TOKEN.sub("dos_" + SECRET, text)
     text = _SENSITIVE_VALUE.sub("\\1=" + SECRET, text)
     return _QUOTED.sub(_redact_quoted, text)
 

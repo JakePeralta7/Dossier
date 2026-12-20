@@ -26,6 +26,7 @@ from app.api.middleware import (
     SetupGateMiddleware,
     TrustedHostMiddleware,
 )
+from app.api.openapi import install_openapi
 from app.checks import freeze_registries, validate_backends
 from app.checks import run as run_checks
 from app.config import settings
@@ -150,6 +151,7 @@ app = FastAPI(
 )
 
 install_error_handlers(app)
+install_openapi(app)
 # Innermost first: AuthGate sits behind SetupGate so the first-run wizard
 # stays reachable; trusted-host is outermost of the pair (added last): an
 # untrusted Host is rejected 400 before setup or auth routing is considered.
