@@ -167,7 +167,7 @@ the unfrozen `uv sync --extra dev` in Commands is the local dev setup.
 
 ## Shared consumption
 
-- `@jakeperalta7/ui-components` is a pinned npm dependency (exact `1.0.3`
+- `@jakeperalta7/ui-components` is a pinned npm dependency (exact `2.0.0`
   in `web/package.json`, public registry, no install auth) consumed as
   source: `@ui` aliases to the installed package's `src` in
   `web/vite.config.ts`/`web/vitest.config.ts`, the Vite plugins come from
@@ -177,7 +177,10 @@ the unfrozen `uv sync --extra dev` in Commands is the local dev setup.
 - `web/icons` is committed as a gitlink. Update it deliberately, e.g.
   `git submodule update --remote web/icons`, then commit the new pin.
   Updating ui-components is a `web/package.json` version pin plus
-  `pnpm install` (commit the lockfile).
+  `pnpm install` (commit the lockfile). Frontend error-contract tests
+  consume the shared `test/errorEnvelopes` table; the local
+  `web/src/test/error-envelopes.contract.json` remains only for the
+  backend `ErrorOut` validation test.
 
 ## Toolchain baseline and exceptions
 
