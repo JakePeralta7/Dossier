@@ -1,21 +1,10 @@
 import { parseApiErrorBody } from "@jakeperalta7/ui-components/lib/http";
+import {
+  type CanonicalErrorEnvelope,
+  errorEnvelopes,
+} from "@jakeperalta7/ui-components/test/errorEnvelopes";
 import { describe, expect, it } from "vitest";
-import envelopesTable from "../test/error-envelopes.contract.json";
 import { ApiError, errorMessage, operatorMessage } from "./errors";
-
-interface EnvelopeBody {
-  type: string;
-  title: string;
-  status: number;
-  detail: string;
-  instance?: string;
-  code: string;
-  request_id?: string;
-  errors?: { field: string; code: string; detail: string }[];
-}
-
-// The same table is validated by tests/test_api.py against ErrorOut.
-const envelopes: Record<string, EnvelopeBody> = envelopesTable;
 
 // This file is the keeper for operator wording: downstream tests assert only
 // jargon absence + key verbs, never the exact mapped sentences.
@@ -213,17 +202,31 @@ describe("shared ApiError normalization", () => {
 });
 
 describe("shared canonical envelope table", () => {
-  it.each(Object.entries(envelopes))("decodes the %s problem document", (status, body) => {
-    const message = errorMessage(body, "fallback");
-    expect(message).not.toBe("fallback");
+  it.each(Object.entries(errorEnvelopes))(
+    "decodes the %s problem document",
+    (status, body: CanonicalErrorEnvelope) => {
+      // Canonical-only: the legacy `fields` map never appears on the wire.
+      expect(body).not.toHaveProperty("fields");
 
-    const error = parseApiErrorBody(body, { status: Number(status) });
-    expect(error.status).toBe(Number(status));
-    expect(error.status).toBe(body.status);
-    expect(error.title).toBe(body.title);
-    expect(error.code).toBe(body.code);
-    expect(error.detail).toBe(body.detail);
-    expect(error.requestId).toBe(body.request_id);
-    if (body.errors) expect(error.errors).toEqual(expect.arrayContaining(body.errors));
-  });
+      const message = errorMessage(body, "fallback");
+      expect(message).not.toBe("fallback");
+
+      const error = parseApiErrorBody(body, { status: Number(status) });
+      expect(error.status).toBe(Number(status));
+      expect(error.status).toBe(body.status);
+      expect(error.title).toBe(body.title);
+      expect(error.code).toBe(body.code);
+      expect(error.detail).toBe(body.detail);
+      expect(error.requestId).toBe(body.request_id);
+      if (body.errors) {
+        expect(error.errors).toEqual(expect.arrayContaining(body.errors));
+        expect(Object.keys(error.fields)).toEqual(
+          expect.arrayContaining(body.errors.map((entry) => entry.field)),
+        );
+      } else {
+        expect(error.errors).toEqual([]);
+        expect(error.fields).toEqual({});
+      }
+    },
+  );
 });

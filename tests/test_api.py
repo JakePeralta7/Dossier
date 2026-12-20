@@ -399,7 +399,9 @@ def test_internal_error_handler_hides_details() -> None:
 
 
 def test_canonical_error_envelope_contract_table() -> None:
-    """The shared frontend/backend table validates against ErrorOut per status."""
+    """The backend-only JSON table (web/src/test/error-envelopes.contract.json)
+    validates against ErrorOut per status. The frontend now consumes the shared
+    errorEnvelopes table from @jakeperalta7/ui-components/test/errorEnvelopes."""
 
     table_path = (
         Path(__file__).resolve().parents[1]

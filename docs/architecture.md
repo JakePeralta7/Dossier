@@ -463,8 +463,11 @@ canonical `code`; the success-body `error_code`/`models_error_code` members
 of the S3 probe and setup status are unchanged). Clients that read
 `body.fields` or `body.error_code` from an error response break; generated
 clients lose the optional `fields` property. Field-level information is not
-lost - every entry is in the RFC 9457 `errors` array - and the shared
-`web/src/test/error-envelopes.contract.json` table is canonical-only.
+lost - every entry is in the RFC 9457 `errors` array. The frontend tests
+consume the shared `errorEnvelopes` table from
+`@jakeperalta7/ui-components/test/errorEnvelopes`; the local
+`web/src/test/error-envelopes.contract.json` remains a backend-only
+`ErrorOut` validation fixture, and both tables are canonical-only.
 The oasdiff gate below will report the removed response property on the PR.
 
 ### OpenAPI breaking-change gate (oasdiff)
