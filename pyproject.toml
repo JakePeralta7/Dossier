@@ -20,7 +20,7 @@ dependencies = [
   "redis>=5,<6",
   "pydantic>=2,<3",
   "pydantic-settings>=2,<3",
-  "python-multipart>=0.0.20",
+  "python-multipart>=0.0.36",
   # Runtime OIDC provider calls (discovery/token/JWKS/userinfo) and JWT/JWKS
   # verification must be present in shipped --no-dev images; the
   # dependency-guard test keeps them out of the dev-only extra.
@@ -36,7 +36,7 @@ dependencies = [
   # is a core dependency. The cap stays: faster-whisper 1.2.1 (see the `asr`
   # extra) calls av.open(metadata_errors="ignore"), which av 19 removed
   # (av 18 still accepts it and has a cp314 wheel).
-  "av>=11,<19",
+  "av>=19.1.0,<20",
   "authlib==1.9.12",
   # Framework-free auth primitives (constant-time compare, session-token
   # hashing, cookie attributes, setup-token policy) shared by the ecosystem
@@ -53,20 +53,20 @@ dev = [
   "pytest>=8.4",
   "pytest-asyncio>=1.5,<2",
   "ruff>=0.17.7",
-  "mypy>=1.18",
-  "import-linter>=2.17,<3",
+  "mypy>=2.5.0",
+  "import-linter>=2.18,<3",
   "polyfactory>=3,<4",
   "pyyaml>=6.0.5,<7",
   # tests/test_tracks.py exercises app/media/crops.py (track/ASD crops),
   # which decodes via cv2; CI syncs only --extra dev, so the headless
   # wheel (already locked via the worker extra) must be here too for
   # the Test step to run those tests instead of failing on import.
-  "opencv-python-headless>=4.10,<5",
+  "opencv-python-headless>=5.1.0.95,<6",
   "pytest-timeout>=2.4.0",
 ]
 worker = [
-  "opencv-python-headless>=4.10,<5",
-  "sherpa-onnx>=1.12,<2",
+  "opencv-python-headless>=5.1.0.95,<6",
+  "sherpa-onnx>=2.0.4,<3",
   "onnxruntime>=1.20,<2",
 ]
 # GPU worker extra (worker-gpu image only): the CUDA 12 runtime
