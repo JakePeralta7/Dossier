@@ -102,10 +102,14 @@ def _absolute(path: str) -> str:
     return "/api/v1" + path if path.startswith("/") else "/api/v1/" + path
 
 
+#: The only exclusion reason an ``mcp_exposed=True`` operation may have.
+_MCP_EXPOSED_REASON = "the client registry marks it mcp_exposed=False"
+
+
 def exclusion_reason(operation: Operation) -> str | None:
     """Why ``operation`` must not become an MCP tool, or None when it may."""
     if not operation.mcp_exposed:
-        return "the client registry marks it mcp_exposed=False"
+        return _MCP_EXPOSED_REASON
     if operation.path.startswith("/api/"):
         return "the path must be relative to /api/v1, not include the API prefix"
     absolute = _absolute(operation.path)
@@ -128,6 +132,25 @@ MCP_OPERATIONS: tuple[Operation, ...] = tuple(
 EXCLUDED_OPERATIONS: tuple[tuple[Operation, str], ...] = tuple(
     (operation, reason) for operation in _ALL if (reason := exclusion_reason(operation)) is not None
 )
+
+
+def _abort_on_exposed_exclusions(excluded: tuple[tuple[Operation, str], ...]) -> None:
+    """Fail startup when an exposed operation is excluded for any other reason.
+
+    ``mcp_exposed=False`` operations are quietly excluded on purpose: the
+    client registry already decided they are not MCP material. But an operation
+    the registry marks exposed and the MCP still drops (a forbidden family, a
+    bad response kind) is a contract regression; silently losing a tool is
+    worse than refusing to start.
+    """
+    for operation, reason in excluded:
+        if operation.mcp_exposed and reason != _MCP_EXPOSED_REASON:
+            raise ConfigurationError(
+                f"operation {operation.id!r} is mcp_exposed but excluded: {reason}"
+            )
+
+
+_abort_on_exposed_exclusions(EXCLUDED_OPERATIONS)
 
 _BY_ID: dict[str, Operation] = {operation.id: operation for operation in MCP_OPERATIONS}
 if len(_BY_ID) != len(MCP_OPERATIONS):

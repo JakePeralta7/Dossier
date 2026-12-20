@@ -66,7 +66,7 @@ def test_read_only_is_the_default_and_registers_no_write_tool() -> None:
 
 
 def test_write_tools_register_only_when_writes_are_enabled() -> None:
-    names = _names(_WRITE_SCRIPT, {"DOSSIER_API_TOKEN": "dos_fixture_token"})
+    names = _names(_WRITE_SCRIPT, {"DOSSIER_API_TOKEN": "dos_test_token"})
     assert names == {op.id for op in operations.MCP_OPERATIONS}
 
 

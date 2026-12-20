@@ -46,6 +46,18 @@ def test_uses_the_mcp_dockerfile_and_repo_root_context() -> None:
     assert "docker build" in text
 
 
+def test_version_check_covers_both_version_sources() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "pyproject.toml" in text
+    assert "src/dossier_mcp/_version.py" in text
+    assert 'test "$tag" = "$pyproject"' in text
+    assert 'test "$tag" = "$packaged"' in text
+
+
+def test_workflow_file_ends_with_a_newline() -> None:
+    assert WORKFLOW.read_bytes().endswith(b"\n")
+
+
 def test_actions_are_pinned_by_full_sha() -> None:
     for line in WORKFLOW.read_text(encoding="utf-8").splitlines():
         stripped = line.strip()

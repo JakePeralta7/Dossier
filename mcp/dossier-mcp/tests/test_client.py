@@ -13,7 +13,7 @@ from dossier_mcp.client import DossierMcpClient
 from dossier_mcp.settings import Settings
 
 URL = "https://dossier.invalid"
-TOKEN = "dos_fixture_token_not_a_real_secret"
+TOKEN = "dos_test_token"
 
 
 def _settings(*, read_only: bool = True) -> Settings:

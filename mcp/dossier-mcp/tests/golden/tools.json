@@ -557,7 +557,6 @@
         },
         "cluster_key": {
           "description": "Opaque match/face cluster key as returned by Dossier.",
-          "maxLength": 200,
           "minLength": 1,
           "type": "string"
         },
@@ -776,7 +775,6 @@
         },
         "cluster_key": {
           "description": "Opaque match/face cluster key as returned by Dossier.",
-          "maxLength": 200,
           "minLength": 1,
           "type": "string"
         },
@@ -1154,7 +1152,6 @@
         },
         "cluster": {
           "description": "Opaque match/face cluster key as returned by Dossier.",
-          "maxLength": 200,
           "minLength": 1,
           "type": "string"
         },
@@ -1987,7 +1984,6 @@
         },
         "camera_key": {
           "description": "Camera key for a seat position.",
-          "maxLength": 100,
           "minLength": 1,
           "type": "string"
         },

@@ -78,7 +78,7 @@ def test_excluded_operations_always_have_a_reason() -> None:
         assert operations.exclusion_reason(operation) == reason
 
 
-def _operation(path: str) -> Operation:
+def _operation(path: str, *, mcp_exposed: bool = True) -> Operation:
     return Operation(
         id="synthetic_operation",
         method="GET",
@@ -87,6 +87,7 @@ def _operation(path: str) -> Operation:
         required_scope=Scope.READ,
         request_model=None,
         response_model=ShowOut,
+        mcp_exposed=mcp_exposed,
     )
 
 
@@ -107,6 +108,26 @@ def test_synthetic_forbidden_operations_are_excluded(path: str) -> None:
 
 def test_synthetic_allowed_operation_is_exposed() -> None:
     assert operations.exclusion_reason(_operation("/shows/{show_id}")) is None
+
+
+def test_exposed_operation_in_a_forbidden_family_aborts_startup() -> None:
+    # Fail closed: an operation the registry marks exposed must never be
+    # silently dropped from the tool surface.
+    with pytest.raises(ConfigurationError, match="mcp_exposed but excluded"):
+        operations._abort_on_exposed_exclusions(
+            ((_operation("/settings"), "excluded path segment (settings)"),)
+        )
+
+
+def test_unexposed_operation_is_quietly_excluded() -> None:
+    operations._abort_on_exposed_exclusions(
+        (
+            (
+                _operation("/shows", mcp_exposed=False),
+                "the client registry marks it mcp_exposed=False",
+            ),
+        )
+    )
 
 
 def test_unexposed_flag_excludes() -> None:

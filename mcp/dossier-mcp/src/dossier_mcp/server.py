@@ -12,6 +12,8 @@ import logging
 import sys
 from typing import NoReturn
 
+from dossier_client.errors import DossierClientError
+
 from dossier_mcp import runtime
 from dossier_mcp._version import __version__
 from dossier_mcp.client import DossierMcpClient
@@ -35,12 +37,19 @@ def register_helpers(read_only: bool) -> None:
 
 
 def _configure_logging() -> None:
+    """Install the documented stderr format and correlation filter.
+
+    ``force=True`` is required: importing the MCP SDK installs a root handler
+    with a bare ``%(message)s`` formatter, and ``basicConfig`` is otherwise a
+    no-op. Replacing it makes the format, level and filter below effective.
+    """
     handler = logging.StreamHandler(sys.stderr)
     handler.addFilter(runtime._CorrelationFilter())
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s [%(correlation_id)s] %(message)s",
         handlers=[handler],
+        force=True,
     )
 
 
@@ -64,7 +73,10 @@ def main() -> None:
     )
     _configure_logging()
 
-    client = DossierMcpClient(settings)
+    try:
+        client = DossierMcpClient(settings)
+    except DossierClientError as exc:
+        _fail(f"invalid Dossier configuration: {exc}")
     runtime.set_client(client)
     try:
         register_helpers(settings.read_only)

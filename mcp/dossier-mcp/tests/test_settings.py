@@ -9,7 +9,7 @@ import pytest
 from dossier_mcp.settings import Settings, env_bool, load_settings
 
 URL = "http://127.0.0.1:8080"
-TOKEN = "dos_this_is_a_fake_fixture_token"
+TOKEN = "dos_test_token"
 
 
 def test_defaults_are_secure_and_token_less() -> None:
@@ -34,11 +34,25 @@ def test_url_is_required() -> None:
         "http://",
         "http://user:secret@127.0.0.1:8080",
         "http://127.0.0.1:8080?token=x",
+        "http://127.0.0.1:8080/api/v2",
+        "http://127.0.0.1:8080/api/v1/shows",
+        "http://127.0.0.1:abc",
     ],
 )
 def test_url_is_validated(url: str) -> None:
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="DOSSIER_URL"):
         load_settings({"DOSSIER_URL": url})
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:8080/api/v1",
+        "http://127.0.0.1:8080/dossier/api/v1",
+    ],
+)
+def test_api_url_with_a_deployment_prefix_is_accepted(url: str) -> None:
+    assert load_settings({"DOSSIER_URL": url}).url == url
 
 
 def test_token_is_never_in_the_repr() -> None:

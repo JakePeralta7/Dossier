@@ -43,6 +43,16 @@ def test_shows_list_shapes_a_page() -> None:
     assert call.query == {"limit": 3, "offset": 0}
 
 
+def test_paged_probe_never_exceeds_the_dossier_limit() -> None:
+    # Dossier validates list limits with le=500, so a max-rows cap of 500 (or
+    # more) must still send limit=500 at most: page 499 + one probe row.
+    runtime.set_max_rows(500)
+    client = _client(make_result(data={"items": [], "total": 0}))
+    result = shows.shows_list(limit=500)
+    assert client.calls[0].query == {"limit": 500, "offset": 0}
+    assert result["has_more"] is False
+
+
 def test_shows_get_passes_the_path_parameter() -> None:
     show_id = uuid4()
     client = _client(make_result(data={"id": str(show_id), "name": "Pilot"}))

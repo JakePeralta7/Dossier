@@ -22,3 +22,13 @@ web/*/dist
 web/**/.git
 app/ui
 .scratch
+# MCP subprojects are copied into the build context by their Dockerfiles;
+# keep their local environments, caches and build output out of it. The MCP
+# project must not carry its own .dockerignore: only this file (or a
+# <Dockerfile>.dockerignore next to the Dockerfile) is read by Docker.
+mcp/dossier-mcp/.venv
+mcp/dossier-mcp/dist
+mcp/dossier-mcp/.pytest_cache
+mcp/dossier-mcp/.ruff_cache
+mcp/dossier-mcp/.mypy_cache
+mcp/dossier-mcp/**/__pycache__

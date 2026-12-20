@@ -343,7 +343,7 @@ def dossier_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         cid = new_correlation_id()
         token = correlation_id.set(cid)
-        logger.debug(
+        logger.info(
             "tool_call_start",
             extra={
                 "correlation_id": cid,
@@ -389,7 +389,7 @@ def dossier_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
             )
             raise DossierMcpError("INTERNAL_ERROR", f"{type(exc).__name__}: {message}") from exc
         else:
-            logger.debug(
+            logger.info(
                 "tool_call_end",
                 extra={"correlation_id": cid, "tool": fn.__name__, "success": True},
             )

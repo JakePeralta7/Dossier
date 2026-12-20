@@ -51,13 +51,33 @@ def test_no_env_file_or_secret_is_copied() -> None:
     assert "secrets/" not in text
 
 
-def test_root_dockerignore_keeps_the_mcp_and_client_contexts() -> None:
-    entries = {
+def _ignore_entries(path: Path) -> set[str]:
+    return {
         line.strip()
-        for line in (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.strip().startswith("#")
     }
+
+
+def test_root_dockerignore_keeps_the_mcp_and_client_contexts() -> None:
+    entries = _ignore_entries(REPO_ROOT / ".dockerignore")
     assert "mcp" not in entries
     assert "mcp/" not in entries
     assert "clients" not in entries
     assert "clients/" not in entries
+
+
+def test_root_dockerignore_excludes_mcp_local_build_output() -> None:
+    entries = _ignore_entries(REPO_ROOT / ".dockerignore")
+    assert "mcp/dossier-mcp/.venv" in entries
+    assert "mcp/dossier-mcp/dist" in entries
+
+
+def test_only_an_effective_dockerignore_exists() -> None:
+    # Docker reads the context-root .dockerignore or <Dockerfile>.dockerignore,
+    # never mcp/dossier-mcp/.dockerignore. A stale one there is misleading and
+    # once excluded uv.lock, which the Dockerfile copies.
+    assert not (PROJECT_ROOT / ".dockerignore").exists()
+    dockerfile_ignore = PROJECT_ROOT / "Dockerfile.dockerignore"
+    if dockerfile_ignore.exists():
+        assert "uv.lock" not in _ignore_entries(dockerfile_ignore)

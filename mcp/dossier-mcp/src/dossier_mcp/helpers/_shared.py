@@ -18,7 +18,12 @@ from dossier_mcp.results import (
     list_result,
 )
 
-__all__ = ["array", "deleted", "execute", "one", "paged", "success", "write"]
+__all__ = ["MAX_PAGE_ROWS", "array", "deleted", "execute", "one", "paged", "success", "write"]
+
+#: Dossier validates list limits with le=500; the probe row costs one, so the
+#: effective page size stays below the API maximum even when the operator sets
+#: a larger DOSSIER_MAX_ROWS.
+MAX_PAGE_ROWS = 500 - 1
 
 
 def execute(
@@ -73,10 +78,11 @@ def paged(
 ) -> ListResult:
     """Fetch one page plus a probe row and return the standard envelope.
 
-    ``limit`` is clamped to DOSSIER_MAX_ROWS; the request asks for one extra
-    row so ``has_more`` stays reliable even if the server omits ``total``.
+    ``limit`` is clamped to DOSSIER_MAX_ROWS and to MAX_PAGE_ROWS; the request
+    asks for one extra row so ``has_more`` stays reliable even if the server
+    omits ``total``.
     """
-    capped = min(limit, runtime.get_max_rows())
+    capped = min(limit, runtime.get_max_rows(), MAX_PAGE_ROWS)
     merged = {key: value for key, value in (query or {}).items() if value is not None}
     merged["limit"] = capped + 1
     merged["offset"] = offset

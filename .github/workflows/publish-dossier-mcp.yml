@@ -34,13 +34,16 @@ jobs:
         with:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      # Single version source: the tag must equal mcp/dossier-mcp's version.
+      # The tag must equal both version sources: pyproject.toml and the
+      # packaged _version.py that serverInfo.version reports.
       - name: Verify tag matches MCP version
         run: |
           tag="${GITHUB_REF_NAME#dossier-mcp-v}"
-          version="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")"
-          echo "tag=$tag version=$version"
-          test "$tag" = "$version"
+          pyproject="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")"
+          packaged="$(grep -oE '^__version__ = "[^"]+"' src/dossier_mcp/_version.py | cut -d'"' -f2)"
+          echo "tag=$tag pyproject=$pyproject _version=$packaged"
+          test "$tag" = "$pyproject"
+          test "$tag" = "$packaged"
       - name: Lockfile is current
         run: uv lock --check
       - name: Install (locked)

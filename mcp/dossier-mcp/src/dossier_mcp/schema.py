@@ -32,18 +32,16 @@ SourceId = Annotated[UUID, Field(description="Episode source UUID.")]
 
 TrackId = Annotated[UUID, Field(description="Face track UUID.")]
 
+#: Opaque, server-issued identifiers: Dossier accepts them as unbounded text
+#: and validates them itself, so the MCP only rejects the empty string.
 ClusterKey = Annotated[
     str,
-    Field(
-        description="Opaque match/face cluster key as returned by Dossier.",
-        min_length=1,
-        max_length=200,
-    ),
+    Field(description="Opaque match/face cluster key as returned by Dossier.", min_length=1),
 ]
 
 CameraKey = Annotated[
     str,
-    Field(description="Camera key for a seat position.", min_length=1, max_length=100),
+    Field(description="Camera key for a seat position.", min_length=1),
 ]
 
 Limit = Annotated[

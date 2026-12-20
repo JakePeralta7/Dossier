@@ -14,7 +14,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from dossier_client.transport import MAX_TIMEOUT_SECONDS
+from dossier_client.errors import ConfigurationError
+from dossier_client.transport import MAX_TIMEOUT_SECONDS, normalize_base_url
 from pydantic import SecretStr
 
 _TRUE = {"1", "true", "yes", "on"}
@@ -77,6 +78,16 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         raise RuntimeError("DOSSIER_URL must not contain userinfo")
     if parts.query or parts.fragment:
         raise RuntimeError("DOSSIER_URL must not contain a query or fragment")
+    try:
+        # urlsplit defers port parsing; reading it rejects a non-numeric or
+        # out-of-range port here instead of inside the HTTP client.
+        _ = parts.port
+    except ValueError:
+        raise RuntimeError(f"DOSSIER_URL has an invalid port: {url!r}") from None
+    try:
+        normalize_base_url(url, allow_insecure_http=parts.scheme == "http")
+    except ConfigurationError as exc:
+        raise RuntimeError(f"DOSSIER_URL is invalid: {exc}") from None
 
     api_token = env.get("DOSSIER_API_TOKEN", "").strip()
 

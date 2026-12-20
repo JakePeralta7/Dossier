@@ -9,16 +9,25 @@ would need ``DOSSIER_READ_ONLY=false`` and a write-scope token explicitly.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
 import pytest
 
+
+def integration_skip_reason(env: Mapping[str, str]) -> str | None:
+    """Why the live suite cannot run, or None when both opt-ins are present."""
+    if env.get("DOSSIER_INTEGRATION") != "1":
+        return "set DOSSIER_INTEGRATION=1 (and DOSSIER_URL) to run against a live Dossier"
+    if not env.get("DOSSIER_URL"):
+        return "set DOSSIER_URL to a live Dossier to run the integration suite"
+    return None
+
+
+_SKIP_REASON = integration_skip_reason(os.environ)
+
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(
-        os.environ.get("DOSSIER_INTEGRATION") != "1",
-        reason="set DOSSIER_INTEGRATION=1 (and DOSSIER_URL) to run against a live Dossier",
-    ),
+    pytest.mark.skipif(_SKIP_REASON is not None, reason=_SKIP_REASON or ""),
 ]
 
 
