@@ -1,5 +1,10 @@
-import { fileURLToPath } from "node:url";
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import {
+  expectMinTouchTarget,
+  expectNoHorizontalScroll,
+  expectNoSeriousAxe,
+  screenshot,
+} from "@jakeperalta7/ui-components/tooling/playwright.mjs";
+import { expect, type Page, test } from "@playwright/test";
 
 /**
  * 320px responsive verification (T74-DO): primary pages must not scroll
@@ -431,49 +436,11 @@ async function mockApi(page: Page) {
   });
 }
 
-async function expectNoPageHorizontalScroll(page: Page) {
-  const metrics = await page.evaluate(() => ({
-    scrollWidth: document.documentElement.scrollWidth,
-    innerWidth: window.innerWidth,
-  }));
-  expect(
-    metrics.scrollWidth,
-    `scrollWidth ${metrics.scrollWidth} <= innerWidth ${metrics.innerWidth}`,
-  ).toBeLessThanOrEqual(metrics.innerWidth);
-}
-
-async function expectMinHeight44(locator: Locator, label: string) {
-  const box = await locator.boundingBox();
-  expect(box, `${label} has a bounding box`).not.toBeNull();
-  expect(box?.height ?? 0, `${label} height ${box?.height}`).toBeGreaterThanOrEqual(44);
-}
-
-const axePath = fileURLToPath(new URL("../node_modules/axe-core/axe.min.js", import.meta.url));
-interface AxeViolation {
-  id: string;
-  impact: string | null;
-  nodes: unknown[];
-}
-async function expectNoSeriousAxe(page: Page) {
-  await page.addScriptTag({ path: axePath });
-  const violations = await page.evaluate(async () => {
-    const axe = (
-      window as Window & {
-        axe?: { run: (ctx: Document, opts: object) => Promise<{ violations: AxeViolation[] }> };
-      }
-    ).axe;
-    if (!axe) throw new Error("axe not injected");
-    const result = await axe.run(document, { resultTypes: ["violations"] });
-    return result.violations
-      .filter((v) => v.impact === "serious" || v.impact === "critical")
-      .map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length }));
-  });
-  expect(violations, JSON.stringify(violations)).toEqual([]);
-}
-
-async function shot(page: Page, name: string) {
-  await page.screenshot({ path: `test-results/320/${name}.png`, fullPage: true });
-}
+// Shared helpers from ui-components' tooling/playwright.mjs:
+// expectNoHorizontalScroll (documentElement.clientWidth, stricter than the
+// former window.innerWidth check), expectMinTouchTarget (44px),
+// expectNoSeriousAxe (serious/critical; Dossier needs no axe exclusions) and
+// screenshot (test-results/320, full page).
 
 test.beforeEach(async ({ page }) => {
   await mockApi(page);
@@ -484,8 +451,8 @@ test("dashboard: no h-scroll at 320, recent episodes reachable", async ({ page }
   await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
   await expect(page.getByText("Recent episodes")).toBeVisible();
   await expect(page.getByRole("link", { name: /Pilot/ }).first()).toBeVisible();
-  await expectNoPageHorizontalScroll(page);
-  if (testInfo.project.name === "chromium-mobile-320") await shot(page, "dashboard-320");
+  await expectNoHorizontalScroll(page);
+  if (testInfo.project.name === "chromium-mobile-320") await screenshot(page, "dashboard-320");
 });
 
 test("login: auth-enabled sign-in screen fits 320 and meets touch target", async ({
@@ -508,10 +475,10 @@ test("login: auth-enabled sign-in screen fits 320 and meets touch target", async
   const link = page.getByRole("link", { name: "Continue with single sign-on" });
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("href", "/api/auth/oidc/login?next=%2Fshows");
-  await expectMinHeight44(link, "Continue with single sign-on");
-  await expectNoPageHorizontalScroll(page);
+  await expectMinTouchTarget(link, { label: "Continue with single sign-on" });
+  await expectNoHorizontalScroll(page);
   if (testInfo.project.name === "chromium-mobile-320") {
-    await shot(page, "login-320");
+    await screenshot(page, "login-320");
     await expectNoSeriousAxe(page);
   }
 });
@@ -520,10 +487,12 @@ test("shows: grid stacks at 320, New show meets touch target", async ({ page }, 
   await page.goto("/ui/shows");
   await expect(page.getByRole("heading", { name: "Shows" })).toBeVisible();
   await expect(page.getByRole("link", { name: /Late Night/ })).toBeVisible();
-  await expectMinHeight44(page.getByRole("button", { name: "New show" }).first(), "New show");
-  await expectNoPageHorizontalScroll(page);
+  await expectMinTouchTarget(page.getByRole("button", { name: "New show" }).first(), {
+    label: "New show",
+  });
+  await expectNoHorizontalScroll(page);
   if (testInfo.project.name === "chromium-mobile-320") {
-    await shot(page, "shows-320");
+    await screenshot(page, "shows-320");
     await expectNoSeriousAxe(page);
   }
 });
@@ -532,16 +501,16 @@ test("show detail: episode rows reachable, no h-scroll at 320", async ({ page },
   await page.goto(`/ui/shows/${SHOW_ID}`);
   await expect(page.getByRole("heading", { name: "Late Night" })).toBeVisible();
   await expect(page.getByRole("link", { name: /Pilot/ })).toBeVisible();
-  await expectNoPageHorizontalScroll(page);
-  if (testInfo.project.name === "chromium-mobile-320") await shot(page, "show-320");
+  await expectNoHorizontalScroll(page);
+  if (testInfo.project.name === "chromium-mobile-320") await screenshot(page, "show-320");
 });
 
 test("people: roster rows reachable, no h-scroll at 320", async ({ page }, testInfo) => {
   await page.goto(`/ui/shows/${SHOW_ID}/people`);
   await expect(page.getByRole("heading", { name: "People" })).toBeVisible();
   await expect(page.getByText("Moran").first()).toBeVisible();
-  await expectNoPageHorizontalScroll(page);
-  if (testInfo.project.name === "chromium-mobile-320") await shot(page, "people-320");
+  await expectNoHorizontalScroll(page);
+  if (testInfo.project.name === "chromium-mobile-320") await screenshot(page, "people-320");
 });
 
 test("episode: stats cards at 320, table at desktop, no h-scroll", async ({ page }, testInfo) => {
@@ -556,15 +525,15 @@ test("episode: stats cards at 320, table at desktop, no h-scroll", async ({ page
   } else {
     await expect(page.locator("table")).toBeVisible();
   }
-  await expectNoPageHorizontalScroll(page);
-  if (is320) await shot(page, "episode-320");
+  await expectNoHorizontalScroll(page);
+  if (is320) await screenshot(page, "episode-320");
 });
 
 test("mapping: review shell renders stacked, no h-scroll at 320", async ({ page }, testInfo) => {
   await page.goto(`/ui/episodes/${EPISODE_ID}/mapping`);
   await expect(page.getByRole("heading", { name: "Identity review" })).toBeVisible();
-  await expectNoPageHorizontalScroll(page);
-  if (testInfo.project.name === "chromium-mobile-320") await shot(page, "mapping-320");
+  await expectNoHorizontalScroll(page);
+  if (testInfo.project.name === "chromium-mobile-320") await screenshot(page, "mapping-320");
 });
 
 test("jobs: filters, toggle and Cancel meet touch target, no h-scroll", async ({
@@ -572,15 +541,18 @@ test("jobs: filters, toggle and Cancel meet touch target, no h-scroll", async ({
 }, testInfo) => {
   await page.goto("/ui/jobs");
   await expect(page.getByRole("heading", { name: "Jobs" })).toBeVisible();
-  await expectMinHeight44(page.getByRole("button", { name: "Running" }), "Running filter");
-  await expectMinHeight44(
-    page.getByRole("button", { name: /created/ }).first(),
-    "Job expand toggle",
-  );
-  await expectMinHeight44(page.getByRole("button", { name: /Cancel/ }).first(), "Cancel job");
-  await expectNoPageHorizontalScroll(page);
+  await expectMinTouchTarget(page.getByRole("button", { name: "Running" }), {
+    label: "Running filter",
+  });
+  await expectMinTouchTarget(page.getByRole("button", { name: /created/ }).first(), {
+    label: "Job expand toggle",
+  });
+  await expectMinTouchTarget(page.getByRole("button", { name: /Cancel/ }).first(), {
+    label: "Cancel job",
+  });
+  await expectNoHorizontalScroll(page);
   if (testInfo.project.name === "chromium-mobile-320") {
-    await shot(page, "jobs-320");
+    await screenshot(page, "jobs-320");
     await expectNoSeriousAxe(page);
   }
 });
@@ -589,12 +561,14 @@ test("models: cards at 320, table at desktop, keyboard expands", async ({ page }
   const is320 = testInfo.project.name === "chromium-mobile-320";
   await page.goto("/ui/models");
   await expect(page.getByRole("heading", { name: "Models" }).first()).toBeVisible();
-  await expectMinHeight44(page.getByRole("button", { name: "New run" }).first(), "New run");
+  await expectMinTouchTarget(page.getByRole("button", { name: "New run" }).first(), {
+    label: "New run",
+  });
   if (is320) {
     await expect(page.locator("table")).toBeHidden();
     const toggle = page.getByRole("button", { name: /voice-base/ }).first();
     await expect(toggle).toBeVisible();
-    await expectMinHeight44(toggle, "Model card toggle");
+    await expectMinTouchTarget(toggle, { label: "Model card toggle" });
     await toggle.focus();
     await expect(toggle).toBeFocused();
     await page.keyboard.press("Enter");
@@ -604,11 +578,11 @@ test("models: cards at 320, table at desktop, keyboard expands", async ({ page }
         .filter({ hasText: "voice-base" })
         .getByText(/Artifact models/),
     ).toBeVisible();
-    await shot(page, "models-320");
+    await screenshot(page, "models-320");
   } else {
     await expect(page.locator("table")).toBeVisible();
   }
-  await expectNoPageHorizontalScroll(page);
+  await expectNoHorizontalScroll(page);
   if (is320) await expectNoSeriousAxe(page);
 });
 
@@ -616,9 +590,9 @@ test("settings: configured view renders, no h-scroll at 320", async ({ page }, t
   await page.goto("/ui/settings");
   await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
   await expect(page.getByRole("heading", { level: 2, name: "Storage" })).toBeVisible();
-  await expectNoPageHorizontalScroll(page);
+  await expectNoHorizontalScroll(page);
   if (testInfo.project.name === "chromium-mobile-320") {
-    await shot(page, "settings-320");
+    await screenshot(page, "settings-320");
     await expectNoSeriousAxe(page);
   }
 });
@@ -649,9 +623,9 @@ test("setup: standalone first-run page fits 320", async ({ page }, testInfo) => 
   await expect(page.getByRole("heading", { level: 1, name: "First-run setup" })).toBeVisible();
   await expect(page.getByRole("heading", { level: 2, name: "S3 object storage" })).toBeVisible();
   await expect(page.getByLabel("Setup token")).toBeVisible();
-  await expectNoPageHorizontalScroll(page);
+  await expectNoHorizontalScroll(page);
   if (testInfo.project.name === "chromium-mobile-320") {
-    await shot(page, "setup-320");
+    await screenshot(page, "setup-320");
     await expectNoSeriousAxe(page);
   }
 });

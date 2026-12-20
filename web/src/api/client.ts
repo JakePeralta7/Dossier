@@ -8,10 +8,11 @@ import {
   type RetryDecision,
   TimeoutError,
 } from "@jakeperalta7/ui-components/lib/http";
+import type { ApiPath } from "@jakeperalta7/ui-components/lib/openapi";
 import type { AnalysisJobKind } from "../core/jobKinds";
 import { getCsrfToken, setCsrfToken } from "./csrf";
 import { errorMessage } from "./errors";
-import type { ApiPath } from "./paths";
+import type { paths } from "./schema";
 import type {
   ApiErrorBody,
   AuthSession,
@@ -184,7 +185,7 @@ async function retryAfterCsrfRefresh(context: RetryContext): Promise<RetryDecisi
   return { ...context.init, headers };
 }
 
-async function request<T>(path: ApiPath, init: ClientRequestInit = {}): Promise<T> {
+async function request<T>(path: ApiPath<paths>, init: ClientRequestInit = {}): Promise<T> {
   const { timeout = API_FETCH_TIMEOUT_MS, signal, skipCsrfRetry = false, ...rest } = init;
   const method = (rest.method ?? "GET").toUpperCase();
   const csrfToken = CSRF_METHODS.has(method) ? getCsrfToken() : null;
@@ -220,7 +221,7 @@ async function request<T>(path: ApiPath, init: ClientRequestInit = {}): Promise<
   }
 }
 
-function jsonRequest<T>(path: ApiPath, method: string, body: unknown): Promise<T> {
+function jsonRequest<T>(path: ApiPath<paths>, method: string, body: unknown): Promise<T> {
   return request<T>(path, {
     method,
     headers: { "Content-Type": "application/json" },
@@ -320,7 +321,7 @@ function isReadyBody(body: unknown): body is Ready {
 }
 
 function setupRequest<T>(
-  path: ApiPath,
+  path: ApiPath<paths>,
   token: string,
   body: unknown,
   timeout?: number,
@@ -475,7 +476,7 @@ export const api = {
       signal,
     }),
 
-  mediaUrl: (episodeId: string, sourceId: string): ApiPath =>
+  mediaUrl: (episodeId: string, sourceId: string): ApiPath<paths> =>
     `/api/episodes/${episodeId}/media/${sourceId}`,
 
   listTracks: (episodeId: string, limit = 500, offset = 0, signal?: AbortSignal) =>
@@ -549,7 +550,7 @@ export const api = {
     }
     return turns;
   },
-  faceThumbUrl: (trackId: string): ApiPath => `/api/face-tracks/${trackId}/thumb`,
+  faceThumbUrl: (trackId: string): ApiPath<paths> => `/api/face-tracks/${trackId}/thumb`,
   listFaceClusters: (episodeId: string, signal?: AbortSignal) =>
     request<FaceClusters>(`/api/episodes/${episodeId}/face-clusters`, { signal }),
   assignFaceCluster: (episodeId: string, clusterKey: string, input: FaceClusterAssignInput) =>
@@ -605,7 +606,7 @@ export const api = {
     ),
   getTranscript: (episodeId: string, signal?: AbortSignal) =>
     request<Transcript>(`/api/episodes/${episodeId}/transcript`, { signal }),
-  captionsUrl: (episodeId: string): ApiPath => `/api/episodes/${episodeId}/captions.srt`,
+  captionsUrl: (episodeId: string): ApiPath<paths> => `/api/episodes/${episodeId}/captions.srt`,
 
   listPeople: (showId: string, search = "", limit = 500, signal?: AbortSignal) => {
     const query = new URLSearchParams({ show_id: showId, limit: String(limit) });
@@ -736,9 +737,9 @@ export const api = {
     request<Resource>(`/api/shows/${showId}/resources/${resourceId}/restore`, {
       method: "POST",
     }),
-  resourceFileUrl: (showId: string, resourceId: string): ApiPath =>
+  resourceFileUrl: (showId: string, resourceId: string): ApiPath<paths> =>
     `/api/shows/${showId}/resources/${resourceId}/file`,
-  resourceThumbUrl: (showId: string, resourceId: string): ApiPath =>
+  resourceThumbUrl: (showId: string, resourceId: string): ApiPath<paths> =>
     `/api/shows/${showId}/resources/${resourceId}/thumb`,
 
   listJobs: (

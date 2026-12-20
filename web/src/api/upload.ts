@@ -1,12 +1,13 @@
 import { ApiError, parseApiErrorBody } from "@jakeperalta7/ui-components/lib/http";
+import type { ApiPath } from "@jakeperalta7/ui-components/lib/openapi";
 import { getCsrfToken } from "./csrf";
 import { errorMessage } from "./errors";
-import type { ApiPath } from "./paths";
+import type { paths } from "./schema";
 import { notifyUnauthorized } from "./unauthorized";
 
 export interface UploadRequest {
   /** Same-origin API path; never a host path. */
-  path: ApiPath;
+  path: ApiPath<paths>;
   form: FormData;
   method?: "POST" | "PATCH";
   /** Upload percentage (0–100), fired only when the browser reports a total. */
