@@ -71,6 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Backend: the SPA CSP `connect-src` Host predicate now comes from the
+  exact-pinned `quoin-net==0.1.0` package (`host_header_is_safe`) instead
+  of a local regex; the emitted policy is unchanged.
 - Web build: `@jakeperalta7/ui-components` bumped to `1.0.3`; the Vite
   tooling relative-import workaround is dropped now that the published
   tooling is JS-only.
