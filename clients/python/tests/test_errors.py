@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 
@@ -19,6 +20,7 @@ from dossier_client.errors import (
     ServerError,
     UnsupportedMediaTypeError,
     ValidationFailedError,
+    _retry_after,
     error_from_response,
 )
 
@@ -135,6 +137,20 @@ def test_retry_after_is_parsed(value: str) -> None:
     )
     assert isinstance(error, RateLimitedError)
     assert error.retry_after == float(value)
+
+
+def test_retry_after_accepts_an_http_date() -> None:
+    now = datetime(2015, 10, 21, 7, 27, 30, tzinfo=UTC)
+    seconds = _retry_after(
+        {"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"},
+        now=now,
+    )
+    assert seconds == 30.0
+
+
+def test_retry_after_ignores_a_past_http_date() -> None:
+    now = datetime(2015, 10, 21, 7, 29, 0, tzinfo=UTC)
+    assert _retry_after({"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}, now=now) is None
 
 
 @pytest.mark.parametrize("value", ["soon", "-1", "nan", "inf"])

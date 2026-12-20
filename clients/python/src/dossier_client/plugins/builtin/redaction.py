@@ -26,6 +26,11 @@ _TOKEN_KEY_RE = (
 )
 
 _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # URL userinfo (user:password@host) before any token-shape rule.
+    (
+        re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@]+)@"),
+        rf"\1{REDACTED}@",
+    ),
     (
         re.compile(r"(?i)\b(proxy-authorization|authorization)\s*[:=]\s*[^\r\n]+"),
         rf"\1: {REDACTED}",

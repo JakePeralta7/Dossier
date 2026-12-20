@@ -252,6 +252,21 @@ def test_transport_types_are_frozen_and_slotted(
     assert not hasattr(instance, "__dict__")
 
 
+def test_prepared_request_repr_hides_header_values_and_url_secrets() -> None:
+    request = make_request(
+        url="https://user:super-secret@dossier.example.com/api/v1/shows?token=dos_SECRET12345678",
+        headers={
+            "Authorization": "Bearer dos_SECRET12345678",
+            "Accept": "application/json",
+        },
+    )
+    text = repr(request)
+    assert "dos_SECRET12345678" not in text
+    assert "super-secret" not in text
+    assert "Authorization" in text
+    assert "Accept" in text
+
+
 def test_fake_transport_records_requests_and_replays_scripted_outcomes() -> None:
     first = make_response(200, {"ok": True}, headers={"X-Request-ID": "req-1"})
     transport = FakeTransport([first, RuntimeError("boom")])

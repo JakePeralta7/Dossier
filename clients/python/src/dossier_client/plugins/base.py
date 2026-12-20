@@ -530,13 +530,25 @@ class PluginChain:
             self._invoke(plugin, "after_success", ctx)
 
     def on_error(self, ctx: ErrorContext) -> None:
-        """Run error hooks in reverse order; never raises."""
+        """Run error hooks in reverse order; never raises or replaces the error.
+
+        A plugin that raises from `on_error` (including a typed
+        `DossierClientError` such as the read-only guard's
+        `PermissionDeniedError`) only gets a note attached to the original
+        error: `ErrorContext` deliberately has no way to clear or replace it.
+        """
         for plugin in reversed(self._plugins):
             try:
                 self._invoke(plugin, "on_error", ctx)
-            except PluginError as exc:
+            except DossierClientError as exc:
+                # Keep the message out of the note: it is not redacted here.
                 ctx.error.add_note(
-                    f"plugin {exc.plugin_id!r} failed during on_error: {exc.message}"
+                    f"plugin {getattr(exc, 'plugin_id', None) or plugin.id!r}"
+                    f" failed during on_error ({type(exc).__name__})"
+                )
+            except Exception as exc:  # noqa: BLE001 - on_error never raises
+                ctx.error.add_note(
+                    f"plugin {plugin.id!r} failed during on_error ({type(exc).__name__})"
                 )
 
     def _request_order(self) -> tuple[Plugin, ...]:

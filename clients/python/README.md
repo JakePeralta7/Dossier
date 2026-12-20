@@ -46,11 +46,11 @@ from dossier_client import DossierClient
 
 with DossierClient("https://dossier.example.com", SecretStr("dos_fake_token")) as client:
     shows = client.shows.list(limit=20)  # OperationResult, data is a Page
-    for show in shows.page.items:
+    for show in shows.data.items:
         print(show.name)
 
     detail = client.shows.get("0190f2c0-0000-7000-8000-000000000001")
-    print(detail.data.title)
+    print(detail.data.name)
 ```
 
 Every operation is also reachable through

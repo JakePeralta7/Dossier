@@ -14,10 +14,11 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from types import TracebackType
+from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 
-from .errors import ConfigurationError, TransportError
+from .errors import ConfigurationError, PermissionDeniedError, TransportError
 from .executor import AsyncExecutor, OperationResult, SyncExecutor
 from .operations import default_registry
 from .paths import validate_relative_api_path
@@ -29,7 +30,7 @@ from .plugins.builtin import (
     RedactionPlugin,
     UrlGuardPlugin,
 )
-from .registry import OperationRegistry
+from .registry import SAFE_METHODS, OperationRegistry
 from .resources import (
     EpisodesResource,
     ExportsResource,
@@ -79,7 +80,7 @@ def _build_chain(
     allow_private_network: bool,
     resolver: Callable[[str], Iterable[str]] | None,
     read_only: bool,
-) -> tuple[PluginChain, UrlGuardPlugin]:
+) -> tuple[PluginChain, UrlGuardPlugin, RedactionPlugin]:
     """Merge caller plugins with the built-in defaults and validate the chain.
 
     Protected defaults (URL guard, bearer auth, read-only guard) can never be
@@ -92,10 +93,11 @@ def _build_chain(
         allow_private_network=allow_private_network,
         resolver=resolver,
     )
+    redaction = RedactionPlugin(secrets=[token] if token is not None else ())
     defaults: list[Plugin] = [
         guard,
         CorrelationPlugin(),
-        RedactionPlugin(secrets=[token] if token is not None else ()),
+        redaction,
         ReadOnlyGuardPlugin(read_only),
     ]
     if token is not None:
@@ -106,10 +108,93 @@ def _build_chain(
         *(plugin for plugin in defaults if plugin.protected or plugin.id not in provided_ids),
         *provided,
     )
-    return PluginChain.build(merged, required=frozenset({"url_guard"})), guard
+    return PluginChain.build(merged, required=frozenset({"url_guard"})), guard, redaction
 
 
-class DossierClient:
+class _RawRequestSupport:
+    """Raw-request preparation shared by the sync and async facades.
+
+    Both facades must apply exactly the same method/header/content checks, path
+    policy, origin guard, bearer rule, timeout and error redaction. Keeping the
+    code here means a future security fix cannot land in only one of them.
+    """
+
+    _base_url: str
+    _default_timeout: Timeout
+    _guard: UrlGuardPlugin
+    _read_only: bool
+    _redactor: RedactionPlugin
+    _token: SecretStr | None
+
+    def _prepare_raw(
+        self,
+        method: str,
+        path: str,
+        *,
+        query: Mapping[str, QueryValue] | None,
+        content: bytes | None,
+        headers: Mapping[str, str] | None,
+        timeout: Timeout | None,
+    ) -> PreparedRequest:
+        normalized = method.upper().strip()
+        if normalized not in _RAW_METHODS:
+            raise ConfigurationError(f"unsupported raw HTTP method: {method!r}")
+        if self._read_only and normalized not in SAFE_METHODS:
+            raise PermissionDeniedError(
+                f"read-only mode blocks raw {normalized} requests",
+                code="read_only_violation",
+            )
+        try:
+            validated_path = validate_relative_api_path(path)
+        except ConfigurationError as exc:
+            # The path may carry a token: never let it reach the caller raw.
+            raise ConfigurationError(self._redactor.redact(str(exc))) from None
+        for name in headers or {}:
+            if name.lower() in _RESERVED_HEADERS:
+                raise ConfigurationError(f"raw request header {name!r} is reserved")
+        if content is not None and not isinstance(content, bytes):
+            raise ConfigurationError("raw request content must be bytes or None")
+        origin = self._base_url.split("/api/", 1)[0]
+        url = origin + validated_path
+        query_string = _encode_query(query)
+        if query_string:
+            url = f"{url}?{query_string}"
+        try:
+            self._guard.validate_url(url)
+        except ConfigurationError as exc:
+            raise ConfigurationError(self._redactor.redact(str(exc))) from None
+        # Raw requests are the binary/download escape hatch: do not negotiate
+        # JSON by default (a JSON-only Accept can turn a download into a 406).
+        final_headers = {"Accept": "*/*"}
+        final_headers.update(headers or {})
+        if self._token is not None:
+            final_headers["Authorization"] = f"Bearer {self._token.get_secret_value()}"
+        return PreparedRequest(
+            method=normalized,
+            url=url,
+            headers=final_headers,
+            content=content,
+            timeout=timeout if timeout is not None else self._default_timeout,
+        )
+
+    def _raw_transport_error(self, prepared: PreparedRequest, exc: Exception) -> TransportError:
+        """A secret-free TransportError for a raw request that got no response."""
+        parts = urlsplit(prepared.url)
+        # The query string can carry signed values; keep it out of the message
+        # entirely. The URL guard already rejected userinfo.
+        display = f"{parts.scheme}://{parts.netloc}{parts.path}"
+        message = self._redactor.redact(
+            f"{prepared.method} {display} failed before a response: {type(exc).__name__}: {exc}"
+        )
+        request_id = prepared.headers.get("X-Request-ID")
+        return TransportError(
+            message,
+            request_id=self._redactor.redact(request_id) if request_id else None,
+            retryable=True,
+        )
+
+
+class DossierClient(_RawRequestSupport):
     """Synchronous Dossier public API client.
 
     ``allow_insecure_http`` is only for an explicit operator opt-in (plain http
@@ -138,7 +223,8 @@ class DossierClient:
         self._registry.validate()
         self._transport = transport if transport is not None else HttpxSyncTransport()
         self._default_timeout = timeout if timeout is not None else DEFAULT_TIMEOUT
-        chain, self._guard = _build_chain(
+        self._read_only = read_only
+        chain, self._guard, self._redactor = _build_chain(
             self._base_url,
             self._token,
             plugins,
@@ -260,48 +346,7 @@ class DossierClient:
         try:
             return self._transport.send(prepared)
         except Exception as exc:
-            raise TransportError(
-                f"{prepared.method} {path} failed before a response: {type(exc).__name__}: {exc}",
-                request_id=prepared.headers.get("X-Request-ID"),
-                retryable=True,
-            ) from exc
-
-    def _prepare_raw(
-        self,
-        method: str,
-        path: str,
-        *,
-        query: Mapping[str, QueryValue] | None,
-        content: bytes | None,
-        headers: Mapping[str, str] | None,
-        timeout: Timeout | None,
-    ) -> PreparedRequest:
-        normalized = method.upper().strip()
-        if normalized not in _RAW_METHODS:
-            raise ConfigurationError(f"unsupported raw HTTP method: {method!r}")
-        validated_path = validate_relative_api_path(path)
-        for name in headers or {}:
-            if name.lower() in _RESERVED_HEADERS:
-                raise ConfigurationError(f"raw request header {name!r} is reserved")
-        if content is not None and not isinstance(content, bytes):
-            raise ConfigurationError("raw request content must be bytes or None")
-        origin = self._base_url.split("/api/", 1)[0]
-        url = origin + validated_path
-        query_string = _encode_query(query)
-        if query_string:
-            url = f"{url}?{query_string}"
-        self._guard.validate_url(url)
-        final_headers = {"Accept": "application/json"}
-        final_headers.update(headers or {})
-        if self._token is not None:
-            final_headers["Authorization"] = f"Bearer {self._token.get_secret_value()}"
-        return PreparedRequest(
-            method=normalized,
-            url=url,
-            headers=final_headers,
-            content=content,
-            timeout=timeout if timeout is not None else self._default_timeout,
-        )
+            raise self._raw_transport_error(prepared, exc) from None
 
     def close(self) -> None:
         """Close the underlying transport."""
@@ -319,7 +364,7 @@ class DossierClient:
         self.close()
 
 
-class AsyncDossierClient:
+class AsyncDossierClient(_RawRequestSupport):
     """Asynchronous Dossier public API client mirroring :class:`DossierClient`.
 
     Typed resources are synchronous by nature; async consumers call
@@ -348,7 +393,8 @@ class AsyncDossierClient:
         self._registry.validate()
         self._transport = transport if transport is not None else HttpxAsyncTransport()
         self._default_timeout = timeout if timeout is not None else DEFAULT_TIMEOUT
-        chain, self._guard = _build_chain(
+        self._read_only = read_only
+        chain, self._guard, self._redactor = _build_chain(
             self._base_url,
             self._token,
             plugins,
@@ -402,40 +448,13 @@ class AsyncDossierClient:
         timeout: Timeout | None = None,
     ) -> RawResponse:
         """Async variant of :meth:`DossierClient.request_raw`."""
-        normalized = method.upper().strip()
-        if normalized not in _RAW_METHODS:
-            raise ConfigurationError(f"unsupported raw HTTP method: {method!r}")
-        validated_path = validate_relative_api_path(path)
-        for name in headers or {}:
-            if name.lower() in _RESERVED_HEADERS:
-                raise ConfigurationError(f"raw request header {name!r} is reserved")
-        if content is not None and not isinstance(content, bytes):
-            raise ConfigurationError("raw request content must be bytes or None")
-        origin = self._base_url.split("/api/", 1)[0]
-        url = origin + validated_path
-        query_string = _encode_query(query)
-        if query_string:
-            url = f"{url}?{query_string}"
-        self._guard.validate_url(url)
-        final_headers = {"Accept": "application/json"}
-        final_headers.update(headers or {})
-        if self._token is not None:
-            final_headers["Authorization"] = f"Bearer {self._token.get_secret_value()}"
-        prepared = PreparedRequest(
-            method=normalized,
-            url=url,
-            headers=final_headers,
-            content=content,
-            timeout=timeout if timeout is not None else self._default_timeout,
+        prepared = self._prepare_raw(
+            method, path, query=query, content=content, headers=headers, timeout=timeout
         )
         try:
             return await self._transport.send(prepared)
         except Exception as exc:
-            raise TransportError(
-                f"{prepared.method} {path} failed before a response: {type(exc).__name__}: {exc}",
-                request_id=prepared.headers.get("X-Request-ID"),
-                retryable=True,
-            ) from exc
+            raise self._raw_transport_error(prepared, exc) from None
 
     async def aclose(self) -> None:
         """Close the underlying async transport."""

@@ -21,6 +21,7 @@ validates it.
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import sys
 from collections.abc import Iterable, Iterator, Sequence
@@ -29,6 +30,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from .errors import ConfigurationError
+from .transport import MAX_TIMEOUT_SECONDS
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -229,8 +231,20 @@ class OperationRegistry:
             if operation.api_version not in API_VERSIONS:
                 problems.append(f"{label}: unknown api_version {operation.api_version!r}")
 
-            if operation.timeout_seconds is not None and operation.timeout_seconds <= 0:
-                problems.append(f"{label}: timeout_seconds must be positive")
+            if operation.timeout_seconds is not None:
+                timeout = operation.timeout_seconds
+                if (
+                    isinstance(timeout, bool)
+                    or not isinstance(timeout, (int, float))
+                    or not math.isfinite(timeout)
+                    or timeout <= 0
+                ):
+                    problems.append(f"{label}: timeout_seconds must be a finite positive number")
+                elif timeout > MAX_TIMEOUT_SECONDS:
+                    problems.append(
+                        f"{label}: timeout_seconds must be <= {MAX_TIMEOUT_SECONDS},"
+                        f" got {timeout!r}"
+                    )
 
             if (
                 operation.retry_safe

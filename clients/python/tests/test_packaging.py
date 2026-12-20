@@ -9,6 +9,8 @@ import tomllib
 import zipfile
 from pathlib import Path
 
+import pytest
+
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = PROJECT_DIR.parents[1]
 PYPROJECT = tomllib.loads((PROJECT_DIR / "pyproject.toml").read_text(encoding="utf-8"))
@@ -61,6 +63,15 @@ def test_ci_runs_the_client_gates() -> None:
 def test_dependabot_tracks_the_client_project() -> None:
     dependabot = (REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
     assert "directory: /clients/python" in dependabot
+
+
+def test_root_pytest_discovery_stays_out_of_the_client_tree() -> None:
+    root = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    options = root["tool"]["pytest"]["ini_options"]
+    # The backend job runs plain `pytest` from the repository root: testpaths
+    # must keep it inside the server suite, never the independent client.
+    assert options["testpaths"] == ["tests"]
+    assert all(not str(entry).startswith("clients") for entry in options["testpaths"])
 
 
 # -- wheel inspection -------------------------------------------------------
@@ -125,10 +136,20 @@ def test_forbidden_entries_are_reported(tmp_path: Path) -> None:
     assert any("uv.lock" in problem for problem in problems)
 
 
-def test_missing_files_are_reported(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "missing",
+    ["dossier_client/py.typed", "dossier_client/resources/catalog.py"],
+)
+def test_missing_files_are_reported(tmp_path: Path, missing: str) -> None:
     checker = load_script("check_wheel")
-    problems = checker.check_wheel(build_wheel(tmp_path, missing=("dossier_client/py.typed",)))
+    problems = checker.check_wheel(build_wheel(tmp_path, missing=(missing,)))
     assert any("missing required files" in problem for problem in problems)
+
+
+def test_unexpected_package_files_are_reported(tmp_path: Path) -> None:
+    checker = load_script("check_wheel")
+    problems = checker.check_wheel(build_wheel(tmp_path, extra=("dossier_client/stray.py",)))
+    assert any("unexpected package files" in problem for problem in problems)
 
 
 def test_metadata_drift_is_reported(tmp_path: Path) -> None:

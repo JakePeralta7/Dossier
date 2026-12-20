@@ -124,6 +124,20 @@ def test_response_kind_drift_fails() -> None:
     assert any("response kind" in failure for failure in report.failures)
 
 
+def test_request_model_identity_drift_fails() -> None:
+    from dossier_client.models import EpisodeIngest
+
+    operations = [
+        replace(op, request_model=EpisodeIngest) if op.id == "exports_show_pensieve" else op
+        for op in default_registry()
+    ]
+    report = contract_check.check_contract(OperationRegistry(operations), SNAPSHOT)
+    assert any(
+        "exports_show_pensieve" in failure and "request model" in failure
+        for failure in report.failures
+    )
+
+
 def test_operation_id_drift_fails() -> None:
     operations = [
         replace(op, id="renamed_operation") if op.id == "shows_list" else op

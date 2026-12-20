@@ -20,6 +20,9 @@ only supported runtime. See `docs/architecture.md` for the full design and
   never imported by `app/` (enforced by `.importlinter`).
 - `web/` — React 19 + Vite SPA (`web/src`); codegen workspace in
   `web/codegen` turns the exported OpenAPI into `web/src/api/schema.d.ts`.
+- `clients/python/` — the independent `dossier-client` uv project (own
+  `pyproject.toml`, `uv.lock`, `.venv` and CI job; never a uv workspace
+  member). See `clients/python/AGENTS.md`.
 - `migrations/` — Alembic environment and revisions (sync, DDL role).
 - `docker/` — API, worker, training and FilmCraft Dockerfiles
   (`api.Dockerfile`, `worker.Dockerfile`, `train.Dockerfile`,

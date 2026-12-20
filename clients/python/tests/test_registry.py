@@ -286,6 +286,15 @@ def test_validate_fails_on_non_positive_timeout() -> None:
     assert_invalid(OperationRegistry((make_operation(timeout_seconds=0),)), "timeout_seconds")
 
 
+def test_validate_fails_on_timeout_above_the_transport_ceiling() -> None:
+    from dossier_client.transport import MAX_TIMEOUT_SECONDS
+
+    assert_invalid(
+        OperationRegistry((make_operation(timeout_seconds=MAX_TIMEOUT_SECONDS + 1),)),
+        "timeout_seconds",
+    )
+
+
 def test_validate_fails_on_retry_safe_write_without_reason() -> None:
     registry = OperationRegistry(
         (make_operation(method="DELETE", required_scope=Scope.WRITE, retry_safe=True),)

@@ -94,6 +94,21 @@ class PreparedRequest:
     content: bytes | None
     timeout: Timeout
 
+    def __repr__(self) -> str:
+        """A debug-safe view: header names only, no credential values."""
+        parts = urlsplit(self.url)
+        # Drop any userinfo (user:password@) before showing the URL.
+        netloc = parts.netloc.rsplit("@", 1)[-1]
+        display = f"{parts.scheme}://{netloc}{parts.path}"
+        if parts.query:
+            display += "?<query omitted>"
+        header_names = tuple(sorted(self.headers))
+        content = "None" if self.content is None else f"<{len(self.content)} bytes>"
+        return (
+            f"{type(self).__name__}(method={self.method!r}, url={display!r},"
+            f" headers={header_names!r}, content={content}, timeout={self.timeout!r})"
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class RawResponse:

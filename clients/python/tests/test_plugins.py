@@ -110,6 +110,7 @@ def test_correlation_plugin_prefers_the_context_request_id() -> None:
         ("Cookie: dossier_session=deadbeef", "deadbeef"),
         ("refresh_token=abcd1234", "abcd1234"),
         ("ghp_0123456789abcdefghij", "ghp_0123456789abcdefghij"),
+        ("see https://user:hunter2@example.com/x", "hunter2"),
     ],
 )
 def test_redaction_removes_token_shapes(text: str, secret_fragment: str) -> None:
@@ -325,3 +326,28 @@ def test_typed_plugin_errors_propagate_unchanged() -> None:
     with pytest.raises(PermissionDeniedError) as excinfo:
         PluginChain.build((Guarded(),)).before_request(context())
     assert excinfo.value.code == "read_only_violation"
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [PermissionDeniedError("replacement", code="read_only_violation"), RuntimeError("replacement")],
+)
+def test_on_error_never_replaces_the_original_error(replacement: Exception) -> None:
+    class FailingOnError(Plugin):
+        id = "failing_on_error"
+
+        def on_error(self, ctx: ErrorContext) -> None:
+            raise replacement
+
+    original = NotFoundError("original failure")
+    ctx = ErrorContext(
+        operation=OperationView(make_operation()),
+        error=original,
+        request_id=None,
+        attempts=1,
+        duration_ms=1.0,
+        issues=[],
+    )
+    PluginChain.build((FailingOnError(),)).on_error(ctx)
+    assert ctx.error is original
+    assert any("failed during on_error" in note for note in getattr(original, "__notes__", []))

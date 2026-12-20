@@ -128,11 +128,25 @@ def check_contract(
         _check_response(operation, document, schema_index, report)
         _check_model(operation.id, "request", operation.request_model, schema_index, report)
         _check_model(operation.id, "response", operation.response_model, schema_index, report)
-        if operation.request_model is None and _request_schema_ref(document) is not None:
+        request_ref = _request_schema_ref(document)
+        if operation.request_model is None and request_ref is not None:
             report.failures.append(
                 f"{operation.id}: the contract declares a request body but the operation"
                 " declares no request model"
             )
+        elif operation.request_model is not None and request_ref is None:
+            report.failures.append(
+                f"{operation.id}: the operation declares request model"
+                f" {operation.request_model.__name__} but the contract has no JSON request body"
+            )
+        elif operation.request_model is not None and request_ref is not None:
+            # Presence alone is not enough: a swapped request model keeps the
+            # same generated-model shape but sends the wrong payload.
+            if _normalize(operation.request_model.__name__) != _normalize(request_ref):
+                report.failures.append(
+                    f"{operation.id}: request model {operation.request_model.__name__} does not"
+                    f" match the contract schema {request_ref}"
+                )
 
     for operation_id in sorted(contract_ids - set(registry.ids()) - set(exclusions)):
         report.failures.append(

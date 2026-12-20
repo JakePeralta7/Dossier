@@ -21,31 +21,29 @@ from pathlib import Path
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 DIST_DIR = PROJECT_DIR / "dist"
+SRC_DIR = PROJECT_DIR / "src"
 PACKAGE = "dossier_client"
 
-#: Files the wheel must carry (the package surface consumers import).
-REQUIRED_FILES = frozenset(
-    {
-        f"{PACKAGE}/__init__.py",
-        f"{PACKAGE}/py.typed",
-        f"{PACKAGE}/_version.py",
-        f"{PACKAGE}/client.py",
-        f"{PACKAGE}/errors.py",
-        f"{PACKAGE}/executor.py",
-        f"{PACKAGE}/operations.py",
-        f"{PACKAGE}/pagination.py",
-        f"{PACKAGE}/paths.py",
-        f"{PACKAGE}/registry.py",
-        f"{PACKAGE}/retry.py",
-        f"{PACKAGE}/testing.py",
-        f"{PACKAGE}/transport.py",
-        f"{PACKAGE}/models/__init__.py",
-        f"{PACKAGE}/models/_generated.py",
-        f"{PACKAGE}/plugins/base.py",
-        f"{PACKAGE}/plugins/builtin/__init__.py",
-        f"{PACKAGE}/resources/__init__.py",
-    }
-)
+
+def _source_files() -> frozenset[str]:
+    """Every importable file in the package source tree (no caches).
+
+    The wheel must carry all of them: a hand-maintained spot check would
+    accept a wheel that is missing a deep module and cannot be imported.
+    """
+    files: set[str] = set()
+    for candidate in (SRC_DIR / PACKAGE).rglob("*"):
+        if not candidate.is_file():
+            continue
+        relative = candidate.relative_to(SRC_DIR)
+        if "__pycache__" in relative.parts or candidate.suffix in {".pyc", ".pyo"}:
+            continue
+        files.add(relative.as_posix())
+    return frozenset(files)
+
+
+#: Files the wheel must carry (derived from the source tree above).
+REQUIRED_FILES = _source_files()
 
 #: Path fragments that must never reach PyPI.
 FORBIDDEN_PARTS = frozenset(
@@ -85,6 +83,12 @@ def check_wheel(path: Path) -> list[str]:
         missing = sorted(REQUIRED_FILES - set(names))
         if missing:
             problems.append(f"wheel is missing required files: {missing}")
+        package_entries = {
+            name for name in names if name.startswith(f"{PACKAGE}/") and not name.endswith("/")
+        }
+        unexpected = sorted(package_entries - REQUIRED_FILES)
+        if unexpected:
+            problems.append(f"wheel has unexpected package files: {unexpected}")
         metadata_names = [name for name in names if name.endswith(".dist-info/METADATA")]
         if len(metadata_names) != 1:
             problems.append(f"expected one METADATA file, found {len(metadata_names)}")

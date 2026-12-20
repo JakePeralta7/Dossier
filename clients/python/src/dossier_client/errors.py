@@ -14,6 +14,8 @@ import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar
 
 __all__ = [
@@ -375,14 +377,23 @@ def _default_code(status: int) -> str:
     return DossierClientError.default_code
 
 
-def _retry_after(headers: Mapping[str, str]) -> float | None:
+def _retry_after(headers: Mapping[str, str], *, now: datetime | None = None) -> float | None:
+    """Parse a `Retry-After` header: delta-seconds or an RFC 9110 HTTP-date."""
     value = _header(headers, "retry-after")
     if value is None:
         return None
     try:
         seconds = float(value.strip())
     except ValueError:
-        return None
+        try:
+            when = parsedate_to_datetime(value.strip())
+        except TypeError, ValueError:
+            return None
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        seconds = (when - (now or datetime.now(UTC))).total_seconds()
     if not math.isfinite(seconds) or seconds < 0:
         return None
     return seconds
