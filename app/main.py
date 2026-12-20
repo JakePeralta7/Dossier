@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import mimetypes
-import re
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -12,6 +11,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
+from quoin_net import host_header_is_safe
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.staticfiles import StaticFiles
 
@@ -64,8 +64,6 @@ FILMCRAFT_UI_DIR = (
     if settings.filmcraft_ui_dir
     else Path(__file__).parent / "filmcraft-ui"
 )
-
-_HOST_HEADER = re.compile(r"^[A-Za-z0-9.\-:\[\]]{1,255}$")
 
 
 def _log_auth_configuration() -> None:
@@ -164,7 +162,7 @@ def _content_security_policy(request: Request) -> str:
     # Some browsers do not let 'self' cover WebSockets, so name this host.
     connect = "'self'"
     host = request.headers.get("host", "")
-    if _HOST_HEADER.fullmatch(host):
+    if host_header_is_safe(host):
         connect += f" ws://{host} wss://{host}"
     return "; ".join(
         (

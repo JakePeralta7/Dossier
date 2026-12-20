@@ -42,6 +42,10 @@ dependencies = [
   # hashing, cookie attributes, setup-token policy) shared by the ecosystem
   # apps; exact pin per the shared-package rule.
   "quoin-auth==0.1.0",
+  # Framework-free request-trust helpers (Host/Origin parsing and matching,
+  # the safe-Host predicate for CSP, trusted-proxy resolution); exact pin
+  # per the shared-package rule (ADR 0019).
+  "quoin-net==0.1.0",
 ]
 
 [project.optional-dependencies]
