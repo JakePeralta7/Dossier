@@ -9,9 +9,11 @@ zero-change pass-through when the OIDC gate is disabled.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+import pytest
 from httpx import AsyncClient
 
 from app.core.auth import CSRF_HEADER, SESSION_COOKIE, hash_session_token, new_session_token
@@ -131,7 +133,12 @@ async def test_session_creates_lists_and_revokes_with_one_time_plaintext(
 
     listed = await client.get("/api/auth/tokens", headers=headers)
     assert listed.status_code == 200, listed.text
-    items = listed.json()["items"]
+    page = listed.json()
+    assert set(page) == {"items", "total", "limit", "offset"}
+    assert page["total"] == 1
+    assert page["limit"] == 50
+    assert page["offset"] == 0
+    items = page["items"]
     assert len(items) == 1
     assert items[0]["id"] == body["id"]
     assert "token" not in items[0]
@@ -266,6 +273,116 @@ async def test_token_cannot_reach_management_settings_or_oidc(
     session_probe = await client.get("/api/auth/session", headers=_session_headers(raw))
     assert session_probe.status_code == 200
     assert session_probe.json()["csrf_token"] == "csrf-test-token"
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/api/episodes/{episode}/edit/session"),
+        ("GET", "/api/episodes/{episode}/edit/project"),
+        ("PUT", "/api/episodes/{episode}/edit/project"),
+        ("GET", "/api/episodes/{episode}/edit/bundle"),
+        ("GET", "/api/episodes/{episode}/edit/media/master.mp4"),
+        ("POST", "/api/v1/episodes/{episode}/edit/session"),
+    ],
+)
+async def test_write_token_cannot_reach_editor_capability_routes(
+    client: AsyncClient, uow: UnitOfWork, method: str, path: str
+) -> None:
+    await _configure_oidc(uow)
+    user, _session, _raw = await _sign_in(uow)
+    write_token = await _mint(uow, user.id, scopes=["write"])
+
+    response = await client.request(
+        method, path.format(episode=uuid4()), headers=_bearer(write_token)
+    )
+
+    assert response.status_code == 403, (method, path, response.text)
+    assert response.json()["code"] == "scope_forbidden"
+
+
+async def test_session_ux_reaches_editor_routes_unchanged(
+    client: AsyncClient, uow: UnitOfWork
+) -> None:
+    await _configure_oidc(uow)
+    _user, _session, raw = await _sign_in(uow)
+    headers = _session_headers(raw, "csrf-test-token")
+    episode = uuid4()
+
+    probe = await client.get("/api/auth/session", headers=headers)
+    assert probe.status_code == 200
+    assert probe.json()["authenticated"] is True
+
+    # The capability routes are still for the browser editor's session flow:
+    # the session reaches the handler (whatever it answers for a missing
+    # episode) and is never stopped by the Bearer-token policy.
+    for method, path in (
+        ("POST", f"/api/episodes/{episode}/edit/session"),
+        ("GET", f"/api/episodes/{episode}/edit/project"),
+    ):
+        response = await client.request(method, path, headers=headers)
+        assert response.status_code != 403, (method, path, response.text)
+        assert response.json().get("code") != "scope_forbidden", (method, path)
+
+
+async def test_token_cannot_revoke_a_token(client: AsyncClient, uow: UnitOfWork) -> None:
+    await _configure_oidc(uow)
+    user, _session, _raw = await _sign_in(uow)
+    write_token = await _mint(uow, user.id, scopes=["write"])
+    victim = await _mint(uow, user.id)
+    victim_id = await _token_id(uow, victim)
+
+    response = await client.delete(f"/api/auth/tokens/{victim_id}", headers=_bearer(write_token))
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "scope_forbidden"
+    # Nothing was revoked: the victim token still authenticates.
+    assert (await client.get("/api/shows", headers=_bearer(victim))).status_code == 200
+
+
+async def test_require_session_auth_refuses_token_callers_directly() -> None:
+    from types import SimpleNamespace
+
+    from starlette.requests import Request
+
+    from app.api.auth import AuthRouteError
+    from app.api.tokens import require_session_auth
+
+    runtime = SimpleNamespace(
+        effective=lambda: SimpleNamespace(auth_enabled=True, auth_misconfigured=False)
+    )
+    request = Request({"type": "http", "headers": []})
+    request.state.auth_token = object()
+    request.state.auth_session = None
+
+    with pytest.raises(AuthRouteError) as excinfo:
+        await require_session_auth(request, runtime)  # type: ignore[arg-type]
+
+    assert excinfo.value.status_code == 403
+    assert excinfo.value.code == "scope_forbidden"
+
+    session = object()
+    request.state.auth_token = None
+    request.state.auth_session = session
+    assert await require_session_auth(request, runtime) is session  # type: ignore[arg-type]
+
+
+async def test_plaintext_token_never_appears_in_logs(
+    client: AsyncClient, uow: UnitOfWork, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _configure_oidc(uow)
+    _user, _session, raw = await _sign_in(uow)
+    headers = _session_headers(raw, "csrf-test-token")
+
+    with caplog.at_level(logging.INFO):
+        created = await client.post("/api/auth/tokens", json={"name": "log-check"}, headers=headers)
+        body = created.json()
+        revoked = await client.delete(f"/api/auth/tokens/{body['id']}", headers=headers)
+
+    assert created.status_code == 201
+    assert revoked.status_code == 204
+    assert body["token"] not in caplog.text
+    assert hash_api_token(body["token"]) not in caplog.text
 
 
 async def test_invalid_expired_and_revoked_tokens_are_uniform_401(

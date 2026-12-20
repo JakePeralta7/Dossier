@@ -76,6 +76,10 @@ export function ApiTokensCard({ authEnabled }: ApiTokensCardProps) {
   const refresh = () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.auth.tokens() });
 
   const createMutation = useMutation({
+    // The created response carries the one-time plaintext: never let it linger
+    // in the MutationCache after the card unmounts (gcTime 0 removes it as soon
+    // as it has no observers).
+    gcTime: 0,
     mutationFn: (input: ApiTokenInput) => api.createApiToken(input),
     onSuccess: (created) => {
       setReveal(created);
@@ -122,6 +126,7 @@ export function ApiTokensCard({ authEnabled }: ApiTokensCardProps) {
   };
 
   const items = tokensQuery.data?.items ?? [];
+  const total = tokensQuery.data?.total ?? 0;
 
   return (
     <Card variant="bordered">
@@ -199,6 +204,11 @@ export function ApiTokensCard({ authEnabled }: ApiTokensCardProps) {
               ) : null}
               {tokensQuery.data && items.length === 0 ? (
                 <p className="text-sm text-fg-muted">No API tokens yet.</p>
+              ) : null}
+              {total > items.length ? (
+                <p className="text-xs text-fg-muted">
+                  Showing {items.length} of {total} tokens.
+                </p>
               ) : null}
               {items.length > 0 ? (
                 <ul className="space-y-3">

@@ -696,15 +696,20 @@ Compose is the only runtime (see [infra.md](infra.md)). DT10 close-out:
     database, and never on login/logout/OIDC/setup paths.
   - **Forbidden families.** A validated token gets 403 `scope_forbidden`
     on `/api/settings` (it can disable OIDC or change the issuer),
-    `/api/setup`, `/setup`, `/api/auth/tokens`, `/api/auth/oidc` and
-    `/api/auth/logout` (plus their `/api/v1` equivalents). Read-only
-    tokens get 403 `insufficient_scope` on unsafe methods.
+    `/api/setup`, `/setup`, `/api/auth/tokens`, `/api/auth/oidc`,
+    `/api/auth/logout` (plus their `/api/v1` equivalents), on every
+    `/api/episodes/{episode_id}/edit...` editor capability route (those
+    mint or consume a capability that bypasses normal scopes), and on
+    every other legacy `/api/auth` path except the exact
+    `/api/auth/session` probe (fail-closed for future auth routes).
+    Read-only tokens get 403 `insufficient_scope` on unsafe methods.
   - **Management.** `POST/GET /api/auth/tokens` and
     `DELETE /api/auth/tokens/{token_id}` are session-only (the gate and
     the route dependency both refuse token callers) and CSRF-protected;
-    each user sees only their own tokens. The Settings UI creates
-    (one-time reveal), lists and revokes them; it shows an explanatory
-    notice while OIDC is disabled.
+    each user sees only their own tokens. The list uses the ADR 0014
+    `Page` envelope (`items`, `total`, `limit`, `offset`; default 50,
+    max 200). The Settings UI creates (one-time reveal), lists and
+    revokes them; it shows an explanatory notice while OIDC is disabled.
   - **Auth-disabled behavior.** DD1 is preserved exactly: when OIDC is
     disabled the gate ignores any bearer header (pass-through) and the
     token routes answer 404 `oidc_not_configured`. The WebSocket

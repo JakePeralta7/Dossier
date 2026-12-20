@@ -35,6 +35,9 @@ from app.services.base import BaseService
 logger = logging.getLogger("dossier.auth")
 
 NAME_MAX_LENGTH = 100
+#: Server-enforced bounds for the metadata list (ADR 0014 Page envelope).
+LIST_DEFAULT_LIMIT = 50
+LIST_MAX_LIMIT = 200
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +64,16 @@ class CreatedApiToken:
 
     token: str
     view: ApiTokenView
+
+
+@dataclass(frozen=True, slots=True)
+class ApiTokenPage:
+    """One offset-paginated page of token metadata (ADR 0014 envelope)."""
+
+    items: tuple[ApiTokenView, ...]
+    total: int
+    limit: int
+    offset: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,13 +160,22 @@ class AuthTokenService(BaseService):
         )
         return CreatedApiToken(token=plaintext, view=_view(record, now=now))
 
-    async def list_for_user(self, user_id: UUID) -> list[ApiTokenView]:
-        """Every token owned by *user_id*, newest first (metadata only)."""
+    async def list_for_user(
+        self, user_id: UUID, *, limit: int = LIST_DEFAULT_LIMIT, offset: int = 0
+    ) -> ApiTokenPage:
+        """One page of *user_id*'s tokens, newest first (metadata only)."""
 
         now = self._clock()
         async with self._uow.transaction():
-            records = await self._uow.repo(AuthTokenRepository).list_for_user(user_id)
-        return [_view(record, now=now) for record in records]
+            repo = self._uow.repo(AuthTokenRepository)
+            total = await repo.count_for_user(user_id)
+            records = await repo.list_for_user(user_id, limit=limit, offset=offset)
+        return ApiTokenPage(
+            items=tuple(_view(record, now=now) for record in records),
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
 
     async def revoke(self, *, user_id: UUID, token_id: UUID) -> bool:
         """Revoke one of the caller's tokens; False when it is not theirs."""
@@ -215,9 +237,12 @@ class AuthTokenService(BaseService):
 
 
 __all__ = [
+    "ApiTokenPage",
     "ApiTokenView",
     "AuthTokenService",
     "CreatedApiToken",
+    "LIST_DEFAULT_LIMIT",
+    "LIST_MAX_LIMIT",
     "NAME_MAX_LENGTH",
     "ResolvedApiToken",
 ]

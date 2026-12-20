@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.api.auth import AuthRouteError
 from app.api.deps import RuntimeSettingsDep, UoWDep
@@ -29,7 +29,11 @@ from app.api.schemas.tokens import (
 from app.core.exceptions import NotFoundError
 from app.core.settings_errors import SettingsValidationError
 from app.services.auth import ResolvedSession
-from app.services.auth_tokens import AuthTokenService
+from app.services.auth_tokens import (
+    LIST_DEFAULT_LIMIT,
+    LIST_MAX_LIMIT,
+    AuthTokenService,
+)
 
 router = APIRouter(tags=["auth-tokens"])
 
@@ -94,18 +98,25 @@ async def create_api_token(
 @router.get(
     "/api/auth/tokens",
     response_model=ApiTokenListOut,
-    responses={**errors(401, 403, 404, 503)},
+    responses={**errors(401, 403, 404, 422, 503)},
 )
 async def list_api_tokens(
     response: Response,
     uow: UoWDep,
     session: SessionAuthDep,
+    limit: Annotated[int, Query(ge=1, le=LIST_MAX_LIMIT)] = LIST_DEFAULT_LIMIT,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> ApiTokenListOut:
-    """The caller's tokens, newest first; metadata only, never the hash."""
+    """One page of the caller's tokens, newest first; metadata only, never the hash."""
 
-    views = await AuthTokenService(uow).list_for_user(session.user.id)
+    page = await AuthTokenService(uow).list_for_user(session.user.id, limit=limit, offset=offset)
     response.headers.update(_NO_STORE)
-    return ApiTokenListOut(items=[_out(view) for view in views])
+    return ApiTokenListOut(
+        items=[_out(view) for view in page.items],
+        total=page.total,
+        limit=page.limit,
+        offset=page.offset,
+    )
 
 
 @router.delete(

@@ -31,8 +31,12 @@ function created(overrides: Partial<ApiTokenCreated> = {}): ApiTokenCreated {
   return { ...token(), token: "dos_plaintext-shown-once-0123456789", ...overrides };
 }
 
-function serveList(items: ApiToken[]) {
-  server.use(http.get("/api/auth/tokens", () => HttpResponse.json({ items })));
+function page(items: ApiToken[], total = items.length) {
+  return { items, total, limit: 50, offset: 0 };
+}
+
+function serveList(items: ApiToken[], total = items.length) {
+  server.use(http.get("/api/auth/tokens", () => HttpResponse.json(page(items, total))));
 }
 
 describe("ApiTokensCard", () => {
@@ -53,7 +57,7 @@ describe("ApiTokensCard", () => {
     let posted: Record<string, unknown> | null = null;
     const createdToken = created();
     server.use(
-      http.get("/api/auth/tokens", () => HttpResponse.json({ items: [token()] })),
+      http.get("/api/auth/tokens", () => HttpResponse.json(page([token()]))),
       http.post("/api/auth/tokens", async ({ request }) => {
         posted = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json(createdToken, { status: 201 });
@@ -85,7 +89,7 @@ describe("ApiTokensCard", () => {
     const user = userEvent.setup();
     let called = false;
     server.use(
-      http.get("/api/auth/tokens", () => HttpResponse.json({ items: [] })),
+      http.get("/api/auth/tokens", () => HttpResponse.json(page([]))),
       http.post("/api/auth/tokens", () => {
         called = true;
         return HttpResponse.json(created(), { status: 201 });
@@ -107,7 +111,7 @@ describe("ApiTokensCard", () => {
     let deleted: string | null = null;
     server.use(
       http.get("/api/auth/tokens", () =>
-        HttpResponse.json({ items: [token({ name: "ci-worker", scopes: ["read", "write"] })] }),
+        HttpResponse.json(page([token({ name: "ci-worker", scopes: ["read", "write"] })], 3)),
       ),
       http.delete("/api/auth/tokens/:tokenId", ({ params }) => {
         deleted = String(params.tokenId);
@@ -118,11 +122,31 @@ describe("ApiTokensCard", () => {
 
     expect(await screen.findByText("ci-worker")).toBeInTheDocument();
     expect(screen.getByText("read, write")).toBeInTheDocument();
+    expect(screen.getByText("Showing 1 of 3 tokens.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Revoke" }));
     expect(await screen.findByText(/stops working immediately/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Revoke token" }));
 
     await waitFor(() => expect(deleted).toBe(token().id));
+  });
+
+  it("drops the plaintext from the mutation cache when unmounted mid-reveal", async () => {
+    const user = userEvent.setup();
+    const createdToken = created();
+    server.use(
+      http.get("/api/auth/tokens", () => HttpResponse.json(page([]))),
+      http.post("/api/auth/tokens", () => HttpResponse.json(createdToken, { status: 201 })),
+    );
+    const { client, unmount } = render(<ApiTokensCard authEnabled />);
+
+    await user.type(screen.getByLabelText("Token name"), "laptop-cli");
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+    expect(await screen.findByText(createdToken.token)).toBeInTheDocument();
+    expect(client.getMutationCache().getAll()).toHaveLength(1);
+
+    unmount();
+
+    await waitFor(() => expect(client.getMutationCache().getAll()).toHaveLength(0));
   });
 
   it("surfaces a load failure", async () => {

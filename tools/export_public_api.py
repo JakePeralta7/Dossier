@@ -35,7 +35,7 @@ _CONTRACT_DESCRIPTION = (
 
 def _validate(contract: dict[str, Any]) -> None:
     from app.api.public_v1 import PUBLIC_OPERATION_IDS, V1_PREFIX
-    from app.core.auth_tokens import is_token_forbidden_path
+    from app.core.auth_tokens import is_editor_capability_path, is_token_forbidden_path
 
     paths: dict[str, Any] = contract.get("paths") or {}
     if not paths:
@@ -44,6 +44,12 @@ def _validate(contract: dict[str, Any]) -> None:
     for path, item in paths.items():
         if not path.startswith(V1_PREFIX + "/"):
             raise SystemExit(f"non-v1 path in public contract: {path}")
+        # Explicit exclusions, independent of the token policy: an editor route
+        # mints a capability token and captions are text/plain, never JSON.
+        if is_editor_capability_path(path):
+            raise SystemExit(f"editor capability path in public contract: {path}")
+        if "captions" in path:
+            raise SystemExit(f"non-JSON captions path in public contract: {path}")
         if is_token_forbidden_path(path):
             raise SystemExit(f"forbidden path family in public contract: {path}")
         for method, operation in item.items():

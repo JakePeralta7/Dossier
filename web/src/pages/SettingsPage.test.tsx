@@ -612,6 +612,9 @@ describe("SettingsPage API access tokens", () => {
               rotation_reasons: [],
             },
           ],
+          total: 1,
+          limit: 50,
+          offset: 0,
         }),
       ),
     );

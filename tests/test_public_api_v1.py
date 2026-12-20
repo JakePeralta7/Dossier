@@ -11,10 +11,11 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
 from httpx import AsyncClient
 
 from app.api.public_v1 import PUBLIC_OPERATION_IDS, PUBLIC_OPERATIONS, V1_PREFIX
-from app.core.auth_tokens import is_token_forbidden_path
+from app.core.auth_tokens import is_editor_capability_path, is_token_forbidden_path
 from app.models.auth import AuthUser
 from app.repositories.auth import AuthUserRepository
 from app.repositories.unit_of_work import UnitOfWork
@@ -60,6 +61,29 @@ def test_allowlist_has_unique_ids_and_no_forbidden_families() -> None:
     for operation in PUBLIC_OPERATIONS:
         assert not is_token_forbidden_path(operation.source_path), operation
         assert operation.source_path.startswith("/api/"), operation
+
+
+def test_allowlist_excludes_editor_capability_and_captions_paths() -> None:
+    for operation in PUBLIC_OPERATIONS:
+        assert not is_editor_capability_path(operation.source_path), operation
+        assert "captions" not in operation.source_path, operation
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/settings",
+        "/api/v1/auth/tokens",
+        "/api/v1/episodes/0193f000-0000-7000-8000-000000000001/edit/session",
+        "/api/v1/episodes/0193f000-0000-7000-8000-000000000001/edit/project",
+        "/api/v1/episodes/0193f000-0000-7000-8000-000000000001/captions.srt",
+    ],
+)
+def test_contract_validator_rejects_excluded_families(path: str) -> None:
+    contract = {"paths": {path: {"get": {"operationId": "not_allowed"}}}}
+
+    with pytest.raises(SystemExit):
+        _contract_tool()._validate(contract)
 
 
 def test_v1_routes_exist_in_the_app_schema() -> None:

@@ -13,6 +13,7 @@ most.
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -55,6 +56,18 @@ TOKEN_FORBIDDEN_PREFIXES: tuple[str, ...] = (
     "/api/v1/setup",
     "/api/v1/auth",
 )
+
+#: Editor capability routes mint or consume a per-session editor token that
+#: bypasses normal scopes, so API tokens may never reach them. The family is
+#: anchored on the ``edit`` segment after one episode id - never a broad
+#: ``/api/episodes`` prefix, which would also forbid ordinary episode reads.
+_EDITOR_CAPABILITY_PATH = re.compile(r"^/api(?:/v1)?/episodes/[^/]+/edit(?:/|$)")
+
+#: The only legacy auth path a Bearer token may call: the public session probe.
+#: Everything else under ``/api/auth`` is fail-closed forbidden, so a future
+#: legacy auth route is unreachable by tokens by default.
+_LEGACY_AUTH_PREFIX = "/api/auth"
+_TOKEN_ALLOWED_AUTH_PATHS = frozenset({"/api/auth/session"})
 
 #: CSRF is never waived for these even when a Bearer token validated:
 #: login/logout, OIDC, bootstrap/setup.
@@ -99,10 +112,24 @@ def bearer_token(header: str | None) -> str | None:
     return credential.strip() or None
 
 
+def is_editor_capability_path(path: str) -> bool:
+    """Whether *path* is an editor capability route for one episode."""
+
+    return _EDITOR_CAPABILITY_PATH.match(path) is not None
+
+
 def is_token_forbidden_path(path: str) -> bool:
     """Whether a validated API token may never call *path*."""
 
-    return path.startswith(TOKEN_FORBIDDEN_PREFIXES)
+    if path.startswith(TOKEN_FORBIDDEN_PREFIXES):
+        return True
+    if is_editor_capability_path(path):
+        return True
+    # Fail closed for the legacy auth tree: only the exact session probe is
+    # token-callable, so a future ``/api/auth/*`` route is forbidden by default.
+    if path == _LEGACY_AUTH_PREFIX or path.startswith(_LEGACY_AUTH_PREFIX + "/"):
+        return path not in _TOKEN_ALLOWED_AUTH_PATHS
+    return False
 
 
 def is_csrf_never_exempt_path(path: str) -> bool:
@@ -218,6 +245,7 @@ __all__ = [
     "hash_api_token",
     "is_bearer_scheme",
     "is_csrf_never_exempt_path",
+    "is_editor_capability_path",
     "is_token_forbidden_path",
     "normalize_scopes",
     "resolve_expiry",

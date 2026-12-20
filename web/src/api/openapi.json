@@ -1066,20 +1066,30 @@
       }
     },
     "/api/auth/tokens": {
-      "get": {
+      "post": {
         "tags": [
           "auth-tokens"
         ],
-        "summary": "List Api Tokens",
-        "description": "The caller's tokens, newest first; metadata only, never the hash.",
-        "operationId": "list_api_tokens_api_auth_tokens_get",
+        "summary": "Create Api Token",
+        "description": "Mint a token for the signed-in user; the plaintext is returned once.",
+        "operationId": "create_api_token_api_auth_tokens_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiTokenCreate"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {
+          "201": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiTokenListOut"
+                  "$ref": "#/components/schemas/ApiTokenCreatedOut"
                 }
               }
             }
@@ -1129,6 +1139,21 @@
               }
             }
           },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
           "503": {
             "description": "A required service is unavailable",
             "content": {
@@ -1151,30 +1176,45 @@
           }
         ]
       },
-      "post": {
+      "get": {
         "tags": [
           "auth-tokens"
         ],
-        "summary": "Create Api Token",
-        "description": "Mint a token for the signed-in user; the plaintext is returned once.",
-        "operationId": "create_api_token_api_auth_tokens_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ApiTokenCreate"
-              }
+        "summary": "List Api Tokens",
+        "description": "One page of the caller's tokens, newest first; metadata only, never the hash.",
+        "operationId": "list_api_tokens_api_auth_tokens_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
             }
           },
-          "required": true
-        },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
         "responses": {
-          "201": {
+          "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiTokenCreatedOut"
+                  "$ref": "#/components/schemas/ApiTokenListOut"
                 }
               }
             }
@@ -15814,15 +15854,30 @@
             },
             "type": "array",
             "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "items"
+          "items",
+          "total",
+          "limit",
+          "offset"
         ],
         "title": "ApiTokenListOut",
-        "description": "The caller's tokens, newest first."
+        "description": "One page of the caller's tokens, newest first (ADR 0014 envelope)."
       },
       "ApiTokenOut": {
         "properties": {

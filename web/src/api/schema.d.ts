@@ -316,7 +316,7 @@ export interface paths {
         };
         /**
          * List Api Tokens
-         * @description The caller's tokens, newest first; metadata only, never the hash.
+         * @description One page of the caller's tokens, newest first; metadata only, never the hash.
          */
         get: operations["list_api_tokens_api_auth_tokens_get"];
         put?: never;
@@ -2896,11 +2896,17 @@ export interface components {
         };
         /**
          * ApiTokenListOut
-         * @description The caller's tokens, newest first.
+         * @description One page of the caller's tokens, newest first (ADR 0014 envelope).
          */
         ApiTokenListOut: {
             /** Items */
             items: components["schemas"]["ApiTokenOut"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
         };
         /**
          * ApiTokenOut
@@ -6332,7 +6338,10 @@ export interface operations {
     };
     list_api_tokens_api_auth_tokens_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -6370,6 +6379,16 @@ export interface operations {
             };
             /** @description Resource not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorOut"];
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 
 from app.core.auth import SESSION_IDLE_SECONDS, SESSION_MAX_SECONDS
 from app.core.exceptions import NotFoundError
@@ -117,13 +117,21 @@ class AuthTokenRepository(BaseRepository[AuthToken]):
         token_row, user = row
         return token_row, user
 
-    async def list_for_user(self, user_id: UUID) -> list[AuthToken]:
+    async def list_for_user(
+        self, user_id: UUID, *, limit: int | None = None, offset: int = 0
+    ) -> list[AuthToken]:
         stmt = (
             self._select()
             .where(AuthToken.user_id == user_id)
             .order_by(AuthToken.created_at.desc(), AuthToken.id.desc())
         )
+        if limit is not None:
+            stmt = stmt.limit(limit).offset(offset)
         return list((await self._session.scalars(stmt)).all())
+
+    async def count_for_user(self, user_id: UUID) -> int:
+        stmt = select(func.count()).select_from(AuthToken).where(AuthToken.user_id == user_id)
+        return int((await self._session.scalar(stmt)) or 0)
 
     async def find_for_user(self, user_id: UUID, token_id: UUID) -> AuthToken | None:
         stmt = self._select().where(AuthToken.user_id == user_id, AuthToken.id == token_id)

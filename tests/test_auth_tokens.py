@@ -22,6 +22,7 @@ from app.core.auth_tokens import (
     hash_api_token,
     is_bearer_scheme,
     is_csrf_never_exempt_path,
+    is_editor_capability_path,
     is_token_forbidden_path,
     normalize_scopes,
     resolve_expiry,
@@ -127,8 +128,9 @@ def test_rotation_reminder_is_advisory() -> None:
     assert "expiry" in expiring.reasons
 
 
-def test_forbidden_and_csrf_never_exempt_paths() -> None:
-    for path in (
+@pytest.mark.parametrize(
+    "path",
+    [
         "/api/settings",
         "/api/settings/s3",
         "/api/setup/status",
@@ -138,13 +140,50 @@ def test_forbidden_and_csrf_never_exempt_paths() -> None:
         "/api/auth/oidc/login",
         "/api/auth/oidc/callback",
         "/api/auth/logout",
+        # Fail-closed legacy auth tree: only the exact session probe is allowed.
+        "/api/auth",
+        "/api/auth/password",
+        "/api/auth/session/extra",
         "/api/v1/auth/tokens",
         "/api/v1/settings",
-    ):
-        assert is_token_forbidden_path(path), path
-    for path in ("/api/shows", "/api/jobs/1", "/api/auth/session", "/api/episodes/x"):
-        assert not is_token_forbidden_path(path), path
+    ],
+)
+def test_forbidden_paths(path: str) -> None:
+    assert is_token_forbidden_path(path), path
 
+
+@pytest.mark.parametrize(
+    ("path", "editor"),
+    [
+        ("/api/episodes/0193f000-0000-7000-8000-000000000001/edit", True),
+        ("/api/episodes/0193f000-0000-7000-8000-000000000001/edit/session", True),
+        ("/api/episodes/0193f000-0000-7000-8000-000000000001/edit/project", True),
+        ("/api/episodes/0193f000-0000-7000-8000-000000000001/edit/bundle/download", True),
+        ("/api/episodes/0193f000-0000-7000-8000-000000000001/edit/media/master.mp4", True),
+        ("/api/v1/episodes/0193f000-0000-7000-8000-000000000001/edit/session", True),
+        # Ordinary episode routes are business routes, not the editor family.
+        ("/api/episodes/0193f000-0000-7000-8000-000000000001", False),
+        ("/api/episodes/0193f000-0000-7000-8000-000000000001/media/1", False),
+        ("/api/episodes/0193f000-0000-7000-8000-000000000001/captions.srt", False),
+        ("/api/episodes/0193f000-0000-7000-8000-000000000001/editor", False),
+        ("/api/episodes/edit/session", False),
+    ],
+)
+def test_editor_capability_family_is_precise(path: str, editor: bool) -> None:
+    assert is_editor_capability_path(path) is editor, path
+    if editor:
+        assert is_token_forbidden_path(path), path
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/api/shows", "/api/jobs/1", "/api/auth/session", "/api/episodes/x"],
+)
+def test_business_and_probe_paths_stay_token_callable(path: str) -> None:
+    assert not is_token_forbidden_path(path), path
+
+
+def test_csrf_never_exempt_paths() -> None:
     for path in (
         "/api/auth/oidc/login",
         "/api/auth/oidc/callback",
@@ -194,8 +233,11 @@ async def test_create_stores_only_the_hash_and_returns_plaintext_once(
     assert created.token not in stored
 
     listed = await service.list_for_user(user.id)
-    assert len(listed) == 1
-    assert not hasattr(listed[0], "token")
+    assert len(listed.items) == 1
+    assert listed.total == 1
+    assert listed.limit == 50
+    assert listed.offset == 0
+    assert not hasattr(listed.items[0], "token")
 
 
 async def test_create_rejects_bad_names_and_expiries(uow: UnitOfWork) -> None:
@@ -297,6 +339,24 @@ async def test_last_used_at_is_throttled_and_failures_never_fail_resolution(
     assert (await service.resolve(created.token)) is not None
 
 
+async def test_list_for_user_paginates_with_total(uow: UnitOfWork) -> None:
+    user = await _user(uow)
+    service = AuthTokenService(uow, clock=lambda: T0)
+    for index in range(3):
+        await service.create(user_id=user.id, name=f"token-{index}", scopes=None, expires_at=None)
+
+    first = await service.list_for_user(user.id, limit=2, offset=0)
+    assert first.total == 3
+    assert first.limit == 2
+    assert first.offset == 0
+    assert len(first.items) == 2
+
+    second = await service.list_for_user(user.id, limit=2, offset=2)
+    assert second.total == 3
+    assert len(second.items) == 1
+    assert {view.id for view in first.items}.isdisjoint({view.id for view in second.items})
+
+
 async def test_one_user_never_lists_or_revokes_another_users_token(
     uow: UnitOfWork,
 ) -> None:
@@ -307,7 +367,9 @@ async def test_one_user_never_lists_or_revokes_another_users_token(
         user_id=alice.id, name="alice-token", scopes=["read"], expires_at=None
     )
 
-    assert await service.list_for_user(bob.id) == []
+    bob_page = await service.list_for_user(bob.id)
+    assert bob_page.items == ()
+    assert bob_page.total == 0
     assert await service.revoke(user_id=bob.id, token_id=created.view.id) is False
     assert await service.resolve(created.token) is not None
     assert await service.revoke(user_id=alice.id, token_id=created.view.id) is True

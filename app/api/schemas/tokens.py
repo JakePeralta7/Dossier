@@ -13,7 +13,7 @@ from uuid import UUID
 
 from pydantic import Field, field_validator
 
-from app.api.schemas.common import APIModel
+from app.api.schemas.common import APIModel, Page
 from app.services.auth_tokens import NAME_MAX_LENGTH
 
 
@@ -63,10 +63,8 @@ class ApiTokenCreatedOut(ApiTokenOut):
     token: str
 
 
-class ApiTokenListOut(APIModel):
-    """The caller's tokens, newest first."""
-
-    items: list[ApiTokenOut]
+class ApiTokenListOut(Page[ApiTokenOut]):
+    """One page of the caller's tokens, newest first (ADR 0014 envelope)."""
 
 
 __all__ = ["ApiTokenCreate", "ApiTokenCreatedOut", "ApiTokenListOut", "ApiTokenOut"]

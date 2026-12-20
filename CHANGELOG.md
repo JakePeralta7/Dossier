@@ -13,10 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`auth_tokens`, migration `0026`) with Bearer authentication that takes
   precedence over the session cookie (uniform 401, no fallback), CSRF waived
   only after database validation, `read`/`write` scopes, a forbidden-path
-  policy for settings/setup/token-management/OIDC/logout, one-minute
-  `last_used_at` throttling, and session-only token management
-  (`GET/POST /api/auth/tokens`, `DELETE /api/auth/tokens/{token_id}`) plus a
-  Settings API-access card (one-time reveal, list, revoke, expiry). Adds the
+  policy for settings/setup/token-management/OIDC/logout/editor-capability
+  routes (with the legacy auth tree fail-closed except the session probe),
+  one-minute `last_used_at` throttling, and session-only token management
+  (`GET/POST /api/auth/tokens`, `DELETE /api/auth/tokens/{token_id}`, Page
+  envelope on the list) plus a Settings API-access card (one-time reveal,
+  list, revoke, expiry). Adds the
   additive allowlisted `/api/v1` surface, the committed public contract
   `docs/api/public-v1.openapi.json` with `bearerAuth`/`cookieAuth`, an
   OpenAPI security-scheme enrichment, and `dos_` log redaction. Records DD4

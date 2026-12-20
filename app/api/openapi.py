@@ -8,9 +8,10 @@ middleware enforces must be visible in the document:
 
 Per-operation ``security`` is attached to the new public ``/api/v1``
 operations and the new token-management routes only: legacy ``/api``
-operations keep their pre-token document byte-identical (the oasdiff
-breaking-change gate treats a newly declared security requirement as
-"anonymous access removed"). The schemes themselves are declared once in
+operations keep their pre-token structure with no newly declared
+security requirement (the oasdiff breaking-change gate treats one as
+"anonymous access removed"); only two descriptive strings on the
+session probe changed. The schemes themselves are declared once in
 ``components.securitySchemes``, and decorated operations document the 401/403
 problem responses the middleware can produce.
 """
