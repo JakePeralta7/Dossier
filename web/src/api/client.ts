@@ -15,6 +15,9 @@ import { errorMessage } from "./errors";
 import type { paths } from "./schema";
 import type {
   ApiErrorBody,
+  ApiTokenCreated,
+  ApiTokenInput,
+  ApiTokenList,
   AuthSession,
   AutoAssignFit,
   AutoAssignRun,
@@ -357,6 +360,13 @@ export const api = {
     await request<void>("/api/auth/logout", { method: "POST" });
     setCsrfToken(null);
   },
+  // API-token management is session + CSRF only: a Bearer token is refused
+  // by the server, and the plaintext appears once in the create response.
+  listApiTokens: (signal?: AbortSignal) => request<ApiTokenList>("/api/auth/tokens", { signal }),
+  createApiToken: (input: ApiTokenInput) =>
+    jsonRequest<ApiTokenCreated>("/api/auth/tokens", "POST", input),
+  revokeApiToken: (tokenId: string) =>
+    request<void>(`/api/auth/tokens/${tokenId}`, { method: "DELETE" }),
   // `/readyz` answers 503 with a checks body when degraded; that payload is
   // meaningful health data, so return it instead of throwing. Bodies without
   // checks (setup incomplete, S3 not configured) still reject.

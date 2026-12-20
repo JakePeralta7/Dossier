@@ -168,9 +168,37 @@ Endpoints and behavior:
   volume. Back it up with the config volume; losing it only invalidates in-flight 5-minute
   state cookies.
 
-See [docs/architecture.md](docs/architecture.md#dd3---optional-oidc-auth-gate-default-off-2026-12-16) and
+### API access tokens and the public `/api/v1` contract
+
+When OIDC is enabled, a signed-in user can mint `dos_` API tokens in **Settings > API
+access tokens** (or `POST /api/auth/tokens` with the session CSRF header) for scripts, clients
+and MCP servers. Tokens are shown once, stored only as a SHA-256 hash, scoped `read` or
+`write` (write implies read), and always expire: 90 days by default, 365 maximum. Send one as
+`Authorization: Bearer dos_...`.
+
+- A present invalid, expired or revoked bearer answers the uniform 401 and **never** falls
+  back to the session cookie; CSRF is waived only for a bearer validated against the database.
+- Tokens are refused (403) on settings, setup, token management, OIDC login/callback and
+  logout, and editor capability routes. A read token can read all show data - Dossier has no
+  per-user roles or data isolation.
+- Token management is session-only (`GET/POST /api/auth/tokens`,
+  `DELETE /api/auth/tokens/{token_id}`): a token can never list, mint or revoke tokens. Revocation
+  is immediate.
+- With OIDC disabled, a bearer header is ignored (the DD1 pass-through) and the token routes
+  answer 404. `/ws/jobs` stays cookie-only; programmatic clients poll `GET /api/jobs`.
+
+The versioned programmatic surface is the additive `/api/v1` allowlist documented by the
+committed public contract [docs/api/public-v1.openapi.json](docs/api/public-v1.openapi.json);
+existing UI/session routes stay under `/api`. The contract excludes settings, auth, setup,
+token management, editor sessions, multipart uploads, binary downloads and WebSockets, and
+declares `bearerAuth`/`cookieAuth`. Regenerate it with
+`uv run python tools/export_public_api.py` (CI checks `--check`).
+
+See [docs/architecture.md](docs/architecture.md#dd3---optional-oidc-auth-gate-default-off-2026-12-16),
+[DD4](docs/architecture.md#dd4---scoped-api-tokens-and-the-public-apiv1-contract-2026-12-20) and
 [docs/infra.md](docs/infra.md#authentication-optional-oidc) for the design and operator
-notes.
+notes. The shared program contract is hub ADR 0022
+(`docs/decisions/0022-api-token-client-mcp-program.md` in the ecosystem hub).
 
 ## Develop
 

@@ -70,6 +70,7 @@ uv run mypy app
 uv run mypy training/dossier_training
 uv run lint-imports
 uv run python tools/export_openapi.py --check
+uv run python tools/export_public_api.py --check
 uv run python tools/export_openapi.py --check-types
 # OpenAPI breaking-change gate (same digest-pinned image as CI): extract the
 # base spec for the ref you are comparing against (e.g. origin/main, or the

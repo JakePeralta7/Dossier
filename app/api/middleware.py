@@ -62,6 +62,13 @@ from app.api.deps import get_uow
 from app.api.errors import PROBLEM_MEDIA_TYPE, problem_payload
 from app.config import settings
 from app.core.auth import CSRF_HEADER, SESSION_COOKIE, constant_time_equals
+from app.core.auth_tokens import (
+    bearer_token,
+    is_bearer_scheme,
+    is_csrf_never_exempt_path,
+    is_token_forbidden_path,
+    scope_allows,
+)
 from app.core.logging import install_json_logging, request_id_var
 from app.core.settings_errors import SettingsValidationError
 from app.core.settings_runtime import (
@@ -74,6 +81,7 @@ from app.core.settings_runtime import (
     explicit_runtime_values,
 )
 from app.services.auth import AuthService, ResolvedSession
+from app.services.auth_tokens import AuthTokenService, ResolvedApiToken
 from app.services.settings_store import SettingsStoreService
 from app.services.setup import parse_host_header
 from app.services.uow import open_uow
@@ -173,6 +181,23 @@ def _header_from_scope(scope: dict[str, Any], name: str) -> str | None:
     return None
 
 
+def _no_store(send: Any) -> Any:
+    """Wrap *send* so every response start carries ``Cache-Control: no-store``."""
+
+    async def wrapped(message: dict[str, Any]) -> None:
+        if message.get("type") == "http.response.start":
+            headers = [
+                (name, value)
+                for name, value in message.get("headers") or []
+                if bytes(name).lower() != b"cache-control"
+            ]
+            headers.append((b"cache-control", b"no-store"))
+            message = {**message, "headers": headers}
+        await send(message)
+
+    return wrapped
+
+
 def _scope_state(scope: dict[str, Any]) -> dict[str, Any]:
     state = scope.get("state")
     if not isinstance(state, dict):
@@ -184,24 +209,15 @@ def _scope_state(scope: dict[str, Any]) -> dict[str, Any]:
 async def _resolve_session(scope: dict[str, Any], raw_token: str | None) -> ResolvedSession | None:
     """One session lookup, reusing a test dependency override when present."""
 
-    app = scope.get("app")
-    overrides = getattr(app, "dependency_overrides", None)
-    override = overrides.get(get_uow) if isinstance(overrides, dict) else None
-    if override is None:
-        async with open_uow() as uow:
-            return await AuthService(uow).resolve_session(raw_token)
-    produced = override()
-    if inspect.isasyncgen(produced):
-        generator: Any = produced
-        uow = await anext(generator)
-        try:
-            return await AuthService(uow).resolve_session(raw_token)
-        finally:
-            await generator.aclose()
-    if inspect.isawaitable(produced):
-        uow = await produced
-        return await AuthService(uow).resolve_session(raw_token)
-    return await AuthService(produced).resolve_session(raw_token)
+    return await _run_with_uow(scope, lambda uow: AuthService(uow).resolve_session(raw_token))
+
+
+async def _resolve_api_token(
+    scope: dict[str, Any], raw_token: str | None
+) -> ResolvedApiToken | None:
+    """One Bearer-token lookup through the same UoW seam as sessions."""
+
+    return await _run_with_uow(scope, lambda uow: AuthTokenService(uow).resolve(raw_token))
 
 
 async def _send_http_json(
@@ -587,6 +603,83 @@ class AuthGateMiddleware:
             return
 
         is_session_probe = is_http and path == "/api/auth/session"
+
+        # Bearer tokens are HTTP-only and take precedence over the session
+        # cookie: an Authorization: Bearer header is never resolved as a
+        # cookie, and an invalid/expired/revoked token never falls back to one.
+        # WebSocket handshakes stay cookie-only in v1 (no ticket flow).
+        authorization = _header_from_scope(scope, "Authorization") if is_http else None
+        if is_bearer_scheme(authorization):
+            try:
+                token = await _resolve_api_token(scope, bearer_token(authorization))
+            except Exception as exc:  # noqa: BLE001 - fail closed, log type only
+                logger.warning("auth token lookup failed (%s)", type(exc).__name__)
+                await _send_http_json(
+                    send,
+                    503,
+                    {
+                        "code": "auth_unavailable",
+                        "detail": "authentication service is unavailable",
+                    },
+                    path=path,
+                )
+                return
+            state = _scope_state(scope)
+            state["auth_token"] = token
+            state["auth_session"] = None
+            # Unknown, expired and revoked tokens are one uniform 401.
+            if token is None:
+                await _send_http_json(
+                    send,
+                    401,
+                    {"code": "auth_required", "detail": "authentication required"},
+                    path=path,
+                )
+                return
+            # Authenticated API-token responses are never cacheable.
+            send = _no_store(send)
+            # Settings (OIDC/issuer), setup, token management and the
+            # OIDC/login/logout lifecycle are never token-callable.
+            if is_token_forbidden_path(path):
+                await _send_http_json(
+                    send,
+                    403,
+                    {
+                        "code": "scope_forbidden",
+                        "detail": "API tokens cannot call this endpoint",
+                    },
+                    path=path,
+                )
+                return
+            method = str(scope.get("method") or "")
+            if not scope_allows(token.scopes, method):
+                await _send_http_json(
+                    send,
+                    403,
+                    {
+                        "code": "insufficient_scope",
+                        "detail": "this token's scopes do not allow this request",
+                    },
+                    path=path,
+                )
+                return
+            # CSRF is waived only now - after the token validated in the
+            # database - and never on login/logout/OIDC/setup paths (which the
+            # forbidden check above already refuses).
+            if method.upper() in _MUTATING_METHODS and is_csrf_never_exempt_path(path):
+                await _send_http_json(
+                    send,
+                    403,
+                    {
+                        "code": "csrf_invalid",
+                        "detail": "CSRF token missing or invalid",
+                    },
+                    path=path,
+                )
+                return
+            await self.app(scope, receive, send)
+            return
+
         if is_http and public and not is_session_probe:
             await self.app(scope, receive, send)
             return
@@ -610,7 +703,9 @@ class AuthGateMiddleware:
                 await send({"type": "websocket.close", "code": 1008})
             return
 
-        _scope_state(scope)["auth_session"] = resolved
+        state = _scope_state(scope)
+        state["auth_session"] = resolved
+        state["auth_token"] = None
         if is_session_probe:
             await self.app(scope, receive, send)
             return

@@ -29,6 +29,7 @@ import type {
   SettingsView,
   SetupStatus,
 } from "../api/types";
+import { ApiTokensCard } from "../components/ApiTokensCard";
 import { S3ConnectionForm } from "../components/S3ConnectionForm";
 import { ModelArtifacts } from "./ModelArtifacts";
 import { errorText, settingInputId } from "./settingsShared";
@@ -705,6 +706,8 @@ export function SettingsPage() {
               </div>
             </div>
           </form>
+
+          <ApiTokensCard authEnabled={Boolean(view.values.oidc_enabled)} />
 
           <DeploymentFacts view={view} />
 

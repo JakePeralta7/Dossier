@@ -18,6 +18,7 @@ from tests.conftest import TEST_DATABASE_URL, alembic_config
 MIGRATIONS_DB = "dossier_test_migrations"
 EXPECTED_TABLES = {
     "auth_sessions",
+    "auth_tokens",
     "auth_users",
     "edit_project",
     "edit_project_revision",
@@ -1374,6 +1375,141 @@ def test_settings_store_schema_0025() -> None:
             assert (
                 connection.execute(
                     text("SELECT count(*) FROM show WHERE name = 'settings-existing-show'")
+                ).scalar_one()
+                == 1
+            )
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+    command.check(config)
+
+
+def test_auth_tokens_schema_0026() -> None:
+    """0026 adds auth_tokens only; downgrade drops just it, existing rows survive."""
+
+    _ensure_database(MIGRATIONS_DB)
+    url = _migration_url()
+    config = alembic_config(url)
+    command.downgrade(config, "base")
+    command.upgrade(config, "0025")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        before_tables = _table_names(engine)
+        assert "auth_tokens" not in before_tables
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO show (name) VALUES ('tokens-existing-show')"))
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+    command.check(config)
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        assert before_tables | {"auth_tokens"} <= _table_names(engine)
+        with engine.begin() as connection:
+            columns = {
+                row[0]: (row[1], row[2], row[3])
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'auth_tokens'"
+                    )
+                )
+            }
+            assert columns["id"] == ("uuid", "NO", "uuidv7()")
+            assert columns["user_id"] == ("uuid", "NO", None)
+            assert columns["name"] == ("text", "NO", None)
+            assert columns["token_hash"] == ("text", "NO", None)
+            scopes_type, scopes_nullable, scopes_default = columns["scopes"]
+            assert (scopes_type, scopes_nullable) == ("ARRAY", "NO")
+            assert "read" in str(scopes_default)
+            assert columns["last_used_at"] == (
+                "timestamp with time zone",
+                "YES",
+                None,
+            )
+            assert columns["expires_at"] == ("timestamp with time zone", "NO", None)
+            assert columns["revoked_at"] == ("timestamp with time zone", "YES", None)
+            assert columns["created_at"] == (
+                "timestamp with time zone",
+                "NO",
+                "now()",
+            )
+            assert columns["updated_at"] == (
+                "timestamp with time zone",
+                "NO",
+                "now()",
+            )
+
+            constraints = {
+                row[0]: row[1]
+                for row in connection.execute(
+                    text(
+                        "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
+                        "WHERE conrelid = 'auth_tokens'::regclass"
+                    )
+                )
+            }
+            assert "PRIMARY KEY (id)" in constraints["pk_auth_tokens"]
+            assert "UNIQUE (token_hash)" in constraints["uq_auth_tokens_token_hash"]
+            assert "ON DELETE CASCADE" in constraints["fk_auth_tokens_user_id_auth_users"]
+            assert "char_length(token_hash) = 64" in constraints["ck_auth_tokens_token_hash_length"]
+            assert "scopes" in constraints["ck_auth_tokens_scopes"]
+
+            indexes = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT indexname FROM pg_indexes "
+                        "WHERE schemaname = 'public' AND tablename = 'auth_tokens'"
+                    )
+                )
+            }
+            assert {
+                "pk_auth_tokens",
+                "uq_auth_tokens_token_hash",
+                "ix_auth_tokens_user_id",
+                "ix_auth_tokens_expires_at",
+            } <= indexes
+
+            user_id = connection.execute(
+                text(
+                    "INSERT INTO auth_users (oidc_issuer, oidc_subject) "
+                    "VALUES ('https://issuer.example.test', 'token-owner') RETURNING id"
+                )
+            ).scalar_one()
+            inserted = connection.execute(
+                text(
+                    "INSERT INTO auth_tokens (user_id, name, token_hash, expires_at) "
+                    "VALUES (:user_id, 'default-scope', :hash, now() + interval '90 days') "
+                    "RETURNING scopes"
+                ),
+                {"user_id": user_id, "hash": "a" * 64},
+            ).scalar_one()
+            assert list(inserted) == ["read"]
+            connection.execute(text("DELETE FROM auth_users WHERE id = :id"), {"id": user_id})
+            assert connection.execute(text("SELECT count(*) FROM auth_tokens")).scalar_one() == 0
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM show WHERE name = 'tokens-existing-show'")
+                ).scalar_one()
+                == 1
+            )
+    finally:
+        engine.dispose()
+
+    command.downgrade(config, "0025")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        after_tables = _table_names(engine)
+        assert after_tables == before_tables
+        assert "auth_tokens" not in after_tables
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM show WHERE name = 'tokens-existing-show'")
                 ).scalar_one()
                 == 1
             )

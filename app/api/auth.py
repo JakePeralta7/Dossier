@@ -36,6 +36,7 @@ from app.core.exceptions import DomainError
 from app.core.settings_errors import SettingsValidationError
 from app.core.settings_runtime import RuntimeSettings
 from app.services.auth import AuthService, ResolvedSession
+from app.services.auth_tokens import ResolvedApiToken
 
 logger = logging.getLogger("dossier.auth")
 
@@ -164,7 +165,10 @@ def _invalid_state() -> AuthRouteError:
 
 @router.get("/api/auth/session", response_model=AuthSessionOut, responses=errors(503))
 async def auth_session(request: Request) -> AuthSessionOut:
-    """Public auth probe; only a resolved session exposes user and CSRF."""
+    """Public auth probe; a resolved session or API token exposes the user.
+
+    Sessions also expose their CSRF token; API tokens never carry one.
+    """
 
     try:
         config = _runtime(request).effective()
@@ -174,6 +178,19 @@ async def auth_session(request: Request) -> AuthSessionOut:
         return AuthSessionOut(auth_enabled=False, authenticated=False)
     if config.auth_misconfigured or _secret_unavailable(request):
         return AuthSessionOut(auth_enabled=True, authenticated=False)
+    token: ResolvedApiToken | None = getattr(request.state, "auth_token", None)
+    if token is not None:
+        user = token.user
+        return AuthSessionOut(
+            auth_enabled=True,
+            authenticated=True,
+            user=AuthUserOut(
+                email=user.email,
+                name=user.name,
+                preferred_username=user.preferred_username,
+            ),
+            csrf_token=None,
+        )
     resolved: ResolvedSession | None = getattr(request.state, "auth_session", None)
     if resolved is None:
         return AuthSessionOut(auth_enabled=True, authenticated=False)

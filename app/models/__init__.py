@@ -1,6 +1,6 @@
 """Import every model module so all mappers and registry entries exist."""
 
-from app.models.auth import AuthSession, AuthUser
+from app.models.auth import AuthSession, AuthToken, AuthUser
 from app.models.edit_project import EditProject, EditProjectRevision
 from app.models.episode import Episode
 from app.models.face_identity_match import FaceIdentityMatch
@@ -28,6 +28,7 @@ from app.models.voiceprint import Voiceprint
 __all__ = [
     "MODEL_REGISTRY",
     "AuthSession",
+    "AuthToken",
     "AuthUser",
     "EditProject",
     "EditProjectRevision",
