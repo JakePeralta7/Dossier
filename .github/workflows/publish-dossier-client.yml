@@ -1,0 +1,93 @@
+name: Publish dossier-client
+
+# Tag-gated release: a `dossier-client-v<version>` tag publishes the wheel that
+# the gated build produces. The actual publish is operator-approved via the
+# `pypi-dossier-client` environment; this workflow is the only path.
+on:
+  push:
+    tags: ["dossier-client-v*"]
+
+# Least privilege: the verify job only reads the repo. `id-token: write` for
+# Trusted Publishing is granted to the publish job alone below (job
+# permissions replace, not extend, this floor). There is no PyPI token
+# anywhere: PyPI trusts this workflow via OIDC.
+permissions:
+  contents: read
+
+# A publish run is never cancelled mid-flight; a newer tag queues behind it.
+concurrency:
+  group: publish-dossier-client-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ci.yml is not reusable (no workflow_call), so this job re-runs the exact
+  # client gates from the `client` CI job before anything is built.
+  verify:
+    name: Verify tag and client gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: clients/python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # Single version source: the tag must equal clients/python's version.
+      - name: Verify tag matches client version
+        run: |
+          tag="${GITHUB_REF_NAME#dossier-client-v}"
+          version="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")"
+          echo "tag=$tag version=$version"
+          test "$tag" = "$version"
+      - name: Lockfile is current
+        run: uv lock --check
+      - name: Install (locked)
+        run: uv sync --frozen --group dev
+      - name: Lint
+        run: uv run ruff check .
+      - name: Format check
+        run: uv run ruff format --check .
+      - name: Type check
+        run: uv run mypy src
+      - name: Import contracts
+        run: uv run lint-imports
+      - name: Operation registry
+        run: uv run python -m dossier_client.registry --check
+      - name: Generated models freshness
+        run: uv run python scripts/generate_models.py --check
+      - name: Public contract coverage
+        run: uv run python scripts/check_openapi_contract.py
+      - name: Test
+        run: uv run pytest -q
+      - name: Build (no local sources)
+        run: uv build --no-sources
+      - name: Inspect the wheel
+        run: uv run python scripts/check_wheel.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dossier-client-dist
+          path: clients/python/dist/
+
+  publish:
+    name: Publish to PyPI
+    needs: verify
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-dossier-client
+      url: https://pypi.org/p/dossier-client
+    permissions:
+      id-token: write # Trusted Publishing (OIDC); never a PyPI token
+      contents: read
+    steps:
+      # Least privilege: the publish job neither checks out source nor builds;
+      # it only uploads the artifact the gated verify job produced.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dossier-client-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

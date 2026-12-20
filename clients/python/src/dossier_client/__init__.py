@@ -1,0 +1,111 @@
+"""Python client for the Dossier public programmatic API (/api/v1)."""
+
+from ._version import __version__
+from .client import AsyncDossierClient, DossierClient
+from .errors import (
+    AuthenticationError,
+    ConfigurationError,
+    ConflictError,
+    DossierClientError,
+    FieldError,
+    NotFoundError,
+    PayloadTooLargeError,
+    PermissionDeniedError,
+    PluginError,
+    PreconditionRequiredError,
+    ProtocolError,
+    RangeNotSatisfiableError,
+    RateLimitedError,
+    ServerError,
+    TransportError,
+    UnsupportedMediaTypeError,
+    ValidationFailedError,
+)
+from .executor import AsyncExecutor, OperationResult, SyncExecutor
+from .operations import OPERATIONS, default_registry
+from .pagination import Page, aiter_all, iter_all
+from .plugins.base import Plugin, PluginChain, PluginIssue, PluginSlot
+from .plugins.builtin import (
+    AuthPlugin,
+    CorrelationPlugin,
+    ReadOnlyGuardPlugin,
+    RedactionPlugin,
+    UrlGuardPlugin,
+)
+from .registry import (
+    Operation,
+    OperationRegistry,
+    PaginationKind,
+    ResponseKind,
+    Scope,
+)
+from .resources import Resources
+from .retry import RetryDecision, RetryPolicy
+from .transport import (
+    MAX_TIMEOUT_SECONDS,
+    AsyncTransport,
+    HttpxAsyncTransport,
+    HttpxSyncTransport,
+    PreparedRequest,
+    RawResponse,
+    SyncTransport,
+    Timeout,
+    normalize_base_url,
+)
+
+__all__ = [
+    "MAX_TIMEOUT_SECONDS",
+    "OPERATIONS",
+    "AsyncDossierClient",
+    "AsyncExecutor",
+    "AsyncTransport",
+    "AuthenticationError",
+    "AuthPlugin",
+    "ConfigurationError",
+    "ConflictError",
+    "CorrelationPlugin",
+    "DossierClient",
+    "DossierClientError",
+    "FieldError",
+    "HttpxAsyncTransport",
+    "HttpxSyncTransport",
+    "NotFoundError",
+    "Operation",
+    "OperationRegistry",
+    "OperationResult",
+    "Page",
+    "PaginationKind",
+    "PayloadTooLargeError",
+    "PermissionDeniedError",
+    "Plugin",
+    "PluginChain",
+    "PluginError",
+    "PluginIssue",
+    "PluginSlot",
+    "PreconditionRequiredError",
+    "PreparedRequest",
+    "ProtocolError",
+    "RangeNotSatisfiableError",
+    "RateLimitedError",
+    "RawResponse",
+    "ReadOnlyGuardPlugin",
+    "RedactionPlugin",
+    "Resources",
+    "ResponseKind",
+    "RetryDecision",
+    "RetryPolicy",
+    "Scope",
+    "ServerError",
+    "SyncExecutor",
+    "SyncTransport",
+    "Timeout",
+    "TransportError",
+    "UnsupportedMediaTypeError",
+    "UrlGuardPlugin",
+    "ValidationFailedError",
+    "__version__",
+    "aiter_all",
+    "default_registry",
+    "iter_all",
+    "normalize_base_url",
+]

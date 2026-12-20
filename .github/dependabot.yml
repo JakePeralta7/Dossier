@@ -10,6 +10,13 @@ updates:
     groups:
       python:
         patterns: ["*"]
+  - package-ecosystem: uv
+    directory: /clients/python
+    schedule:
+      interval: weekly
+    groups:
+      python-client:
+        patterns: ["*"]
   - package-ecosystem: pip
     directory: /training
     schedule:
