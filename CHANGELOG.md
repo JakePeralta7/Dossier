@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Standalone `dossier-mcp` stdio MCP server (`mcp/dossier-mcp`, its own uv
+  project and CI job) over `dossier-client`: read-only by default,
+  registry-derived tool annotations, destructive tools gated by
+  `confirm=true`, coded RFC 9457 errors with token redaction, and a
+  fail-closed operation table that never exposes settings, setup, auth/token
+  lifecycle, editor-capability, media/download or multipart routes. Ships a
+  digest-pinned non-root Dockerfile and an operator-gated GHCR workflow (no
+  image is published).
+
 - Programmatic access: hashed, scoped, revocable, expiring `dos_` API tokens
   (`auth_tokens`, migration `0026`) with Bearer authentication that takes
   precedence over the session cookie (uniform 401, no fallback), CSRF waived

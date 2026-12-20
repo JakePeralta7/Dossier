@@ -1,0 +1,88 @@
+name: Publish dossier-mcp image
+
+# Tag-gated image build: a `dossier-mcp-v<version>` tag builds and pushes the
+# stdio MCP image. The push is operator-approved via the `ghcr-dossier-mcp`
+# environment; this workflow is the only path and it was never run by the
+# implementation task. No digest is known until the operator runs it.
+on:
+  push:
+    tags: ["dossier-mcp-v*"]
+
+# Least privilege: the verify job only reads the repo. `packages: write` is
+# granted to the publish job alone below.
+permissions:
+  contents: read
+
+# An image publish is never cancelled mid-flight; a newer tag queues behind it.
+concurrency:
+  group: publish-dossier-mcp-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify tag and MCP gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: mcp/dossier-mcp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # The tag must equal both version sources: pyproject.toml and the
+      # packaged _version.py that serverInfo.version reports.
+      - name: Verify tag matches MCP version
+        run: |
+          tag="${GITHUB_REF_NAME#dossier-mcp-v}"
+          pyproject="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")"
+          packaged="$(grep -oE '^__version__ = "[^"]+"' src/dossier_mcp/_version.py | cut -d'"' -f2)"
+          echo "tag=$tag pyproject=$pyproject _version=$packaged"
+          test "$tag" = "$pyproject"
+          test "$tag" = "$packaged"
+      - name: Lockfile is current
+        run: uv lock --check
+      - name: Install (locked)
+        run: uv sync --frozen --group dev
+      - name: Lint
+        run: uv run ruff check .
+      - name: Format check
+        run: uv run ruff format --check .
+      - name: Type check
+        run: uv run mypy src
+      - name: Test
+        run: uv run pytest -q
+
+  publish:
+    name: Build and push the image
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: ghcr-dossier-mcp
+      url: https://github.com/JakePeralta7/Dossier/pkgs/container/dossier-mcp
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push (version and sha tags, never latest)
+        env:
+          IMAGE: ghcr.io/jakeperalta7/dossier-mcp
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#dossier-mcp-v}"
+          sha="sha-${GITHUB_SHA::12}"
+          docker build -f mcp/dossier-mcp/Dockerfile -t "$IMAGE:$version" -t "$IMAGE:$sha" .
+          docker push "$IMAGE:$version"
+          docker push "$IMAGE:$sha"

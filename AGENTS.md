@@ -23,6 +23,10 @@ only supported runtime. See `docs/architecture.md` for the full design and
 - `clients/python/` — the independent `dossier-client` uv project (own
   `pyproject.toml`, `uv.lock`, `.venv` and CI job; never a uv workspace
   member). See `clients/python/AGENTS.md`.
+- `mcp/dossier-mcp/` — the independent `dossier-mcp` stdio MCP server over
+  `dossier-client` (own `pyproject.toml`, `uv.lock`, `.venv` and CI job;
+  never a uv workspace member; read-only by default). See
+  `mcp/dossier-mcp/AGENTS.md`.
 - `migrations/` — Alembic environment and revisions (sync, DDL role).
 - `docker/` — API, worker, training and FilmCraft Dockerfiles
   (`api.Dockerfile`, `worker.Dockerfile`, `train.Dockerfile`,
@@ -190,8 +194,9 @@ the unfrozen `uv sync --extra dev` in Commands is the local dev setup.
 
 The ecosystem baseline is recorded in the hub's `docs/toolchain-baseline.md`
 (XAPP-09/EAB-8). Dependency updates use Dependabot
-(`.github/dependabot.yml`) with separate groups for `uv` (`/`), `pip`
-(`/training`), `npm` (`/web` and `/web/codegen`), `docker` (`/docker`),
+(`.github/dependabot.yml`) with separate groups for `uv` (`/` and
+`/mcp/dossier-mcp`), `pip` (`/training`), `npm` (`/web` and `/web/codegen`),
+`docker` (`/docker` and `/mcp/dossier-mcp`),
 `docker-compose`, `github-actions` and `submodules`; there is no Renovate
 config and no local `docs/toolchain.md`.
 

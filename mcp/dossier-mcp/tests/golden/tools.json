@@ -1,0 +1,3526 @@
+{
+  "episodes_analyze": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Queue the analysis pipeline for an episode (returns the job).",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "episodes_create": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Create an episode in a show.",
+    "input_schema": {
+      "$defs": {
+        "EpisodeCreate": {
+          "additionalProperties": true,
+          "properties": {
+            "season_id": {
+              "format": "uuid",
+              "title": "Season Id",
+              "type": "string"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "",
+              "title": "Title"
+            }
+          },
+          "required": [
+            "season_id"
+          ],
+          "title": "EpisodeCreate",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/EpisodeCreate"
+        },
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "episodes_delete": {
+    "annotations": {
+      "destructive_hint": true,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Delete an episode (requires confirm=true).",
+    "input_schema": {
+      "properties": {
+        "confirm": {
+          "default": false,
+          "description": "Must be true to perform this destructive or hard-to-reverse operation.",
+          "type": "boolean"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Envelope for delete operations.",
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "deleted",
+        "status"
+      ],
+      "title": "DeletedResult",
+      "type": "object"
+    }
+  },
+  "episodes_get": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "Get one episode with its detail fields.",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "episodes_ingest": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Ingest an episode's sources (optionally rebuilding them).",
+    "input_schema": {
+      "$defs": {
+        "EpisodeIngest": {
+          "additionalProperties": true,
+          "properties": {
+            "rebuild_sources": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": false,
+              "title": "Rebuild Sources"
+            }
+          },
+          "title": "EpisodeIngest",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/EpisodeIngest"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "episodes_list": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List a show's episodes (paginated envelope).",
+    "input_schema": {
+      "properties": {
+        "limit": {
+          "default": 50,
+          "description": "Maximum rows to return (default 50). Values above DOSSIER_MAX_ROWS are clamped to that cap.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Zero-based row offset (default 0).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Uniform envelope for a page of a paginated list tool.",
+      "properties": {
+        "has_more": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "next_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "type": "string"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "returned_count",
+        "has_more",
+        "next_offset",
+        "query_id"
+      ],
+      "title": "ListResult",
+      "type": "object"
+    }
+  },
+  "episodes_move_to_season": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Move an episode to another season (or to unseasoned when null).",
+    "input_schema": {
+      "$defs": {
+        "EpisodeSeasonUpdate": {
+          "additionalProperties": true,
+          "properties": {
+            "season_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Season Id"
+            }
+          },
+          "required": [
+            "season_id"
+          ],
+          "title": "EpisodeSeasonUpdate",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/EpisodeSeasonUpdate"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "episodes_set_source_kind": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Set the kind of one episode source.",
+    "input_schema": {
+      "$defs": {
+        "Kind1": {
+          "enum": [
+            "mic",
+            "mixed"
+          ],
+          "title": "Kind1",
+          "type": "string"
+        },
+        "SourceKindUpdate": {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/Kind1",
+              "title": "Kind"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "SourceKindUpdate",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/SourceKindUpdate"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "source_id": {
+          "description": "Episode source UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id",
+        "source_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "exports_episode": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Queue an export job for one episode (returns the job).",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "exports_show_pensieve": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Queue a Pensieve export for a show (optional model selection; returns the job).",
+    "input_schema": {
+      "$defs": {
+        "PensieveExportRequest": {
+          "additionalProperties": true,
+          "properties": {
+            "asd_model_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Asd Model Id"
+            },
+            "include_weights": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": true,
+              "title": "Include Weights"
+            },
+            "voice_model_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Voice Model Id"
+            }
+          },
+          "title": "PensieveExportRequest",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PensieveExportRequest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_assign_face_cluster": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Assign a face cluster to a person (or clear it).",
+    "input_schema": {
+      "$defs": {
+        "FaceClusterAssign": {
+          "additionalProperties": true,
+          "properties": {
+            "confirmed": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": false,
+              "title": "Confirmed"
+            },
+            "person_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Person Id"
+            }
+          },
+          "title": "FaceClusterAssign",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/FaceClusterAssign"
+        },
+        "cluster_key": {
+          "description": "Opaque match/face cluster key as returned by Dossier.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id",
+        "cluster_key",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_auto_assign_faces": {
+    "annotations": {
+      "destructive_hint": true,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Bulk auto-assign faces to people (requires confirm=true).",
+    "input_schema": {
+      "properties": {
+        "confirm": {
+          "default": false,
+          "description": "Must be true to perform this destructive or hard-to-reverse operation.",
+          "type": "boolean"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_carryover_confirm": {
+    "annotations": {
+      "destructive_hint": true,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Apply attested carryover selections (requires confirm=true).",
+    "input_schema": {
+      "$defs": {
+        "CarryoverConfirmIn": {
+          "additionalProperties": true,
+          "properties": {
+            "attested": {
+              "title": "Attested",
+              "type": "boolean"
+            },
+            "selections": {
+              "items": {
+                "$ref": "#/$defs/CarryoverSelectionIn"
+              },
+              "minItems": 1,
+              "title": "Selections",
+              "type": "array"
+            }
+          },
+          "required": [
+            "attested",
+            "selections"
+          ],
+          "title": "CarryoverConfirmIn",
+          "type": "object"
+        },
+        "CarryoverSelectionIn": {
+          "additionalProperties": true,
+          "properties": {
+            "cluster": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Cluster",
+              "type": "string"
+            },
+            "person_id": {
+              "format": "uuid",
+              "title": "Person Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "cluster",
+            "person_id"
+          ],
+          "title": "CarryoverSelectionIn",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/CarryoverConfirmIn"
+        },
+        "confirm": {
+          "default": false,
+          "description": "Must be true to perform this destructive or hard-to-reverse operation.",
+          "type": "boolean"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_carryover_preview": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "Preview carrying identities over from the previous episode.",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_derive_seats": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Derive seat positions from an episode's face tracks.",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_enrol_face_exemplar": {
+    "annotations": {
+      "destructive_hint": true,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Enroll a face exemplar for a person (biometric; requires confirm=true).",
+    "input_schema": {
+      "$defs": {
+        "FaceClusterEnrol": {
+          "additionalProperties": true,
+          "properties": {
+            "person_id": {
+              "format": "uuid",
+              "title": "Person Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "person_id"
+          ],
+          "title": "FaceClusterEnrol",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/FaceClusterEnrol"
+        },
+        "cluster_key": {
+          "description": "Opaque match/face cluster key as returned by Dossier.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "confirm": {
+          "default": false,
+          "description": "Must be true to perform this destructive or hard-to-reverse operation.",
+          "type": "boolean"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id",
+        "cluster_key",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_exclude_face_track": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Include or exclude one face track from clustering.",
+    "input_schema": {
+      "$defs": {
+        "FaceTrackExclude": {
+          "additionalProperties": true,
+          "properties": {
+            "excluded": {
+              "title": "Excluded",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "excluded"
+          ],
+          "title": "FaceTrackExclude",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/FaceTrackExclude"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "track_id": {
+          "description": "Face track UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id",
+        "track_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_face_clusters": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List an episode's face clusters.",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_fit_auto_assign": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Fit the automatic face-assignment threshold for an episode (no writes).",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_matches": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List an episode's match overview rows (bare array, capped).",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Envelope for a bare-array endpoint, capped by DOSSIER_MAX_ROWS.",
+      "properties": {
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "total_count": {
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items",
+        "total_count",
+        "returned_count",
+        "truncated"
+      ],
+      "title": "ArrayResult",
+      "type": "object"
+    }
+  },
+  "identity_merge_clusters": {
+    "annotations": {
+      "destructive_hint": true,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Merge one match cluster into another (requires confirm=true).",
+    "input_schema": {
+      "$defs": {
+        "MatchMerge": {
+          "additionalProperties": true,
+          "properties": {
+            "from_cluster": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "From Cluster",
+              "type": "string"
+            },
+            "into_cluster": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Into Cluster",
+              "type": "string"
+            }
+          },
+          "required": [
+            "from_cluster",
+            "into_cluster"
+          ],
+          "title": "MatchMerge",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/MatchMerge"
+        },
+        "confirm": {
+          "default": false,
+          "description": "Must be true to perform this destructive or hard-to-reverse operation.",
+          "type": "boolean"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_merge_face_clusters": {
+    "annotations": {
+      "destructive_hint": true,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Merge one face cluster into another (requires confirm=true).",
+    "input_schema": {
+      "$defs": {
+        "FaceClusterMerge": {
+          "additionalProperties": true,
+          "properties": {
+            "from_key": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "From Key",
+              "type": "string"
+            },
+            "into_key": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Into Key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "from_key",
+            "into_key"
+          ],
+          "title": "FaceClusterMerge",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/FaceClusterMerge"
+        },
+        "confirm": {
+          "default": false,
+          "description": "Must be true to perform this destructive or hard-to-reverse operation.",
+          "type": "boolean"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_seed_proposals": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "Propose seed clusters for an episode.",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_split_cluster": {
+    "annotations": {
+      "destructive_hint": true,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Split turns out of a match cluster (requires confirm=true).",
+    "input_schema": {
+      "$defs": {
+        "MatchSplit": {
+          "additionalProperties": true,
+          "properties": {
+            "new_cluster": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NewCluster"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "New Cluster"
+            },
+            "turn_ids": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "minItems": 1,
+              "title": "Turn Ids",
+              "type": "array"
+            }
+          },
+          "required": [
+            "turn_ids"
+          ],
+          "title": "MatchSplit",
+          "type": "object"
+        },
+        "NewCluster": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "New Cluster",
+          "type": "string"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/MatchSplit"
+        },
+        "cluster": {
+          "description": "Opaque match/face cluster key as returned by Dossier.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "confirm": {
+          "default": false,
+          "description": "Must be true to perform this destructive or hard-to-reverse operation.",
+          "type": "boolean"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id",
+        "cluster",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_split_face_cluster": {
+    "annotations": {
+      "destructive_hint": true,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Split tracks out of a face cluster (requires confirm=true).",
+    "input_schema": {
+      "$defs": {
+        "FaceClusterSplit": {
+          "additionalProperties": true,
+          "properties": {
+            "cluster_key": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Cluster Key",
+              "type": "string"
+            },
+            "track_ids": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "minItems": 1,
+              "title": "Track Ids",
+              "type": "array"
+            }
+          },
+          "required": [
+            "cluster_key",
+            "track_ids"
+          ],
+          "title": "FaceClusterSplit",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/FaceClusterSplit"
+        },
+        "confirm": {
+          "default": false,
+          "description": "Must be true to perform this destructive or hard-to-reverse operation.",
+          "type": "boolean"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_suggest_matches": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "Suggest person matches for an episode's clusters.",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "identity_upsert_match": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Create or update a cluster's person match.",
+    "input_schema": {
+      "$defs": {
+        "MatchUpsert": {
+          "additionalProperties": true,
+          "properties": {
+            "cluster": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Cluster",
+              "type": "string"
+            },
+            "confirmed": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": false,
+              "title": "Confirmed"
+            },
+            "face_track_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Face Track Id"
+            },
+            "person_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Person Id"
+            }
+          },
+          "required": [
+            "cluster"
+          ],
+          "title": "MatchUpsert",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/MatchUpsert"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "jobs_cancel": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Cancel a queued or running job.",
+    "input_schema": {
+      "properties": {
+        "job_id": {
+          "description": "Background job UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "jobs_enqueue": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Enqueue a background job.",
+    "input_schema": {
+      "$defs": {
+        "JobCreate": {
+          "additionalProperties": true,
+          "properties": {
+            "episode_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Episode Id"
+            },
+            "kind": {
+              "maxLength": 100,
+              "minLength": 1,
+              "title": "Kind",
+              "type": "string"
+            },
+            "params": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Params"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "JobCreate",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/JobCreate"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "jobs_get": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "Get one background job.",
+    "input_schema": {
+      "properties": {
+        "job_id": {
+          "description": "Background job UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "jobs_list": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List background jobs, optionally filtered by status, kind or episode.",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "anyOf": [
+            {
+              "description": "Episode UUID.",
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Maximum rows to return (default 50). Values above DOSSIER_MAX_ROWS are clamped to that cap.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Zero-based row offset (default 0).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Uniform envelope for a page of a paginated list tool.",
+      "properties": {
+        "has_more": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "next_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "type": "string"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "returned_count",
+        "has_more",
+        "next_offset",
+        "query_id"
+      ],
+      "title": "ListResult",
+      "type": "object"
+    }
+  },
+  "people_create": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Create a person in a show.",
+    "input_schema": {
+      "$defs": {
+        "PersonCreate": {
+          "additionalProperties": true,
+          "properties": {
+            "aliases": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Aliases"
+            },
+            "consent": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Consent"
+            },
+            "name": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+            },
+            "role": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "",
+              "title": "Role"
+            },
+            "show_id": {
+              "format": "uuid",
+              "title": "Show Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "show_id",
+            "name"
+          ],
+          "title": "PersonCreate",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/PersonCreate"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "people_delete": {
+    "annotations": {
+      "destructive_hint": true,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Delete a person (requires confirm=true).",
+    "input_schema": {
+      "properties": {
+        "confirm": {
+          "default": false,
+          "description": "Must be true to perform this destructive or hard-to-reverse operation.",
+          "type": "boolean"
+        },
+        "person_id": {
+          "description": "Person UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "person_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Envelope for delete operations.",
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "deleted",
+        "status"
+      ],
+      "title": "DeletedResult",
+      "type": "object"
+    }
+  },
+  "people_enroll": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Enroll a voiceprint for a person from an episode cluster.",
+    "input_schema": {
+      "$defs": {
+        "EnrollRequest": {
+          "additionalProperties": true,
+          "properties": {
+            "cluster": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Cluster",
+              "type": "string"
+            },
+            "episode_id": {
+              "format": "uuid",
+              "title": "Episode Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "episode_id",
+            "cluster"
+          ],
+          "title": "EnrollRequest",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/EnrollRequest"
+        },
+        "person_id": {
+          "description": "Person UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "person_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "people_get": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "Get one person with their detail fields.",
+    "input_schema": {
+      "properties": {
+        "person_id": {
+          "description": "Person UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "person_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "people_list": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List people, optionally filtered by show or name search.",
+    "input_schema": {
+      "properties": {
+        "limit": {
+          "default": 50,
+          "description": "Maximum rows to return (default 50). Values above DOSSIER_MAX_ROWS are clamped to that cap.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Zero-based row offset (default 0).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "search": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "show_id": {
+          "anyOf": [
+            {
+              "description": "Show UUID.",
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Uniform envelope for a page of a paginated list tool.",
+      "properties": {
+        "has_more": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "next_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "type": "string"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "returned_count",
+        "has_more",
+        "next_offset",
+        "query_id"
+      ],
+      "title": "ListResult",
+      "type": "object"
+    }
+  },
+  "people_list_voiceprints": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List a person's voiceprints (metadata only, capped by DOSSIER_MAX_ROWS).",
+    "input_schema": {
+      "properties": {
+        "person_id": {
+          "description": "Person UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "person_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Envelope for a bare-array endpoint, capped by DOSSIER_MAX_ROWS.",
+      "properties": {
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "total_count": {
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items",
+        "total_count",
+        "returned_count",
+        "truncated"
+      ],
+      "title": "ArrayResult",
+      "type": "object"
+    }
+  },
+  "people_set_seat": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Set a person's seat position for one camera.",
+    "input_schema": {
+      "$defs": {
+        "SeatUpsert": {
+          "additionalProperties": true,
+          "properties": {
+            "confidence": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": 0.0,
+              "title": "Confidence"
+            },
+            "cx": {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Cx",
+              "type": "number"
+            },
+            "cy": {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "title": "Cy",
+              "type": "number"
+            }
+          },
+          "required": [
+            "cx",
+            "cy"
+          ],
+          "title": "SeatUpsert",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/SeatUpsert"
+        },
+        "camera_key": {
+          "description": "Camera key for a seat position.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "person_id": {
+          "description": "Person UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "person_id",
+        "camera_key",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "people_update": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Update a person's name, role, aliases or consent metadata.",
+    "input_schema": {
+      "$defs": {
+        "Name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "PersonUpdate": {
+          "additionalProperties": true,
+          "properties": {
+            "aliases": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Aliases"
+            },
+            "consent": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Consent"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Name"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Name"
+            },
+            "role": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Role"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Role"
+            }
+          },
+          "title": "PersonUpdate",
+          "type": "object"
+        },
+        "Role": {
+          "maxLength": 200,
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/PersonUpdate"
+        },
+        "person_id": {
+          "description": "Person UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "person_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "resources_archive": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Archive a resource.",
+    "input_schema": {
+      "properties": {
+        "resource_id": {
+          "description": "Show resource UUID.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id",
+        "resource_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "resources_list": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List a show's resources, optionally filtered by kind or archived state.",
+    "input_schema": {
+      "properties": {
+        "include_archived": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Maximum rows to return (default 50). Values above DOSSIER_MAX_ROWS are clamped to that cap.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Zero-based row offset (default 0).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Uniform envelope for a page of a paginated list tool.",
+      "properties": {
+        "has_more": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "next_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "type": "string"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "returned_count",
+        "has_more",
+        "next_offset",
+        "query_id"
+      ],
+      "title": "ListResult",
+      "type": "object"
+    }
+  },
+  "resources_restore": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Restore an archived resource.",
+    "input_schema": {
+      "properties": {
+        "resource_id": {
+          "description": "Show resource UUID.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id",
+        "resource_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "resources_update": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Update a resource's name or metadata.",
+    "input_schema": {
+      "$defs": {
+        "Name1": {
+          "maxLength": 200,
+          "title": "Name",
+          "type": "string"
+        },
+        "ResourceUpdate": {
+          "additionalProperties": true,
+          "properties": {
+            "metadata": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Metadata"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Name1"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Name"
+            }
+          },
+          "title": "ResourceUpdate",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/ResourceUpdate"
+        },
+        "resource_id": {
+          "description": "Show resource UUID.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id",
+        "resource_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "seasons_create": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Create a season in a show.",
+    "input_schema": {
+      "$defs": {
+        "SeasonCreate": {
+          "additionalProperties": true,
+          "properties": {
+            "name": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "title": "SeasonCreate",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/SeasonCreate"
+        },
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "seasons_delete": {
+    "annotations": {
+      "destructive_hint": true,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Delete a season (requires confirm=true).",
+    "input_schema": {
+      "properties": {
+        "confirm": {
+          "default": false,
+          "description": "Must be true to perform this destructive or hard-to-reverse operation.",
+          "type": "boolean"
+        },
+        "season_id": {
+          "description": "Season UUID within a show.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id",
+        "season_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Envelope for delete operations.",
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "deleted",
+        "status"
+      ],
+      "title": "DeletedResult",
+      "type": "object"
+    }
+  },
+  "seasons_list": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List a show's seasons (bare array, capped by DOSSIER_MAX_ROWS).",
+    "input_schema": {
+      "properties": {
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Envelope for a bare-array endpoint, capped by DOSSIER_MAX_ROWS.",
+      "properties": {
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "total_count": {
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items",
+        "total_count",
+        "returned_count",
+        "truncated"
+      ],
+      "title": "ArrayResult",
+      "type": "object"
+    }
+  },
+  "seasons_rename": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Rename a season.",
+    "input_schema": {
+      "$defs": {
+        "SeasonUpdate": {
+          "additionalProperties": true,
+          "properties": {
+            "name": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "title": "SeasonUpdate",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/SeasonUpdate"
+        },
+        "season_id": {
+          "description": "Season UUID within a show.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id",
+        "season_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "shows_create": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Create a show.",
+    "input_schema": {
+      "$defs": {
+        "ShowCreate": {
+          "additionalProperties": true,
+          "properties": {
+            "language": {
+              "anyOf": [
+                {
+                  "maxLength": 16,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "he",
+              "title": "Language"
+            },
+            "name": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "title": "ShowCreate",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/ShowCreate"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "shows_get": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "Get one show with its detail fields.",
+    "input_schema": {
+      "properties": {
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "shows_list": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List shows (paginated envelope).",
+    "input_schema": {
+      "properties": {
+        "limit": {
+          "default": 50,
+          "description": "Maximum rows to return (default 50). Values above DOSSIER_MAX_ROWS are clamped to that cap.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Zero-based row offset (default 0).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Uniform envelope for a page of a paginated list tool.",
+      "properties": {
+        "has_more": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "next_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "type": "string"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "returned_count",
+        "has_more",
+        "next_offset",
+        "query_id"
+      ],
+      "title": "ListResult",
+      "type": "object"
+    }
+  },
+  "shows_list_people": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List people attached to a show (optional name search).",
+    "input_schema": {
+      "properties": {
+        "limit": {
+          "default": 50,
+          "description": "Maximum rows to return (default 50). Values above DOSSIER_MAX_ROWS are clamped to that cap.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Zero-based row offset (default 0).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "search": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Uniform envelope for a page of a paginated list tool.",
+      "properties": {
+        "has_more": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "next_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "type": "string"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "returned_count",
+        "has_more",
+        "next_offset",
+        "query_id"
+      ],
+      "title": "ListResult",
+      "type": "object"
+    }
+  },
+  "stats_episode": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "Get statistics for one episode.",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "stats_season": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "Get statistics for one season.",
+    "input_schema": {
+      "properties": {
+        "season_id": {
+          "description": "Season UUID within a show.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id",
+        "season_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "stats_show": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "Get statistics for one show.",
+    "input_schema": {
+      "properties": {
+        "show_id": {
+          "description": "Show UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "show_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "tracks_list": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List an episode's face tracks (paginated envelope).",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "description": "Maximum rows to return (default 50). Values above DOSSIER_MAX_ROWS are clamped to that cap.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Zero-based row offset (default 0).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Uniform envelope for a page of a paginated list tool.",
+      "properties": {
+        "has_more": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "next_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "type": "string"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "returned_count",
+        "has_more",
+        "next_offset",
+        "query_id"
+      ],
+      "title": "ListResult",
+      "type": "object"
+    }
+  },
+  "training_create_run": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Create a training run.",
+    "input_schema": {
+      "$defs": {
+        "Kind2": {
+          "enum": [
+            "voice",
+            "face",
+            "asd"
+          ],
+          "title": "Kind2",
+          "type": "string"
+        },
+        "Task": {
+          "enum": [
+            "eval",
+            "train"
+          ],
+          "title": "Task",
+          "type": "string"
+        },
+        "TrainingRunCreate": {
+          "additionalProperties": true,
+          "properties": {
+            "episode_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Episode Id"
+            },
+            "kind": {
+              "$ref": "#/$defs/Kind2",
+              "title": "Kind"
+            },
+            "name": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+            },
+            "params": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Params"
+            },
+            "task": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Task"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": "eval",
+              "title": "Task"
+            },
+            "version": {
+              "maxLength": 100,
+              "minLength": 1,
+              "title": "Version",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "version"
+          ],
+          "title": "TrainingRunCreate",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/TrainingRunCreate"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "training_get_run": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "Get one training run.",
+    "input_schema": {
+      "properties": {
+        "run_id": {
+          "description": "Training run UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "training_list_runs": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List training runs, optionally filtered by kind.",
+    "input_schema": {
+      "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "description": "Maximum rows to return (default 50). Values above DOSSIER_MAX_ROWS are clamped to that cap.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Zero-based row offset (default 0).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Uniform envelope for a page of a paginated list tool.",
+      "properties": {
+        "has_more": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "next_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "type": "string"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "returned_count",
+        "has_more",
+        "next_offset",
+        "query_id"
+      ],
+      "title": "ListResult",
+      "type": "object"
+    }
+  },
+  "transcript_get": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "Get an episode's transcript.",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "turns_list": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List an episode's speaker turns (paginated envelope).",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "description": "Maximum rows to return (default 50). Values above DOSSIER_MAX_ROWS are clamped to that cap.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Zero-based row offset (default 0).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Uniform envelope for a page of a paginated list tool.",
+      "properties": {
+        "has_more": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "next_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "type": "string"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "returned_count",
+        "has_more",
+        "next_offset",
+        "query_id"
+      ],
+      "title": "ListResult",
+      "type": "object"
+    }
+  },
+  "turns_list_unattributed": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List an episode's unattributed turns (paginated envelope).",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "description": "Maximum rows to return (default 50). Values above DOSSIER_MAX_ROWS are clamped to that cap.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Zero-based row offset (default 0).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Uniform envelope for a page of a paginated list tool.",
+      "properties": {
+        "has_more": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "next_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "type": "string"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "returned_count",
+        "has_more",
+        "next_offset",
+        "query_id"
+      ],
+      "title": "ListResult",
+      "type": "object"
+    }
+  },
+  "turns_override_speaker": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Override the speaker of one turn.",
+    "input_schema": {
+      "$defs": {
+        "SpeakerOverrideRequest": {
+          "additionalProperties": true,
+          "properties": {
+            "person_id": {
+              "format": "uuid",
+              "title": "Person Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "person_id"
+          ],
+          "title": "SpeakerOverrideRequest",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/SpeakerOverrideRequest"
+        },
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "turn_id": {
+          "description": "Speaker turn UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id",
+        "turn_id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "turns_resolve_speakers": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": false,
+      "open_world_hint": true,
+      "read_only_hint": false
+    },
+    "description": "Run speaker resolution for an episode.",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "type": "object"
+    }
+  },
+  "turns_speaker_audit": {
+    "annotations": {
+      "destructive_hint": false,
+      "idempotent_hint": true,
+      "open_world_hint": true,
+      "read_only_hint": true
+    },
+    "description": "List an episode's speaker audit rows (paginated envelope).",
+    "input_schema": {
+      "properties": {
+        "episode_id": {
+          "description": "Episode UUID.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "description": "Maximum rows to return (default 50). Values above DOSSIER_MAX_ROWS are clamped to that cap.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Zero-based row offset (default 0).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "episode_id"
+      ],
+      "type": "object"
+    },
+    "output_schema": {
+      "description": "Uniform envelope for a page of a paginated list tool.",
+      "properties": {
+        "has_more": {
+          "type": "boolean"
+        },
+        "items": {
+          "items": {},
+          "type": "array"
+        },
+        "next_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query_id": {
+          "type": "string"
+        },
+        "returned_count": {
+          "type": "integer"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "returned_count",
+        "has_more",
+        "next_offset",
+        "query_id"
+      ],
+      "title": "ListResult",
+      "type": "object"
+    }
+  }
+}
