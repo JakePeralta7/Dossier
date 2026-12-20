@@ -22,3 +22,12 @@ df5d6590b4327b3cd4afbafd2f624d34275e09e2:tests/test_config.py:generic-api-key:52
 df5d6590b4327b3cd4afbafd2f624d34275e09e2:tests/test_config.py:generic-api-key:543
 df5d6590b4327b3cd4afbafd2f624d34275e09e2:tests/test_training_storage.py:generic-api-key:662
 df5d6590b4327b3cd4afbafd2f624d34275e09e2:tests/test_settings_store.py:generic-api-key:154
+
+# Known false positive (generic-api-key) in the dossier-client transport
+# tests: the prepared-request repr fixture used a synthetic high-entropy
+# query token (dos_SECRET12345678) to prove URL query stripping and header
+# redaction. It is not credential material - the client only ever sends the
+# operator's real token in the Authorization header - and the current
+# fixture is a low-entropy placeholder. This fingerprint covers the
+# historical commit, which a history scan still reports.
+f1e7caf23d010358c1ff85cec2ba3bfe0770c881:clients/python/tests/test_transport.py:generic-api-key:257

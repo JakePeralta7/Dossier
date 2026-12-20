@@ -254,15 +254,16 @@ def test_transport_types_are_frozen_and_slotted(
 
 def test_prepared_request_repr_hides_header_values_and_url_secrets() -> None:
     request = make_request(
-        url="https://user:super-secret@dossier.example.com/api/v1/shows?token=dos_SECRET12345678",
+        url="https://user:super-secret@dossier.example.com/api/v1/shows?token=fixture",
         headers={
-            "Authorization": "Bearer dos_SECRET12345678",
+            "Authorization": "Bearer fixture",
             "Accept": "application/json",
         },
     )
     text = repr(request)
-    assert "dos_SECRET12345678" not in text
+    assert "fixture" not in text
     assert "super-secret" not in text
+    assert "?<query omitted>" in text
     assert "Authorization" in text
     assert "Accept" in text
 
