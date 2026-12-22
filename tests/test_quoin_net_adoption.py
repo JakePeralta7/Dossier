@@ -94,6 +94,26 @@ def test_safe_host_predicate_matches_the_former_regex(host: str) -> None:
     assert host_header_is_safe(host) == (_LEGACY_HOST_HEADER.fullmatch(host) is not None)
 
 
+# Character-level edges of the former regex, kept explicit because a future
+# quoin-net change could special-case one of them while the class
+# representatives above still agree: case, non-ASCII, an unclosed IPv6
+# bracket, and the disallowed "/", '"' and space.
+@pytest.mark.parametrize(
+    ("host", "safe"),
+    [
+        ("EXAMPLE.com", True),
+        ("ex\u00e4mple.com", False),
+        ("[::1", True),
+        ("evil.example/x", False),
+        ('quote"example', False),
+        ("two words", False),
+    ],
+)
+def test_safe_host_predicate_keeps_character_level_edges(host: str, safe: bool) -> None:
+    assert host_header_is_safe(host) is safe
+    assert host_header_is_safe(host) == (_LEGACY_HOST_HEADER.fullmatch(host) is not None)
+
+
 def test_safe_host_predicate_rejects_missing_host() -> None:
     assert not host_header_is_safe(None)
     assert not _LEGACY_HOST_HEADER.fullmatch("")
