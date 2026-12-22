@@ -1159,7 +1159,9 @@ def _jsonable(value: Any) -> Any:
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, Path):
-        return str(value)
+        # POSIX form on every host: a Windows store must not advertise
+        # backslash defaults that a POSIX deployment then reads differently.
+        return value.as_posix()
     if isinstance(value, SecretStr):
         return None
     if isinstance(value, (list, tuple)):
@@ -1172,6 +1174,10 @@ def _jsonable(value: Any) -> Any:
 def _field_default(key: str) -> Any:
     """The declared default of a persisted field, never a secret value."""
 
+    # Keyed by the registry's secret set, not the runtime type: a future
+    # secret declared as a plain string must not leak its default either.
+    if key in PERSISTED_SECRET_FIELDS:
+        return None
     field = Settings.model_fields[key]
     return _jsonable(field.get_default(call_default_factory=True))
 
@@ -1225,6 +1231,69 @@ def _build_field_spec(
     )
 
 
+def _validate_condition_value(group_id: str, key: str, value: str) -> None:
+    """Reject a condition value the condition field can never hold."""
+
+    setting_type, options = _derive_type(key)
+    if setting_type == "secret":
+        raise RuntimeError(
+            f"settings group {group_id!r} is conditioned on secret field {key!r}, "
+            "whose value is never exposed"
+        )
+    if setting_type == "bool":
+        allowed: tuple[str, ...] = ("true", "false")
+    elif setting_type == "enum":
+        allowed = options or ()
+    elif setting_type == "number":
+        try:
+            float(value)
+        except ValueError:
+            raise RuntimeError(
+                f"settings group {group_id!r} condition on {key!r} has non-numeric value {value!r}"
+            ) from None
+        return
+    else:
+        return
+    if value not in allowed:
+        raise RuntimeError(
+            f"settings group {group_id!r} condition on {key!r} has impossible value "
+            f"{value!r}; expected one of {allowed}"
+        )
+
+
+def _validate_condition_cycles(sections: tuple[SettingsSectionSpec, ...]) -> None:
+    """Reject mutual conditions: a group can never be reached if it waits on itself."""
+
+    owner: dict[str, str] = {}
+    conditions: dict[str, tuple[str, ...]] = {}
+    for section in sections:
+        for group in section.groups:
+            for field in group.fields:
+                owner[field.key] = group.anchor
+            conditions[group.anchor] = tuple(key for key, _ in group.visible_when)
+    state: dict[str, int] = {}
+    trail: list[str] = []
+
+    def visit(anchor: str) -> None:
+        status = state.get(anchor, 0)
+        if status == 2:
+            return
+        if status == 1:
+            cycle = " -> ".join([*trail, anchor])
+            raise RuntimeError(f"settings group conditions form a cycle: {cycle}")
+        state[anchor] = 1
+        trail.append(anchor)
+        for key in conditions.get(anchor, ()):
+            next_anchor = owner.get(key)
+            if next_anchor is not None:
+                visit(next_anchor)
+        trail.pop()
+        state[anchor] = 2
+
+    for anchor in conditions:
+        visit(anchor)
+
+
 def _build_sections() -> tuple[SettingsSectionSpec, ...]:
     fields = [
         _build_field_spec(
@@ -1237,6 +1306,7 @@ def _build_sections() -> tuple[SettingsSectionSpec, ...]:
         )
         for key, section, group, label, description, processes in _FIELD_ENTRIES
     ]
+    field_keys = {field.key for field in fields}
     fields_by_group: dict[tuple[str, str], list[SettingFieldSpec]] = {}
     for field in fields:
         fields_by_group.setdefault((field.section, field.group), []).append(field)
@@ -1259,17 +1329,23 @@ def _build_sections() -> tuple[SettingsSectionSpec, ...]:
                     raise RuntimeError(
                         f"advanced settings group {group_meta.id!r} hides unsafe fields: {unsafe}"
                     )
-            for condition_key, _ in visible_when:
+            for condition_key, condition_value in visible_when:
                 if condition_key not in Settings.model_fields:
                     raise RuntimeError(
                         f"settings group {group_meta.id!r} references unknown condition "
                         f"field {condition_key!r}"
+                    )
+                if condition_key not in field_keys:
+                    raise RuntimeError(
+                        f"settings group {group_meta.id!r} references non-persisted "
+                        f"condition field {condition_key!r}"
                     )
                 if any(field.key == condition_key for field in group_fields):
                     raise RuntimeError(
                         f"settings group {group_meta.id!r} is conditioned on its own "
                         f"field {condition_key!r}"
                     )
+                _validate_condition_value(group_meta.id, condition_key, condition_value)
             groups.append(
                 SettingsGroupSpec(
                     id=group_meta.id,
@@ -1290,6 +1366,7 @@ def _build_sections() -> tuple[SettingsSectionSpec, ...]:
                 anchor=f"settings-{section_meta.id}",
             )
         )
+    _validate_condition_cycles(tuple(sections))
     return tuple(sections)
 
 

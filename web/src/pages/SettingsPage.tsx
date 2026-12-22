@@ -8,6 +8,7 @@ import {
   CardBody,
   CardHeader,
   CheckboxField,
+  ConfirmDialog,
   ErrorSummary,
   type ErrorSummaryItem,
   Field,
@@ -22,7 +23,8 @@ import {
   SettingsSaveBar,
 } from "@ui";
 import { Cog } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { ApiError } from "../api/errors";
 import { QUERY_KEYS } from "../api/query-keys";
@@ -46,6 +48,18 @@ interface SecretDraft {
 }
 
 const KEEP_SECRET: SecretDraft = { action: "keep", value: "" };
+
+/** A departure held until the unsaved-changes dialog is answered. */
+type PendingLeave = { kind: "back" } | { kind: "link"; to: string };
+
+/** True when the OS asks for calm: hash jumps scroll instantly, not smoothly. */
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
 
 type SettingGroup = SettingsView["sections"][number]["groups"][number];
 
@@ -512,6 +526,7 @@ interface FieldErrors {
 
 export function SettingsPage() {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const settingsQuery = useQuery({
     queryKey: QUERY_KEYS.settings.view(),
     queryFn: ({ signal }) => api.getSettings(signal),
@@ -534,6 +549,13 @@ export function SettingsPage() {
     typeof window === "undefined" ? "" : window.location.hash.replace(/^#/, ""),
   );
   const [pendingFocus, setPendingFocus] = useState<string | null>(null);
+  const [pendingLeave, setPendingLeave] = useState<PendingLeave | null>(null);
+  const [confirmDiscardAll, setConfirmDiscardAll] = useState(false);
+  // The URL as of the last committed location, captured before any popstate
+  // moves the browser away from it (see the in-app leave guard below).
+  const currentUrlRef = useRef(typeof window === "undefined" ? "" : window.location.href);
+  const allowNextPopStateRef = useRef(false);
+  const scrolledHashRef = useRef<string | null>(null);
 
   const resetFrom = useCallback((next: SettingsView) => {
     setDraft(buildDraft(next));
@@ -555,12 +577,36 @@ export function SettingsPage() {
     () => (view ? groupAnchorForHash(hashTarget, view) : null),
     [hashTarget, view],
   );
+  const dirtyRef = useRef(dirty);
 
   useEffect(() => {
-    const update = () => setHashTarget(window.location.hash.replace(/^#/, ""));
+    dirtyRef.current = dirty;
+  }, [dirty]);
+
+  useEffect(() => {
+    const update = () => {
+      setHashTarget(window.location.hash.replace(/^#/, ""));
+      currentUrlRef.current = window.location.href;
+    };
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, []);
+
+  // A deep link resolves only after the settings query has rendered the
+  // groups, which is later than the browser's native fragment scroll. Scroll
+  // once per target, after the hash target's group is available (expanded by
+  // the hash reason above); reduced motion gets an instant jump.
+  useEffect(() => {
+    if (!view || !hashTarget || !hashGroup) return;
+    if (scrolledHashRef.current === hashTarget) return;
+    const element = document.getElementById(hashTarget) ?? document.getElementById(hashGroup);
+    if (!element) return;
+    scrolledHashRef.current = hashTarget;
+    element.scrollIntoView({
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+      block: "start",
+    });
+  }, [view, hashGroup, hashTarget]);
 
   // Keep the draft (including secret intents) inside the leave guard.
   useEffect(() => {
@@ -572,6 +618,68 @@ export function SettingsPage() {
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [dirty]);
+
+  // In-app departures bypass `beforeunload`: while dirty, re-push the settings
+  // URL on Back/Forward to stay, confirm, and only then navigate back once -
+  // the confirming navigation's own popstate is let through by the suppress
+  // flag. Hash-only history moves stay in the page and keep the draft.
+  useEffect(() => {
+    const onPopState = () => {
+      if (allowNextPopStateRef.current) {
+        allowNextPopStateRef.current = false;
+        return;
+      }
+      if (!dirtyRef.current || !currentUrlRef.current) return;
+      const previous = new URL(currentUrlRef.current);
+      const current = new URL(window.location.href);
+      if (current.pathname === previous.pathname && current.search === previous.search) return;
+      window.history.pushState(null, "", currentUrlRef.current);
+      setPendingLeave({ kind: "back" });
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  // Sidebar/breadcrumb links are ordinary anchors, so the popstate guard above
+  // never sees them. Capture same-origin link activations while dirty, hold
+  // them until confirmed, and leave hash links (in-page jumps) alone.
+  useEffect(() => {
+    const onClick = (event: MouseEvent) => {
+      if (!dirtyRef.current) return;
+      if (event.defaultPrevented || event.button !== 0) return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const anchor = target.closest("a[href]");
+      if (!(anchor instanceof HTMLAnchorElement)) return;
+      if (anchor.target && anchor.target !== "_self") return;
+      if (anchor.hasAttribute("download")) return;
+      const href = anchor.getAttribute("href") ?? "";
+      if (!href || href.startsWith("#")) return;
+      const url = new URL(anchor.href, window.location.href);
+      if (url.origin !== window.location.origin) return;
+      // Same page (hash-only or identical): no draft is lost.
+      if (url.pathname === window.location.pathname && url.search === window.location.search) {
+        return;
+      }
+      event.preventDefault();
+      setPendingLeave({ kind: "link", to: `${url.pathname}${url.search}${url.hash}` });
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, []);
+
+  const confirmLeave = () => {
+    const pending = pendingLeave;
+    setPendingLeave(null);
+    if (!pending) return;
+    if (pending.kind === "back") {
+      allowNextPopStateRef.current = true;
+      window.history.back();
+      return;
+    }
+    navigate(pending.to);
+  };
 
   // Error-summary links focus their field directly; when the group was
   // manually collapsed the field is hidden at click time, so reveal the
@@ -809,7 +917,7 @@ export function SettingsPage() {
               setPendingFocus(fieldId);
             }}
           >
-            <ErrorSummary errors={summary} documentTitle="Settings" />
+            <ErrorSummary errors={summary} heading="There is a problem" documentTitle="Settings" />
           </div>
 
           {conflict ? (
@@ -948,6 +1056,7 @@ export function SettingsPage() {
               dirty={dirty}
               saving={saveMut.isPending}
               onDiscard={reset}
+              onDiscardAll={() => setConfirmDiscardAll(true)}
               summary={
                 <span>
                   {dirty ? "Unsaved changes" : "No unsaved changes"}
@@ -967,6 +1076,35 @@ export function SettingsPage() {
             </Alert>
           ) : null}
           {operatorQuery.data ? <OperatorFacts facts={operatorQuery.data} /> : null}
+
+          <ConfirmDialog
+            open={pendingLeave !== null}
+            title="Leave Settings?"
+            description="Unsaved settings changes, including pending secret replacements or clears, will be lost. Leave Settings anyway?"
+            confirmLabel="Discard changes"
+            cancelLabel="Keep editing"
+            onConfirm={confirmLeave}
+            onCancel={() => setPendingLeave(null)}
+            onOpenChange={(open) => {
+              if (!open) setPendingLeave(null);
+            }}
+          />
+
+          <ConfirmDialog
+            open={confirmDiscardAll}
+            title="Discard all changes?"
+            description="Every unsaved change on this page, including pending secret replacements and clears, will be reset to the saved values."
+            confirmLabel="Discard all changes"
+            cancelLabel="Cancel"
+            onConfirm={() => {
+              setConfirmDiscardAll(false);
+              reset();
+            }}
+            onCancel={() => setConfirmDiscardAll(false)}
+            onOpenChange={(open) => {
+              if (!open) setConfirmDiscardAll(false);
+            }}
+          />
         </div>
       ) : null}
     </PageLayout>

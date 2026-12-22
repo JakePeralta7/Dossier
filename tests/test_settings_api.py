@@ -336,6 +336,8 @@ async def test_get_settings_exposes_additive_group_and_field_metadata(
     assert fields["oidc_issuer_url"]["default"] == ""
     assert fields["match_floor"]["default"] == 0.65
     assert fields["oidc_allowed_groups"]["default"] == []
+    # Path defaults are host-independent POSIX strings, never Windows separators.
+    assert "\\" not in fields["models_dir"]["default"]
     # Secret defaults are never exposed as values.
     for secret_key in PERSISTED_SECRET_FIELDS:
         assert fields[secret_key]["default"] is None

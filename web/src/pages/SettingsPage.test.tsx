@@ -1,10 +1,10 @@
 import { expectNoSeriousAxeViolations } from "@jakeperalta7/ui-components/test/axe";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { HttpResponse, http } from "msw";
-import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it } from "vitest";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OperatorSettings, SettingField, SettingsView, SetupStatus } from "../api/types";
 import { renderWithQuery as render } from "../test/query";
 import { server } from "../test/server";
@@ -280,6 +280,20 @@ function renderSettings() {
   );
 }
 
+function renderSettingsWithNavigation() {
+  return render(
+    <MemoryRouter initialEntries={["/settings"]}>
+      <ReactRouterUiProvider>
+        <Link to="/episodes">Episodes</Link>
+        <Routes>
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/episodes" element={<p>Episodes page</p>} />
+        </Routes>
+      </ReactRouterUiProvider>
+    </MemoryRouter>,
+  );
+}
+
 interface PutCapture {
   revision?: number;
   values?: Record<string, unknown>;
@@ -465,13 +479,13 @@ describe("SettingsPage validation and conflicts", () => {
     await user.type(input, "2");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
-    expect(await screen.findByText("Please fix the following problem")).toBeVisible();
+    expect(await screen.findByText("There is a problem")).toBeVisible();
     expect(screen.getAllByText("Voice match floor: must be less than or equal to 1")).toHaveLength(
       2,
     );
     expect(document.title).toBe("Error: Settings");
     expect(input).toHaveAttribute("aria-invalid", "true");
-    const summary = screen.getByText("Please fix the following problem").closest("div");
+    const summary = screen.getByText("There is a problem").closest("div");
     expect(document.activeElement).toBe(summary);
 
     await user.click(
@@ -490,7 +504,7 @@ describe("SettingsPage validation and conflicts", () => {
     await user.click(await screen.findByLabelText("OIDC enabled"));
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
-    expect(await screen.findByText("Please fix the following problems")).toBeVisible();
+    expect(await screen.findByText("There is a problem")).toBeVisible();
     expect(
       screen.getAllByText("OIDC issuer URL: required when OIDC is enabled").length,
     ).toBeGreaterThanOrEqual(1);
@@ -624,6 +638,7 @@ describe("SettingsPage model artifacts", () => {
 
 afterEach(() => {
   window.location.hash = "";
+  window.history.replaceState(null, "", "/");
 });
 
 describe("SettingsPage disclosure", () => {
@@ -668,7 +683,8 @@ describe("SettingsPage disclosure", () => {
     );
   });
 
-  it("opens a group from a field hash deep link", async () => {
+  it("opens and scrolls to a group from a field hash deep link", async () => {
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
     window.location.hash = "#setting-face_min_width";
     serveSettings();
     renderSettings();
@@ -676,6 +692,29 @@ describe("SettingsPage disclosure", () => {
     expect(
       await screen.findByRole("button", { name: "Face detection and embedding" }),
     ).toHaveAttribute("aria-expanded", "true");
+    expect(scroll).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+    scroll.mockRestore();
+  });
+
+  it("scrolls deep links instantly under prefers-reduced-motion", async () => {
+    const original = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }) as typeof window.matchMedia;
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    try {
+      window.location.hash = "#settings-storage-s3";
+      serveSettings();
+      renderSettings();
+
+      await screen.findByRole("button", { name: "S3 object storage" });
+      expect(scroll).toHaveBeenCalledWith({ behavior: "auto", block: "start" });
+    } finally {
+      scroll.mockRestore();
+      window.matchMedia = original;
+    }
   });
 
   it("remembers a manual collapse and the error summary link reveals the erroring group", async () => {
@@ -769,6 +808,97 @@ describe("SettingsPage save scope and guards", () => {
     const dirty = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(dirty);
     expect(dirty.defaultPrevented).toBe(true);
+  });
+
+  it("holds a popstate departure while dirty and leaves only after confirmation", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "/settings");
+    const settingsUrl = window.location.href;
+    serveSettings();
+    renderSettings();
+    const input = await screen.findByLabelText("Voice match floor");
+    await user.clear(input);
+    await user.type(input, "0.7");
+
+    window.history.pushState(null, "", "/episodes");
+    const pushState = vi.spyOn(window.history, "pushState");
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    try {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+
+      expect(pushState).toHaveBeenCalledWith(null, "", settingsUrl);
+      const dialog = await screen.findByRole("dialog");
+      await user.click(within(dialog).getByRole("button", { name: "Discard changes" }));
+      expect(back).toHaveBeenCalledTimes(1);
+
+      // The confirming navigation's own popstate passes through suppressed.
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(pushState).toHaveBeenCalledTimes(1);
+      expect(back).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    } finally {
+      pushState.mockRestore();
+      back.mockRestore();
+    }
+  });
+
+  it("holds the leave guard for pending secret replacements", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "/settings");
+    serveSettings();
+    renderSettings();
+    await user.type(await screen.findByLabelText("S3 secret key"), "pending-secret");
+
+    window.history.pushState(null, "", "/episodes");
+    const pushState = vi.spyOn(window.history, "pushState");
+    try {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+
+      expect(pushState).toHaveBeenCalledTimes(1);
+      expect(await screen.findByRole("dialog")).toBeVisible();
+    } finally {
+      pushState.mockRestore();
+    }
+  });
+
+  it("holds an in-app link while dirty and navigates after confirmation", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    renderSettingsWithNavigation();
+    const input = await screen.findByLabelText("Voice match floor");
+    await user.clear(input);
+    await user.type(input, "0.7");
+
+    await user.click(screen.getByRole("link", { name: "Episodes" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(screen.queryByText("Episodes page")).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+    expect(screen.queryByText("Episodes page")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("link", { name: "Episodes" }));
+    const again = await screen.findByRole("dialog");
+    await user.click(within(again).getByRole("button", { name: "Discard changes" }));
+    expect(await screen.findByText("Episodes page")).toBeVisible();
+  });
+
+  it("requires confirmation before Discard all resets the page draft", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    renderSettings();
+    const input = await screen.findByLabelText("Voice match floor");
+    await user.clear(input);
+    await user.type(input, "0.7");
+
+    await user.click(screen.getByRole("button", { name: "Discard all" }));
+    let dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(input).toHaveValue(0.7);
+
+    await user.click(screen.getByRole("button", { name: "Discard all" }));
+    dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Discard all changes" }));
+    expect(input).toHaveValue(0.65);
+    expect(screen.getByText(/No unsaved changes/)).toBeVisible();
   });
 
   it("exposes the sticky save bar as a settings action group", async () => {

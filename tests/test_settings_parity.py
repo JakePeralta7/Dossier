@@ -13,6 +13,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from app.config import (
     BOOTSTRAP_ONLY_FIELDS,
     PERSISTED_ALL_FIELDS,
@@ -20,6 +22,7 @@ from app.config import (
     PERSISTED_SECRET_FIELDS,
     Settings,
 )
+from app.core import settings_registry as registry
 from app.core.settings_registry import SETTING_FIELDS, SETTINGS_SECTIONS
 from app.core.settings_runtime import (
     assemble_snapshot,
@@ -107,7 +110,8 @@ def test_registry_defaults_match_the_settings_model_without_secret_values() -> N
             # A secret default is never exposed as a value.
             assert spec.default is None
         elif isinstance(expected, Path):
-            assert spec.default == str(expected)
+            # POSIX form on every host, never a Windows backslash path.
+            assert spec.default == expected.as_posix()
         elif isinstance(expected, (list, tuple)):
             assert spec.default == list(expected)
         else:
@@ -138,3 +142,28 @@ def test_advanced_groups_hide_only_safe_fields_and_conditions_stay_visible() -> 
                 assert value in SETTING_FIELDS[key].options
             else:
                 assert value
+
+
+def test_field_default_is_none_for_registry_secret_keys_regardless_of_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The registry's secret set, not the runtime value type, decides redaction:
+    # a non-secret field forced into the set must still yield no default.
+    assert registry._field_default("match_floor") is not None
+    monkeypatch.setattr(
+        registry, "PERSISTED_SECRET_FIELDS", registry.PERSISTED_SECRET_FIELDS | {"match_floor"}
+    )
+    assert registry._field_default("match_floor") is None
+
+
+def test_condition_values_are_validated_at_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(registry._GROUP_CONDITIONS, "oidc_provider", (("oidc_enabled", "yes"),))
+    with pytest.raises(RuntimeError, match="impossible value"):
+        registry._build_sections()
+
+
+def test_condition_cycles_are_rejected_at_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(registry._GROUP_CONDITIONS, "oidc", (("oidc_issuer_url", "x"),))
+    monkeypatch.setitem(registry._GROUP_CONDITIONS, "oidc_provider", (("oidc_enabled", "true"),))
+    with pytest.raises(RuntimeError, match="cycle"):
+        registry._build_sections()
