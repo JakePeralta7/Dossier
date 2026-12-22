@@ -10,6 +10,7 @@ the settings API tests.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from app.config import (
@@ -19,7 +20,7 @@ from app.config import (
     PERSISTED_SECRET_FIELDS,
     Settings,
 )
-from app.core.settings_registry import SETTING_FIELDS
+from app.core.settings_registry import SETTING_FIELDS, SETTINGS_SECTIONS
 from app.core.settings_runtime import (
     assemble_snapshot,
     bootstrap_settings,
@@ -80,3 +81,60 @@ def test_empty_store_reads_back_exactly_the_code_defaults() -> None:
     )
     for name in sorted(PERSISTED_ALL_FIELDS):
         assert getattr(effective, name) == getattr(cfg, name), name
+
+
+def test_registry_exposes_stable_unique_section_and_group_anchors() -> None:
+    section_anchors = [section.anchor for section in SETTINGS_SECTIONS]
+    group_anchors = [group.anchor for section in SETTINGS_SECTIONS for group in section.groups]
+    assert len(section_anchors) == len(set(section_anchors))
+    assert len(group_anchors) == len(set(group_anchors))
+    assert all(anchors for anchors in (*section_anchors, *group_anchors))
+    for section in SETTINGS_SECTIONS:
+        assert section.anchor == f"settings-{section.id}"
+        assert section.groups
+        for group in section.groups:
+            assert group.anchor == f"settings-{section.id}-{group.id}"
+            assert group.fields
+            for field in group.fields:
+                assert field.section == section.id
+                assert field.group == group.id
+
+
+def test_registry_defaults_match_the_settings_model_without_secret_values() -> None:
+    for key, spec in SETTING_FIELDS.items():
+        expected = Settings.model_fields[key].get_default(call_default_factory=True)
+        if spec.secret:
+            # A secret default is never exposed as a value.
+            assert spec.default is None
+        elif isinstance(expected, Path):
+            assert spec.default == str(expected)
+        elif isinstance(expected, (list, tuple)):
+            assert spec.default == list(expected)
+        else:
+            assert spec.default == expected
+
+
+def test_advanced_groups_hide_only_safe_fields_and_conditions_stay_visible() -> None:
+    groups = [group for section in SETTINGS_SECTIONS for group in section.groups]
+    advanced = [group for group in groups if group.advanced]
+    assert advanced, "expected at least one advanced group"
+    for group in advanced:
+        for field in group.fields:
+            assert not field.secret, f"advanced group {group.id} hides secret {field.key}"
+            assert Settings.model_fields[field.key].is_required() is False
+
+    conditional = [group for group in groups if group.visible_when]
+    assert conditional, "expected at least one conditional group"
+    for group in conditional:
+        group_keys = {field.key for field in group.fields}
+        for key, value in group.visible_when:
+            assert key in SETTING_FIELDS
+            # The mode selector must stay visible outside the collapsed group.
+            assert key not in group_keys
+            annotation = Settings.model_fields[key].annotation
+            if annotation is bool:
+                assert value in {"true", "false"}
+            elif SETTING_FIELDS[key].options:
+                assert value in SETTING_FIELDS[key].options
+            else:
+                assert value

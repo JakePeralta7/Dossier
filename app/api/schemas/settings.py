@@ -40,6 +40,8 @@ class SettingFieldOut(APIModel):
     # Only populated for write-only secret fields (mirrors the top-level
     # ``<field>_configured`` booleans).
     configured: bool | None = None
+    #: Code default (never a secret value), for client-side reset/summary.
+    default: Any = None
 
 
 class SettingGroupOut(APIModel):
@@ -47,6 +49,12 @@ class SettingGroupOut(APIModel):
     label: str
     description: str
     fields: list[SettingFieldOut]
+    #: Stable deep-link anchor, "settings-<section>-<group>".
+    anchor: str
+    #: Safe to collapse behind an Advanced disclosure (contract S3).
+    advanced: bool = False
+    #: Mode condition (field -> required value) for contract S9.
+    visible_when: dict[str, str] | None = None
 
 
 class SettingSectionOut(APIModel):
@@ -54,6 +62,8 @@ class SettingSectionOut(APIModel):
     label: str
     description: str
     groups: list[SettingGroupOut]
+    #: Stable deep-link anchor, "settings-<section>".
+    anchor: str
 
 
 class BootstrapFactOut(APIModel):

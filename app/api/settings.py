@@ -155,6 +155,7 @@ def _build_settings_out(view: SettingsView, facts: tuple[BootstrapFact, ...] = (
                             if field.secret
                             else None
                         ),
+                        default=field.default,
                     )
                 )
             groups.append(
@@ -163,6 +164,9 @@ def _build_settings_out(view: SettingsView, facts: tuple[BootstrapFact, ...] = (
                     label=group.label,
                     description=group.description,
                     fields=fields,
+                    anchor=group.anchor,
+                    advanced=group.advanced,
+                    visible_when=dict(group.visible_when) if group.visible_when else None,
                 )
             )
         sections.append(
@@ -171,6 +175,7 @@ def _build_settings_out(view: SettingsView, facts: tuple[BootstrapFact, ...] = (
                 label=section.label,
                 description=section.description,
                 groups=groups,
+                anchor=section.anchor,
             )
         )
     return SettingsOut(

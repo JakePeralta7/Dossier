@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { HttpResponse, http } from "msw";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { OperatorSettings, SettingField, SettingsView, SetupStatus } from "../api/types";
 import { renderWithQuery as render } from "../test/query";
 import { server } from "../test/server";
@@ -30,11 +30,14 @@ const SECTIONS = [
     id: "storage",
     label: "Storage",
     description: "Object storage, model artifacts and data directories.",
+    anchor: "settings-storage",
     groups: [
       {
         id: "s3",
         label: "S3 object storage",
         description: "Endpoint, bucket and credentials.",
+        anchor: "settings-storage-s3",
+        advanced: false,
         fields: [
           field("s3_endpoint_url", { label: "S3 endpoint URL" }),
           field("s3_bucket", { label: "S3 bucket" }),
@@ -52,6 +55,8 @@ const SECTIONS = [
         id: "paths",
         label: "Data and cache directories",
         description: "Root directories.",
+        anchor: "settings-storage-paths",
+        advanced: false,
         fields: [
           field("models_dir", {
             label: "Models directory",
@@ -67,13 +72,32 @@ const SECTIONS = [
     id: "matching",
     label: "Matching and identity",
     description: "Thresholds.",
+    anchor: "settings-matching",
     groups: [
       {
         id: "thresholds",
         label: "Decision thresholds",
         description: "Match floors and margins.",
+        anchor: "settings-matching-thresholds",
+        advanced: false,
         fields: [
           field("match_floor", { label: "Voice match floor", type: "number", min: 0, max: 1 }),
+        ],
+      },
+      {
+        id: "face",
+        label: "Face detection and embedding",
+        description: "Face sampling and geometry bounds.",
+        anchor: "settings-matching-face",
+        advanced: true,
+        fields: [
+          field("face_min_width", {
+            label: "Face minimum width",
+            type: "number",
+            min: 0,
+            max: 1,
+            default: 0.03,
+          }),
         ],
       },
     ],
@@ -82,13 +106,24 @@ const SECTIONS = [
     id: "authentication",
     label: "Authentication and access",
     description: "OIDC and cookie access.",
+    anchor: "settings-authentication",
     groups: [
       {
         id: "oidc",
         label: "Single sign-on (OIDC)",
         description: "Optional OIDC gate.",
+        anchor: "settings-authentication-oidc",
+        advanced: false,
+        fields: [field("oidc_enabled", { label: "OIDC enabled", type: "bool" })],
+      },
+      {
+        id: "oidc_provider",
+        label: "OIDC provider details",
+        description: "Issuer, client and redirect values.",
+        anchor: "settings-authentication-oidc_provider",
+        advanced: false,
+        visible_when: { oidc_enabled: "true" },
         fields: [
-          field("oidc_enabled", { label: "OIDC enabled", type: "bool" }),
           field("oidc_issuer_url", { label: "OIDC issuer URL" }),
           field("oidc_client_id", { label: "OIDC client ID" }),
           field("oidc_client_secret", {
@@ -104,6 +139,8 @@ const SECTIONS = [
         id: "access",
         label: "Session and host access",
         description: "Cookie flag.",
+        anchor: "settings-authentication-access",
+        advanced: false,
         fields: [field("cookie_secure", { label: "Secure cookies", type: "bool" })],
       },
     ],
@@ -112,11 +149,14 @@ const SECTIONS = [
     id: "jobs",
     label: "Jobs and editor",
     description: "Queue routing.",
+    anchor: "settings-jobs",
     groups: [
       {
         id: "queues",
         label: "Queues, leases and websockets",
         description: "Queue names.",
+        anchor: "settings-jobs-queues",
+        advanced: false,
         fields: [
           field("queue_names", {
             label: "Queue names",
@@ -140,6 +180,7 @@ const DEFAULT_VALUES: Record<string, unknown> = {
   oidc_client_secret_configured: false,
   models_dir: "/data/models",
   match_floor: 0.65,
+  face_min_width: 0.03,
   oidc_enabled: false,
   oidc_issuer_url: "",
   oidc_client_id: "",
@@ -328,7 +369,7 @@ describe("SettingsPage editing", () => {
     expect(screen.getByText(/Unsaved changes/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
 
-    await user.click(screen.getByRole("button", { name: "Reset" }));
+    await user.click(screen.getByRole("button", { name: "Discard" }));
     expect(input).toHaveValue(0.65);
     expect(screen.getByText(/No unsaved changes/)).toBeVisible();
 
@@ -578,6 +619,177 @@ describe("SettingsPage model artifacts", () => {
     await user.click(screen.getByRole("button", { name: "Download models" }));
     expect(await screen.findByText("19 artifacts in bucket")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Download models" })).not.toBeInTheDocument();
+  });
+});
+
+afterEach(() => {
+  window.location.hash = "";
+});
+
+describe("SettingsPage disclosure", () => {
+  it("renders groups as disclosures with honest state", async () => {
+    serveSettings();
+    renderSettings();
+
+    const basic = await screen.findByRole("button", { name: "S3 object storage" });
+    expect(basic).toHaveAttribute("aria-expanded", "true");
+    const panelId = basic.getAttribute("aria-controls");
+    expect(panelId).toBe("settings-storage-s3-panel");
+    expect(document.getElementById(panelId as string)).not.toHaveAttribute("hidden");
+
+    // Advanced groups start collapsed but stay mounted, so drafts survive.
+    expect(screen.getByRole("button", { name: "Face detection and embedding" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(screen.getByLabelText("Face minimum width")).not.toBeVisible();
+
+    // An inactive conditional group is collapsed with a note naming the mode.
+    expect(screen.getByRole("button", { name: "OIDC provider details" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(screen.getByText(/Used when OIDC enabled is on/)).toBeVisible();
+
+    // Group headers carry secret state.
+    expect(screen.getByText("1 of 2 secrets configured")).toBeVisible();
+  });
+
+  it("auto-opens a conditional group when its mode is enabled", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    renderSettings();
+
+    await user.click(await screen.findByLabelText("OIDC enabled"));
+
+    expect(screen.getByRole("button", { name: "OIDC provider details" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+  });
+
+  it("opens a group from a field hash deep link", async () => {
+    window.location.hash = "#setting-face_min_width";
+    serveSettings();
+    renderSettings();
+
+    expect(
+      await screen.findByRole("button", { name: "Face detection and embedding" }),
+    ).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("remembers a manual collapse and the error summary link reveals the erroring group", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    servePut({}, () =>
+      HttpResponse.json(
+        {
+          type: "about:blank",
+          title: "Unprocessable Content",
+          status: 422,
+          detail: "settings validation failed",
+          code: "ValidationError",
+          errors: [
+            {
+              field: "face_min_width",
+              code: "invalid",
+              detail: "must be less than or equal to 1",
+            },
+          ],
+        },
+        { status: 422 },
+      ),
+    );
+    renderSettings();
+
+    const toggle = await screen.findByRole("button", { name: "Face detection and embedding" });
+    await user.click(toggle);
+    const input = screen.getByLabelText("Face minimum width");
+    await user.clear(input);
+    await user.type(input, "2");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    // The manual choice wins over the automatic error reason...
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    // ...but the summary link still reveals the group and focuses the field.
+    await user.click(await screen.findByRole("link", { name: /Face minimum width:/ }));
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+});
+
+describe("SettingsPage save scope and guards", () => {
+  it("discards pending secret replace and clear intents with the page draft", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    renderSettings();
+
+    const secret = await screen.findByLabelText("S3 secret key");
+    await user.type(secret, "pending-secret");
+    expect(screen.getByText(/Unsaved changes/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+
+    expect(secret).toHaveValue("");
+    expect(screen.getByText(/No unsaved changes/)).toBeVisible();
+
+    await user.click(screen.getAllByRole("button", { name: "Clear" })[0] as HTMLElement);
+    expect(screen.getByText("Will be cleared")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.queryByText("Will be cleared")).not.toBeInTheDocument();
+  });
+
+  it("drops saved secret variables from the mutation cache once settled", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    servePut({});
+    const { client } = renderSettings();
+
+    await user.type(await screen.findByLabelText("S3 secret key"), "replacement-secret");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText("Settings saved.")).toBeVisible();
+    await waitFor(() => expect(client.getMutationCache().getAll()).toHaveLength(0));
+  });
+
+  it("guards unload only while the draft is dirty", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    renderSettings();
+    const input = await screen.findByLabelText("Voice match floor");
+
+    const clean = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(clean);
+    expect(clean.defaultPrevented).toBe(false);
+
+    await user.clear(input);
+    await user.type(input, "0.7");
+    const dirty = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(dirty);
+    expect(dirty.defaultPrevented).toBe(true);
+  });
+
+  it("exposes the sticky save bar as a settings action group", async () => {
+    serveSettings();
+    renderSettings();
+
+    const bar = await screen.findByRole("group", { name: "Settings actions" });
+    expect(bar).toHaveClass("sticky");
+    expect(screen.getByRole("button", { name: "Discard" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  });
+
+  it("offers a section jump on narrow viewports and updates the hash", async () => {
+    const user = userEvent.setup();
+    serveSettings();
+    renderSettings();
+
+    const select = await screen.findByLabelText("Jump to section");
+    await user.selectOptions(select, "settings-jobs");
+
+    expect(window.location.hash).toBe("#settings-jobs");
   });
 });
 

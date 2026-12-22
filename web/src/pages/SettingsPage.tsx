@@ -12,10 +12,14 @@ import {
   type ErrorSummaryItem,
   Field,
   FormField,
+  fieldErrorsToSummaryItems,
   Input,
   Loading,
   PageLayout,
   Select,
+  SettingsGroup,
+  SettingsNavSelect,
+  SettingsSaveBar,
 } from "@ui";
 import { Cog } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
@@ -42,6 +46,148 @@ interface SecretDraft {
 }
 
 const KEEP_SECRET: SecretDraft = { action: "keep", value: "" };
+
+type SettingGroup = SettingsView["sections"][number]["groups"][number];
+
+interface GroupCounts {
+  unsaved: number;
+  errors: number;
+  restartPending: number;
+  configuredSecrets: number;
+  totalSecrets: number;
+  customised: number;
+}
+
+function isSecretDirty(secret: SecretDraft): boolean {
+  return secret.action === "clear" || (secret.action === "replace" && secret.value.trim() !== "");
+}
+
+function groupCounts(
+  view: SettingsView,
+  group: SettingGroup,
+  draft: Record<string, DraftValue>,
+  secrets: Record<string, SecretDraft>,
+  fieldErrors: FieldErrors,
+  restartNotice: string[],
+): GroupCounts {
+  const counts: GroupCounts = {
+    unsaved: 0,
+    errors: 0,
+    restartPending: 0,
+    configuredSecrets: 0,
+    totalSecrets: 0,
+    customised: 0,
+  };
+  const groupKeys = new Set(group.fields.map((field) => field.key));
+  const restartKeys = new Set(restartNotice.filter((key) => groupKeys.has(key)));
+  for (const field of group.fields as SettingField[]) {
+    if (fieldErrors[field.key]) counts.errors += 1;
+    if (field.secret) {
+      counts.totalSecrets += 1;
+      if (isSecretConfigured(view, field)) counts.configuredSecrets += 1;
+      if (isSecretDirty(secrets[field.key] ?? KEEP_SECRET)) counts.unsaved += 1;
+      continue;
+    }
+    if (draft[field.key] !== toDraft(field, view.values[field.key])) {
+      counts.unsaved += 1;
+      if (field.restart_required) restartKeys.add(field.key);
+    }
+    if (field.default !== undefined && draft[field.key] !== toDraft(field, field.default)) {
+      counts.customised += 1;
+    }
+  }
+  counts.restartPending = restartKeys.size;
+  return counts;
+}
+
+function conditionActive(
+  group: SettingGroup,
+  draft: Record<string, DraftValue>,
+  view: SettingsView,
+): boolean {
+  if (!group.visible_when) return true;
+  return Object.entries(group.visible_when).every(([key, expected]) => {
+    const current = key in draft ? draft[key] : view.values[key];
+    return String(current ?? "") === expected;
+  });
+}
+
+function conditionNote(group: SettingGroup, fields: Map<string, SettingField>): string | null {
+  if (!group.visible_when) return null;
+  const parts = Object.entries(group.visible_when).map(([key, expected]) => {
+    const label = fields.get(key)?.label ?? key;
+    const value = expected === "true" ? "on" : expected === "false" ? "off" : expected;
+    return `${label} is ${value}`;
+  });
+  return `Used when ${parts.join(" and ")}.`;
+}
+
+interface ExpansionInput {
+  group: SettingGroup;
+  manual: boolean | undefined;
+  hashTarget: string | null;
+  condition: boolean;
+  counts: GroupCounts;
+}
+
+// Manual-first, matching the shared SettingsGroup policy: an explicit
+// choice wins; otherwise problems and deep links auto-open, an inactive
+// condition collapses, and advanced groups start closed.
+function shouldExpandGroup({
+  group,
+  manual,
+  hashTarget,
+  condition,
+  counts,
+}: ExpansionInput): boolean {
+  if (manual !== undefined) return manual;
+  if (hashTarget === group.anchor) return true;
+  if (counts.unsaved > 0 || counts.errors > 0 || counts.restartPending > 0) return true;
+  if (group.visible_when) return condition;
+  if (counts.totalSecrets > 0 && counts.configuredSecrets < counts.totalSecrets) return true;
+  return !group.advanced;
+}
+
+// A deep link may target a section, a group or a field control.
+function groupAnchorForHash(hash: string, view: SettingsView): string | null {
+  if (!hash) return null;
+  for (const section of view.sections) {
+    if (section.anchor === hash) return section.groups[0]?.anchor ?? null;
+    for (const group of section.groups) {
+      if (group.anchor === hash) return group.anchor;
+      if (group.fields.some((field) => settingInputId(field.key) === hash)) return group.anchor;
+    }
+  }
+  return null;
+}
+
+function GroupSummary({ counts }: { counts: GroupCounts }) {
+  const parts: string[] = [];
+  if (counts.totalSecrets > 0) {
+    parts.push(
+      `${counts.configuredSecrets} of ${counts.totalSecrets} secret${counts.totalSecrets === 1 ? "" : "s"} configured`,
+    );
+  }
+  if (counts.customised > 0) parts.push(`${counts.customised} customised`);
+  if (counts.unsaved > 0) parts.push(`${counts.unsaved} unsaved`);
+  if (counts.restartPending > 0) parts.push(`${counts.restartPending} restart pending`);
+  if (counts.errors > 0) parts.push(`${counts.errors} error${counts.errors === 1 ? "" : "s"}`);
+  if (parts.length === 0) return null;
+  return <p className="text-xs text-fg-muted">{parts.join(" · ")}</p>;
+}
+
+function errorSummaryItems(
+  errors: FieldErrors,
+  order: string[],
+  formMessages: string[] = [],
+): ErrorSummaryItem[] {
+  const fieldIdByName: Record<string, string> = {};
+  for (const key of Object.keys(errors)) fieldIdByName[key] = settingInputId(key);
+  return [
+    ...fieldErrorsToSummaryItems(errors, { order, fieldIdByName }),
+    ...formMessages.map((message) => ({ message })),
+  ];
+}
 
 function allFields(view: SettingsView): SettingField[] {
   return view.sections.flatMap((section) =>
@@ -381,6 +527,13 @@ export function SettingsPage() {
   const [conflict, setConflict] = useState(false);
   const [restartNotice, setRestartNotice] = useState<string[]>([]);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  // Group disclosure state: an explicit choice per anchor, the current hash
+  // target and a field to focus once the error-summary link reveals its group.
+  const [manualOpen, setManualOpen] = useState<Record<string, boolean>>({});
+  const [hashTarget, setHashTarget] = useState(() =>
+    typeof window === "undefined" ? "" : window.location.hash.replace(/^#/, ""),
+  );
+  const [pendingFocus, setPendingFocus] = useState<string | null>(null);
 
   const resetFrom = useCallback((next: SettingsView) => {
     setDraft(buildDraft(next));
@@ -396,7 +549,41 @@ export function SettingsPage() {
   }, [view, loadedRevision, resetFrom]);
 
   const fields = useMemo(() => (view ? fieldIndex(view) : new Map<string, SettingField>()), [view]);
+  const fieldOrder = useMemo(() => (view ? allFields(view).map((field) => field.key) : []), [view]);
   const dirty = view ? isDirty(view, draft, secrets) : false;
+  const hashGroup = useMemo(
+    () => (view ? groupAnchorForHash(hashTarget, view) : null),
+    [hashTarget, view],
+  );
+
+  useEffect(() => {
+    const update = () => setHashTarget(window.location.hash.replace(/^#/, ""));
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+
+  // Keep the draft (including secret intents) inside the leave guard.
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [dirty]);
+
+  // Error-summary links focus their field directly; when the group was
+  // manually collapsed the field is hidden at click time, so reveal the
+  // group first and focus once the panel is visible again.
+  useEffect(() => {
+    if (!pendingFocus) return;
+    const element = document.getElementById(pendingFocus);
+    if (element instanceof HTMLElement && element.closest("[hidden]") === null) {
+      element.focus();
+      setPendingFocus(null);
+    }
+  }, [pendingFocus]);
 
   const clearNotices = () => {
     setFieldErrors({});
@@ -447,6 +634,8 @@ export function SettingsPage() {
   };
 
   const saveMut = useMutation({
+    // Do not retain a settled mutation: its variables can hold secret plaintext.
+    gcTime: 0,
     mutationFn: ({ revision, values }: { revision: number; values: Record<string, unknown> }) =>
       api.updateSettings(revision, values),
     onMutate: () => {
@@ -487,13 +676,7 @@ export function SettingsPage() {
       }
       if (Object.keys(mapped).length > 0 || formMessages.length > 0) {
         setFieldErrors(mapped);
-        setSummary([
-          ...Object.entries(mapped).map(([key, message]) => ({
-            fieldId: settingInputId(key),
-            message,
-          })),
-          ...formMessages.map((message) => ({ message })),
-        ]);
+        setSummary(errorSummaryItems(mapped, fieldOrder, formMessages));
         return;
       }
       setSummary([{ message: errorText(err, "Saving the settings failed.") }]);
@@ -529,12 +712,7 @@ export function SettingsPage() {
     }
     if (Object.keys(localErrors).length > 0) {
       setFieldErrors(localErrors);
-      setSummary(
-        Object.entries(localErrors).map(([key, message]) => ({
-          fieldId: settingInputId(key),
-          message,
-        })),
-      );
+      setSummary(errorSummaryItems(localErrors, fieldOrder));
       return;
     }
     const values: Record<string, unknown> = {};
@@ -552,7 +730,12 @@ export function SettingsPage() {
       }
     }
     if (Object.keys(values).length === 0) return;
-    saveMut.mutate({ revision: view.revision, values });
+    // Reset once settled: a mutation keeps its variables (including secret
+    // plaintext) in the cache while it has observers.
+    void saveMut
+      .mutateAsync({ revision: view.revision, values })
+      .catch(() => undefined)
+      .finally(() => saveMut.reset());
   };
 
   const reload = async () => {
@@ -610,7 +793,24 @@ export function SettingsPage() {
 
       {view ? (
         <div className="space-y-6">
-          <ErrorSummary errors={summary} documentTitle="Settings" />
+          <div
+            onClickCapture={(event) => {
+              const target = event.target;
+              if (!(target instanceof Element)) return;
+              const link = target.closest('a[href^="#"]');
+              if (!(link instanceof HTMLAnchorElement)) return;
+              const fieldId = link.getAttribute("href")?.slice(1) ?? "";
+              const key = fieldId.startsWith("setting-") ? fieldId.slice("setting-".length) : "";
+              const anchor = view.sections
+                .flatMap((section) => section.groups)
+                .find((group) => group.fields.some((field) => field.key === key))?.anchor;
+              if (!anchor) return;
+              setManualOpen((current) => ({ ...current, [anchor]: true }));
+              setPendingFocus(fieldId);
+            }}
+          >
+            <ErrorSummary errors={summary} documentTitle="Settings" />
+          </div>
 
           {conflict ? (
             <Alert variant="error" role="alert">
@@ -640,71 +840,121 @@ export function SettingsPage() {
             </Alert>
           ) : null}
 
-          <form onSubmit={save} className="space-y-6">
+          <SettingsNavSelect
+            className="md:hidden"
+            label="Jump to section"
+            options={view.sections.map((section) => ({
+              value: section.anchor,
+              label: section.label,
+            }))}
+            value={
+              view.sections.find(
+                (section) =>
+                  section.anchor === hashTarget ||
+                  section.groups.some((group) => group.anchor === hashGroup),
+              )?.anchor ??
+              view.sections[0]?.anchor ??
+              ""
+            }
+            onChange={(anchor) => {
+              window.location.hash = anchor;
+            }}
+          />
+
+          <form onSubmit={save} className="space-y-6 pb-24">
             {view.sections.map((section) => (
-              <Card variant="bordered" key={section.id}>
+              <Card
+                variant="bordered"
+                key={section.id}
+                id={section.anchor}
+                className="scroll-mt-24"
+              >
                 <CardHeader title={section.label} description={section.description} />
-                <CardBody className="space-y-6">
-                  {section.groups.map((group) => (
-                    <div key={group.id} className="min-w-0 space-y-4">
-                      <div>
-                        <h3 className="text-sm font-semibold text-fg">{group.label}</h3>
-                        <p className="text-xs text-fg-faint">{group.description}</p>
-                      </div>
-                      {group.fields.map((field) => (
-                        <Control
-                          key={field.key}
-                          field={field}
-                          value={draft[field.key] ?? ""}
-                          error={fieldErrors[field.key]}
-                          configured={isSecretConfigured(view, field)}
-                          storedError={view.secret_errors?.[field.key]}
-                          secret={secrets[field.key] ?? KEEP_SECRET}
-                          onChange={(value) => setDraftValue(field.key, value)}
-                          onSecretChange={(value) => setSecretValue(field.key, value)}
-                        />
-                      ))}
-                      {group.id === "s3" ? (
-                        <>
-                          <S3ConnectionForm probe={testS3Draft} />
-                          {s3Query.data ? (
-                            <ModelArtifacts status={s3Query.data} onStatus={setS3Status} />
-                          ) : s3Query.error ? (
-                            <Alert variant="error" role="alert">
-                              {errorText(s3Query.error, "Could not load model artifact status.")}
-                            </Alert>
-                          ) : (
-                            <Loading label="Loading model artifacts…" />
-                          )}
-                        </>
-                      ) : null}
-                    </div>
-                  ))}
+                <CardBody className="space-y-2">
+                  {section.groups.map((group) => {
+                    const counts = groupCounts(
+                      view,
+                      group,
+                      draft,
+                      secrets,
+                      fieldErrors,
+                      restartNotice,
+                    );
+                    const active = conditionActive(group, draft, view);
+                    const note = conditionNote(group, fields);
+                    const expanded = shouldExpandGroup({
+                      group,
+                      manual: manualOpen[group.anchor],
+                      hashTarget: hashGroup,
+                      condition: active,
+                      counts,
+                    });
+                    return (
+                      <SettingsGroup
+                        key={group.anchor}
+                        id={group.anchor}
+                        title={group.label}
+                        description={
+                          <>
+                            {group.description}
+                            {note && !active ? (
+                              <span className="text-fg-faint"> {note}</span>
+                            ) : null}
+                          </>
+                        }
+                        headingLevel={3}
+                        variant="plain"
+                        open={expanded}
+                        onOpenChange={(next) =>
+                          setManualOpen((current) => ({ ...current, [group.anchor]: next }))
+                        }
+                        summary={<GroupSummary counts={counts} />}
+                      >
+                        {group.fields.map((field) => (
+                          <Control
+                            key={field.key}
+                            field={field}
+                            value={draft[field.key] ?? ""}
+                            error={fieldErrors[field.key]}
+                            configured={isSecretConfigured(view, field)}
+                            storedError={view.secret_errors?.[field.key]}
+                            secret={secrets[field.key] ?? KEEP_SECRET}
+                            onChange={(value) => setDraftValue(field.key, value)}
+                            onSecretChange={(value) => setSecretValue(field.key, value)}
+                          />
+                        ))}
+                        {group.id === "s3" ? (
+                          <>
+                            <S3ConnectionForm probe={testS3Draft} />
+                            {s3Query.data ? (
+                              <ModelArtifacts status={s3Query.data} onStatus={setS3Status} />
+                            ) : s3Query.error ? (
+                              <Alert variant="error" role="alert">
+                                {errorText(s3Query.error, "Could not load model artifact status.")}
+                              </Alert>
+                            ) : (
+                              <Loading label="Loading model artifacts…" />
+                            )}
+                          </>
+                        ) : null}
+                      </SettingsGroup>
+                    );
+                  })}
                 </CardBody>
               </Card>
             ))}
 
-            <div className="sticky bottom-0 z-sticky border-t border-border bg-bg-surface/95 py-3 backdrop-blur">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <span className="text-sm text-fg-muted">
+            <SettingsSaveBar
+              dirty={dirty}
+              saving={saveMut.isPending}
+              onDiscard={reset}
+              summary={
+                <span>
                   {dirty ? "Unsaved changes" : "No unsaved changes"}
                   {view.revision > 0 ? ` · revision ${view.revision}` : ""}
                 </span>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={reset}
-                    disabled={!dirty || saveMut.isPending}
-                  >
-                    Reset
-                  </Button>
-                  <Button type="submit" loading={saveMut.isPending} disabled={!dirty}>
-                    Save changes
-                  </Button>
-                </div>
-              </div>
-            </div>
+              }
+            />
           </form>
 
           <ApiTokensCard authEnabled={Boolean(view.values.oidc_enabled)} />

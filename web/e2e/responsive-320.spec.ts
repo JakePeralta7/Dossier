@@ -290,11 +290,14 @@ const settingsView = {
       id: "storage",
       label: "Storage",
       description: "Object storage, model artifacts and data directories.",
+      anchor: "settings-storage",
       groups: [
         {
           id: "s3",
           label: "S3 object storage",
           description: "Endpoint, bucket and credentials.",
+          anchor: "settings-storage-s3",
+          advanced: false,
           fields: [
             {
               key: "s3_endpoint_url",

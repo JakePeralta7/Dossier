@@ -77,6 +77,15 @@ Configuration has two classes:
   them at `/settings` (or through `/api/settings`); they persist in PostgreSQL. Legacy
   `DOSSIER_*` env vars and `settings.json` are imported once and then ignored.
 
+The Settings page is registry-driven: the API returns sections → groups → fields with
+stable section/group anchors, advanced flags and code defaults. Groups are accessible
+disclosures (advanced groups start collapsed; a conditional group names its mode and
+opens when it is active; unsaved edits, errors, pending restarts and hash deep links
+auto-open them until you collapse one yourself). Save and Discard both cover the whole
+page, and secrets use draft keep/replace/clear semantics saved with the form; an unsaved
+draft is guarded on unload. Error-summary links reveal a collapsed group before focusing
+the field.
+
 | Bootstrap variable | Purpose |
 |---|---|
 | `DOSSIER_ENV` | `dev`/`prod` startup checks |

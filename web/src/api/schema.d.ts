@@ -4936,6 +4936,8 @@ export interface components {
             restart_processes?: string[];
             /** Configured */
             configured?: boolean | null;
+            /** Default */
+            default?: unknown;
         };
         /** SettingGroupOut */
         SettingGroupOut: {
@@ -4947,6 +4949,17 @@ export interface components {
             description: string;
             /** Fields */
             fields: components["schemas"]["SettingFieldOut"][];
+            /** Anchor */
+            anchor: string;
+            /**
+             * Advanced
+             * @default false
+             */
+            advanced: boolean;
+            /** Visible When */
+            visible_when?: {
+                [key: string]: string;
+            } | null;
         };
         /** SettingSectionOut */
         SettingSectionOut: {
@@ -4958,6 +4971,8 @@ export interface components {
             description: string;
             /** Groups */
             groups: components["schemas"]["SettingGroupOut"][];
+            /** Anchor */
+            anchor: string;
         };
         /**
          * SettingsOut

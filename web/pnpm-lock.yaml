@@ -176,8 +176,8 @@ importers:
   .:
     dependencies:
       '@jakeperalta7/ui-components':
-        specifier: 2.1.0
-        version: 2.1.0(0120d8824dc773aaac4c58dd05f48ce9)
+        specifier: 2.2.0
+        version: 2.2.0(0120d8824dc773aaac4c58dd05f48ce9)
       '@radix-ui/react-dialog':
         specifier: ^1.3.5
         version: 1.3.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -412,8 +412,8 @@ packages:
       '@types/node':
         optional: true
 
-  '@jakeperalta7/ui-components@2.1.0':
-    resolution: {integrity: sha512-0Vriemk8MQxztL4Ue9fIyL8hBrl+5VC7VaYEhZNWLykCy+/uI/p62WGZGBU6bdNO23yQmone+oyBwkjG0pmzFg==}
+  '@jakeperalta7/ui-components@2.2.0':
+    resolution: {integrity: sha512-UL3wmlIQGO6eKvuFzPfDOGv3Lpttj9zU96WDE84OMDqJdRX4Cm7TvB65KKL65u0flVUY0u5a2a4FhaNJJ/1y8Q==}
     engines: {node: ^20.19.0 || >=22.12.0}
     peerDependencies:
       '@hookform/resolvers': ^7.0.20
@@ -2041,7 +2041,7 @@ snapshots:
     optionalDependencies:
       '@types/node': 26.6.12
 
-  '@jakeperalta7/ui-components@2.1.0(0120d8824dc773aaac4c58dd05f48ce9)':
+  '@jakeperalta7/ui-components@2.2.0(0120d8824dc773aaac4c58dd05f48ce9)':
     dependencies:
       '@radix-ui/react-dialog': 1.3.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-dropdown-menu': 2.3.0(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)

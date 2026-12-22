@@ -813,7 +813,10 @@ setup mode — `/health` 200, `/readyz` 503 degraded (canonical `checks.setup` =
 `not_configured`, legacy `setup_complete: false` frozen), every other API route 503
 `setup_required` and the SPA redirects to `/setup` — and the wizard (loopback `Host` +
 per-boot one-time token logged as `setup_token=` in the API logs) probes the bucket
-settings. Post-setup runtime settings are edited at `/settings`. See
+settings. Post-setup runtime settings are edited at `/settings`; the settings API also
+publishes registry-owned group anchors, advanced flags, mode conditions and code defaults,
+and the page renders groups as disclosures with page-scoped save/discard and draft
+(keep/replace/clear) secrets. See
 [storage.md](storage.md#runtime-settings-in-postgresql) and
 [infra.md](infra.md#configuration).
 

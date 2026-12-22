@@ -304,6 +304,43 @@ async def test_get_settings_shape_metadata_values_revision_and_etag(
     assert fields["s3_access_key"]["configured"] is False
 
 
+async def test_get_settings_exposes_additive_group_and_field_metadata(
+    client: AsyncClient,
+) -> None:
+    response = await _get(client)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    # Additive only: the pre-existing envelope and values are unchanged.
+    assert {"revision", "etag", "sections", "values", "bootstrap"} <= set(body)
+    assert body["values"].keys() >= PERSISTED_FIELDS
+
+    sections = {section["id"]: section for section in body["sections"]}
+    assert set(sections) == {section.id for section in SETTINGS_SECTIONS}
+    for section_id, section in sections.items():
+        assert section["anchor"] == f"settings-{section_id}"
+        for group in section["groups"]:
+            assert group["anchor"] == f"settings-{section_id}-{group['id']}"
+            assert group["fields"]
+            for item in group["fields"]:
+                assert "default" in item
+
+    groups = {group["id"]: group for section in body["sections"] for group in section["groups"]}
+    provider = groups["oidc_provider"]
+    assert provider["visible_when"] == {"oidc_enabled": "true"}
+    assert provider["advanced"] is False
+    assert groups["models"]["advanced"] is True
+    assert groups["s3"]["advanced"] is False
+
+    fields = {item["key"]: item for group in groups.values() for item in group["fields"]}
+    assert fields["oidc_issuer_url"]["default"] == ""
+    assert fields["match_floor"]["default"] == 0.65
+    assert fields["oidc_allowed_groups"]["default"] == []
+    # Secret defaults are never exposed as values.
+    for secret_key in PERSISTED_SECRET_FIELDS:
+        assert fields[secret_key]["default"] is None
+
+
 async def test_put_partial_update_normalizes_values_and_bumps_revision(
     client: AsyncClient, uow: UnitOfWork
 ) -> None:

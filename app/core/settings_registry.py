@@ -26,7 +26,9 @@ from __future__ import annotations
 import types
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
+
+from pydantic import SecretStr
 
 from app.config import PERSISTED_SECRET_FIELDS, Settings
 
@@ -47,6 +49,8 @@ class SettingFieldSpec:
     restart_processes: tuple[str, ...] = ()
     section: str = ""
     group: str = ""
+    #: Code default of the persisted field, JSON-serializable. Never a secret.
+    default: Any = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +59,12 @@ class SettingsGroupSpec:
     label: str
     description: str
     fields: tuple[SettingFieldSpec, ...]
+    #: Stable DOM/deep-link anchor, "settings-<section>-<group>".
+    anchor: str = ""
+    #: Safe to collapse behind an Advanced disclosure (contract S3).
+    advanced: bool = False
+    #: Mode condition (field -> required value) for contract S9.
+    visible_when: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +73,8 @@ class SettingsSectionSpec:
     label: str
     description: str
     groups: tuple[SettingsGroupSpec, ...]
+    #: Stable DOM/deep-link anchor, "settings-<section>".
+    anchor: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +158,12 @@ _GROUPS: tuple[_GroupMeta, ...] = (
         "authentication",
     ),
     _GroupMeta(
+        "oidc_provider",
+        "OIDC provider details",
+        "Issuer, client, redirect and group values used when single sign-on is enabled.",
+        "authentication",
+    ),
+    _GroupMeta(
         "access",
         "Session and host access",
         "Cookie security flag and the Host-header allowlist.",
@@ -218,6 +236,29 @@ _GROUPS: tuple[_GroupMeta, ...] = (
         "jobs",
     ),
 )
+
+#: Groups safe to collapse behind an Advanced disclosure (S3): every field has
+#: a code default, none is a secret, and none holds a mode selector or primary
+#: endpoint. Grouping is registry-owned; the frontend has no group map.
+_ADVANCED_GROUPS: frozenset[str] = frozenset(
+    {
+        "models",
+        "identity",
+        "face",
+        "voice",
+        "asd_vad",
+        "editor_render",
+        "editor",
+        "filmcraft",
+    }
+)
+
+#: Mode conditions for groups that only apply in one state (S9). The
+#: condition key is never one of the group's own fields, so the selector
+#: that turns the mode on stays visible when the group is collapsed.
+_GROUP_CONDITIONS: dict[str, tuple[tuple[str, str], ...]] = {
+    "oidc_provider": (("oidc_enabled", "true"),),
+}
 
 # (key, section, group, label, description, restart_processes)
 _FIELD_ENTRIES: tuple[
@@ -489,7 +530,7 @@ _FIELD_ENTRIES: tuple[
     (
         "oidc_issuer_url",
         "authentication",
-        "oidc",
+        "oidc_provider",
         "OIDC issuer URL",
         "Issuer base URL used for discovery and token validation.",
         (),
@@ -497,7 +538,7 @@ _FIELD_ENTRIES: tuple[
     (
         "oidc_client_id",
         "authentication",
-        "oidc",
+        "oidc_provider",
         "OIDC client ID",
         "Public OAuth/OIDC client identifier.",
         (),
@@ -505,7 +546,7 @@ _FIELD_ENTRIES: tuple[
     (
         "oidc_client_secret",
         "authentication",
-        "oidc",
+        "oidc_provider",
         "OIDC client secret",
         "Write-only client secret; stored encrypted in PostgreSQL.",
         (),
@@ -513,7 +554,7 @@ _FIELD_ENTRIES: tuple[
     (
         "oidc_redirect_uri",
         "authentication",
-        "oidc",
+        "oidc_provider",
         "OIDC redirect URI",
         "Callback URL registered with the identity provider.",
         (),
@@ -521,7 +562,7 @@ _FIELD_ENTRIES: tuple[
     (
         "oidc_allowed_groups",
         "authentication",
-        "oidc",
+        "oidc_provider",
         "OIDC allowed groups",
         "Groups from the validated id_token allowed to sign in; empty allows all.",
         (),
@@ -1108,6 +1149,33 @@ def _derive_type(key: str) -> tuple[SettingType, tuple[str, ...] | None]:
     raise TypeError(f"cannot derive settings metadata type for {key!r}: {annotation!r}")
 
 
+def _jsonable(value: Any) -> Any:
+    """Convert one Settings default into a JSON-serializable value.
+
+    Secrets never leave the process as values, so a SecretStr default
+    becomes None; paths become their string form and containers recurse.
+    """
+
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, SecretStr):
+        return None
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    return str(value)
+
+
+def _field_default(key: str) -> Any:
+    """The declared default of a persisted field, never a secret value."""
+
+    field = Settings.model_fields[key]
+    return _jsonable(field.get_default(call_default_factory=True))
+
+
 def _derive_bounds(key: str) -> tuple[float | None, float | None]:
     minimum: float | None = None
     maximum: float | None = None
@@ -1153,6 +1221,7 @@ def _build_field_spec(
         restart_processes=restart_processes,
         section=section,
         group=group,
+        default=_field_default(key),
     )
 
 
@@ -1178,12 +1247,38 @@ def _build_sections() -> tuple[SettingsSectionSpec, ...]:
             if group_meta.section != section_meta.id:
                 continue
             group_fields = fields_by_group.get((section_meta.id, group_meta.id), [])
+            advanced = group_meta.id in _ADVANCED_GROUPS
+            visible_when = _GROUP_CONDITIONS.get(group_meta.id, ())
+            if advanced:
+                unsafe = [
+                    field.key
+                    for field in group_fields
+                    if field.secret or Settings.model_fields[field.key].is_required()
+                ]
+                if unsafe:
+                    raise RuntimeError(
+                        f"advanced settings group {group_meta.id!r} hides unsafe fields: {unsafe}"
+                    )
+            for condition_key, _ in visible_when:
+                if condition_key not in Settings.model_fields:
+                    raise RuntimeError(
+                        f"settings group {group_meta.id!r} references unknown condition "
+                        f"field {condition_key!r}"
+                    )
+                if any(field.key == condition_key for field in group_fields):
+                    raise RuntimeError(
+                        f"settings group {group_meta.id!r} is conditioned on its own "
+                        f"field {condition_key!r}"
+                    )
             groups.append(
                 SettingsGroupSpec(
                     id=group_meta.id,
                     label=group_meta.label,
                     description=group_meta.description,
                     fields=tuple(group_fields),
+                    anchor=f"settings-{section_meta.id}-{group_meta.id}",
+                    advanced=advanced,
+                    visible_when=visible_when,
                 )
             )
         sections.append(
@@ -1192,6 +1287,7 @@ def _build_sections() -> tuple[SettingsSectionSpec, ...]:
                 label=section_meta.label,
                 description=section_meta.description,
                 groups=tuple(groups),
+                anchor=f"settings-{section_meta.id}",
             )
         )
     return tuple(sections)

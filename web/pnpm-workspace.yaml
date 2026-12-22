@@ -5,10 +5,10 @@ minimumReleaseAge: 4320
 minimumReleaseAgeStrict: true
 minimumReleaseAgeExcludePrune: true
 minimumReleaseAgeIgnoreMissingTime: false
-# @jakeperalta7/ui-components 2.1.0 was published 2026-12-20; excluded so
+# @jakeperalta7/ui-components 2.2.0 was published 2026-12-22; excluded so
 # this install is not maturity-blocked. minimumReleaseAgeExcludePrune: true
 # will remove this automatically once it ages past the 3-day window.
 minimumReleaseAgeExclude:
-  - "@jakeperalta7/ui-components@2.1.0"
+  - "@jakeperalta7/ui-components@2.2.0"
 
 trustPolicy: no-downgrade

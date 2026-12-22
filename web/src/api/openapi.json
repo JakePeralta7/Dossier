@@ -20675,6 +20675,9 @@
               }
             ],
             "title": "Configured"
+          },
+          "default": {
+            "title": "Default"
           }
         },
         "additionalProperties": false,
@@ -20708,6 +20711,29 @@
             },
             "type": "array",
             "title": "Fields"
+          },
+          "anchor": {
+            "type": "string",
+            "title": "Anchor"
+          },
+          "advanced": {
+            "type": "boolean",
+            "title": "Advanced",
+            "default": false
+          },
+          "visible_when": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visible When"
           }
         },
         "additionalProperties": false,
@@ -20716,7 +20742,8 @@
           "id",
           "label",
           "description",
-          "fields"
+          "fields",
+          "anchor"
         ],
         "title": "SettingGroupOut"
       },
@@ -20740,6 +20767,10 @@
             },
             "type": "array",
             "title": "Groups"
+          },
+          "anchor": {
+            "type": "string",
+            "title": "Anchor"
           }
         },
         "additionalProperties": false,
@@ -20748,7 +20779,8 @@
           "id",
           "label",
           "description",
-          "groups"
+          "groups",
+          "anchor"
         ],
         "title": "SettingSectionOut"
       },
