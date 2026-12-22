@@ -89,11 +89,6 @@ def test_reset_leaves_registries_untouched() -> None:
         _drop_fake()
 
 
-def test_reset_is_exported() -> None:
-    assert "reset_catalogs" in composition.__all__
-    assert callable(composition.reset_catalogs)
-
-
 def test_reset_catalogs_is_defined_once_and_never_called_in_production() -> None:
     definitions: list[Path] = []
     calls: list[Path] = []

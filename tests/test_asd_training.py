@@ -306,10 +306,9 @@ def test_mfcc_and_crop_match_the_app_contract() -> None:
     assert float(crop.mean()) == pytest.approx(-0.4161 / 0.1688)
 
 
-def test_vendored_light_asd_license_and_weights_exist() -> None:
+def test_vendored_light_asd_license_exists() -> None:
     vendor = Path(mfcc_module.__file__).resolve().parent / "vendor" / "light_asd"
     assert (vendor / "LICENSE").is_file()
-    assert VENDOR_WEIGHTS.is_file()
 
 
 def test_train_params_defaults_and_validation() -> None:

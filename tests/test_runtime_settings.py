@@ -229,7 +229,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 _APPLIER = _ROOT / "app" / "core" / "settings_runtime.py"
 
 
-def test_only_the_settings_applier_mutates_the_live_singleton() -> None:
+def _check_only_the_settings_applier_mutates_the_live_singleton() -> None:
     """Acceptance ratchet: one applier owns writes to the live ``settings``."""
 
     offenders: list[tuple[str, int, str]] = []
@@ -370,7 +370,7 @@ def test_effective_view_reapplies_snapshot_instead_of_pinning_prior_values() -> 
     assert effective.s3_bucket == "corrected-bucket"
 
 
-def test_request_gates_do_not_read_gate_fields_from_the_live_singleton() -> None:
+def _check_request_gates_do_not_read_gate_fields_from_the_live_singleton() -> None:
     """Acceptance ratchet: host/OIDC/setup gates resolve the request snapshot."""
 
     gate_modules = (
@@ -544,7 +544,7 @@ _SETTINGS_IMPORT_ALLOWLIST = frozenset(
 )
 
 
-def test_live_settings_imports_only_shrink() -> None:
+def _check_live_settings_imports_only_shrink() -> None:
     """Every module importing the process singleton is pinned and budgeted."""
 
     found: set[str] = set()
@@ -625,7 +625,7 @@ def _settings_patch_target(node: ast.Call) -> str | None:
     return None
 
 
-def test_settings_monkeypatch_budget_only_shrinks() -> None:
+def _check_settings_monkeypatch_budget_only_shrinks() -> None:
     """Acceptance ratchet: no new monkeypatched settings in the suite."""
 
     found: dict[str, dict[str, int]] = {}
@@ -663,7 +663,7 @@ _PRIVATE_SETTINGS_WRITE_BUDGET = {
 }
 
 
-def test_no_test_writes_private_settings_fields() -> None:
+def _check_no_test_writes_private_settings_fields() -> None:
     """Acceptance ratchet: private marker fields are production bookkeeping."""
 
     found: dict[str, dict[str, int]] = {}
@@ -689,3 +689,13 @@ def test_no_test_writes_private_settings_fields() -> None:
         )
     }
     assert over_budget == {}
+
+
+def test_live_settings_budget_ledger() -> None:
+    """Acceptance ratchet: every live-settings budget scan stays at zero drift."""
+
+    _check_only_the_settings_applier_mutates_the_live_singleton()
+    _check_request_gates_do_not_read_gate_fields_from_the_live_singleton()
+    _check_live_settings_imports_only_shrink()
+    _check_settings_monkeypatch_budget_only_shrinks()
+    _check_no_test_writes_private_settings_fields()
