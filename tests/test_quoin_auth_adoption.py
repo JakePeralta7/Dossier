@@ -58,7 +58,8 @@ def test_lockfile_pins_the_published_quoin_auth_artifact() -> None:
     assert 'source = { registry = "https://pypi.org/simple" }' in entry
 
 
-def test_host_primitives_are_the_package_objects() -> None:
+def test_host_uses_package_primitives_without_local_reimplementation() -> None:
+    # Identity: the host re-exports the package objects.
     assert auth.constant_time_equals is quoin_auth.constant_time_equals
     assert auth.hash_session_token is quoin_auth.hash_session_token
     assert auth.new_session_token is quoin_auth.new_session_token
@@ -70,24 +71,19 @@ def test_host_primitives_are_the_package_objects() -> None:
         httponly=True, secure=False, samesite="lax", path="/"
     )
     assert auth.cookie_secure_for(False, " HTTPS ") is True
-
-
-def test_host_auth_module_has_no_local_primitive_implementation() -> None:
-    source = inspect.getsource(auth)
-    assert "import hmac" not in source
-    assert "import hashlib" not in source
-    assert "compare_digest" not in source
-    assert "sha256" not in source
-    assert "from quoin_auth import" in source
-
-
-def test_setup_token_machine_is_the_package_object() -> None:
-    source = inspect.getsource(SetupAuthState)
-    assert "InMemorySetupToken" in source
-    assert "constant_time_equals" in source
-    # The lock, mint, fingerprint budget and latch are the package's now.
-    assert "Lock(" not in source
-    assert "compare_digest" not in source
-    assert "token_urlsafe" not in source
-    assert "sha256" not in source
+    # No local primitive implementation survives in the auth module.
+    auth_source = inspect.getsource(auth)
+    assert "import hmac" not in auth_source
+    assert "import hashlib" not in auth_source
+    assert "compare_digest" not in auth_source
+    assert "sha256" not in auth_source
+    assert "from quoin_auth import" in auth_source
+    # The setup-token machine (lock, mint, fingerprint budget, latch) is the package's.
+    setup_source = inspect.getsource(SetupAuthState)
+    assert "InMemorySetupToken" in setup_source
+    assert "constant_time_equals" in setup_source
+    assert "Lock(" not in setup_source
+    assert "compare_digest" not in setup_source
+    assert "token_urlsafe" not in setup_source
+    assert "sha256" not in setup_source
     assert setup_service.SETUP_TOKEN_MAX_FAILED_ATTEMPTS == quoin_auth.MAX_SETUP_ATTEMPTS

@@ -92,27 +92,26 @@ def test_resolver_generates_fresh_ids() -> None:
 # --------------------------------------------------------------- integration
 
 
-async def test_valid_id_echoed_on_health_body_unchanged(client: AsyncClient) -> None:
-    response = await client.get("/health", headers={"X-Request-ID": "corr-123"})
+async def test_health_echoes_valid_id_and_generates_distinct_fresh_ids(
+    client: AsyncClient,
+) -> None:
+    echoed = await client.get("/health", headers={"X-Request-ID": "corr-123"})
 
-    assert response.status_code == 200
-    assert response.headers["x-request-id"] == "corr-123"
+    assert echoed.status_code == 200
+    assert echoed.headers["x-request-id"] == "corr-123"
     # DT2 contract: /health body is exactly {status: ok}, headers-only change.
-    assert response.json() == {"status": "ok"}
-    assert "cache-control" not in response.headers
+    assert echoed.json() == {"status": "ok"}
+    assert "cache-control" not in echoed.headers
 
-
-async def test_generated_id_when_absent_on_health(client: AsyncClient) -> None:
     first = await client.get("/health")
     _assert_generated(first.headers["x-request-id"])
     second = await client.get("/health")
     assert second.headers["x-request-id"] != first.headers["x-request-id"]
 
 
-@pytest.mark.parametrize(
-    "sent",
-    ["a" * 129, "bad id with spaces", "bad/id", "-leading-hyphen", 'quote"id'],
-)
+# The resolver matrix above covers each invalid character class; this proves
+# the middleware never reflects an unsafe header on a real response.
+@pytest.mark.parametrize("sent", ["a" * 129, "bad id with spaces"])
 async def test_invalid_ids_never_reflected_on_health(client: AsyncClient, sent: str) -> None:
     response = await client.get("/health", headers={"X-Request-ID": sent})
 
@@ -121,78 +120,128 @@ async def test_invalid_ids_never_reflected_on_health(client: AsyncClient, sent: 
     assert sent.strip() not in reflected
 
 
-async def test_valid_id_echoed_on_readyz_headers_only(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        health_module,
-        "resolve_s3_config",
-        lambda _settings: SimpleNamespace(configured=False),
-    )
-
-    response = await client.get("/readyz", headers={"X-Request-ID": "corr-readyz"})
-
-    assert response.status_code == 503
-    assert response.headers["x-request-id"] == "corr-readyz"
-    assert response.headers["cache-control"] == "no-store"
-    assert response.json() == {
-        "status": "degraded",
-        "checks": {"setup": "ok", "s3": "not_configured"},
-        "setup_complete": True,
-        "s3_configured": False,
-        "reason": "s3_not_configured",
-    }
-
-
-async def test_id_echoed_on_pre_setup_gated_response(
+# One table for the echo contract on every HTTP surface: the id is echoed
+# verbatim, the body keeps its shape and the per-surface setup is explicit.
+@pytest.mark.parametrize(
+    (
+        "path",
+        "request_headers",
+        "sent",
+        "status",
+        "body",
+        "exact_body",
+        "response_headers",
+        "setup",
+    ),
+    [
+        pytest.param(
+            "/readyz",
+            {},
+            "corr-readyz",
+            503,
+            {
+                "status": "degraded",
+                "checks": {"setup": "ok", "s3": "not_configured"},
+                "setup_complete": True,
+                "s3_configured": False,
+                "reason": "s3_not_configured",
+            },
+            True,
+            {"cache-control": "no-store"},
+            "readyz-s3-off",
+            id="readyz-headers-only",
+        ),
+        pytest.param(
+            "/api/shows",
+            {},
+            "corr-gated",
+            503,
+            {
+                "code": "setup_required",
+                "type": "about:blank",
+                "title": "Service Unavailable",
+                "status": 503,
+                "instance": "/api/shows",
+                "request_id": "corr-gated",
+            },
+            False,
+            {},
+            "pre-setup",
+            id="pre-setup-gate",
+        ),
+        pytest.param(
+            "/health",
+            {"Host": "evil.example.com"},
+            "corr-host",
+            400,
+            {
+                "code": "InvalidHost",
+                "title": "Bad Request",
+                "status": 400,
+                "request_id": "corr-host",
+            },
+            False,
+            {},
+            None,
+            id="trusted-host-rejection",
+        ),
+        pytest.param(
+            "/no-such-path",
+            {},
+            "corr-404",
+            404,
+            {
+                "code": "HTTPError",
+                "title": "Not Found",
+                "status": 404,
+                "instance": "/no-such-path",
+                "request_id": "corr-404",
+            },
+            False,
+            {},
+            None,
+            id="not-found",
+        ),
+    ],
+)
+async def test_request_id_echoed_on_http_surfaces(
     client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
     uow,  # type: ignore[no-untyped-def]
+    path: str,
+    request_headers: dict[str, str],
+    sent: str,
+    status: int,
+    body: dict[str, Any],
+    exact_body: bool,
+    response_headers: dict[str, str],
+    setup: str | None,
 ) -> None:
-    # Setup incomplete in the test transaction: the gate answers before routing.
-    await uow.session.execute(
-        text("UPDATE settings_state SET setup_completed_at = NULL WHERE id = 1")
-    )
-    await uow.session.flush()
+    if setup == "pre-setup":
+        # Setup incomplete in the test transaction: the gate answers before routing.
+        await uow.session.execute(
+            text("UPDATE settings_state SET setup_completed_at = NULL WHERE id = 1")
+        )
+        await uow.session.flush()
+    elif setup == "readyz-s3-off":
+        monkeypatch.setattr(
+            health_module,
+            "resolve_s3_config",
+            lambda _settings: SimpleNamespace(configured=False),
+        )
 
-    response = await client.get("/api/shows", headers={"X-Request-ID": "corr-gated"})
+    response = await client.get(path, headers={**request_headers, "X-Request-ID": sent})
 
-    assert response.status_code == 503
-    body = response.json()
-    assert body["code"] == "setup_required"
-    assert body["type"] == "about:blank"
-    assert body["title"] == "Service Unavailable"
-    assert body["status"] == 503
-    assert body["instance"] == "/api/shows"
-    assert body["request_id"] == "corr-gated"
-    assert response.headers["x-request-id"] == "corr-gated"
-
-
-async def test_id_echoed_on_trusted_host_rejection(client: AsyncClient) -> None:
-    response = await client.get(
-        "/health",
-        headers={"Host": "evil.example.com", "X-Request-ID": "corr-host"},
-    )
-
-    assert response.status_code == 400
-    body = response.json()
-    assert body["code"] == "InvalidHost"
-    assert body["title"] == "Bad Request"
-    assert body["status"] == 400
-    assert body["request_id"] == "corr-host"
-    assert response.headers["x-request-id"] == "corr-host"
-
-
-async def test_id_echoed_on_404_error_response(client: AsyncClient) -> None:
-    response = await client.get("/no-such-path", headers={"X-Request-ID": "corr-404"})
-
-    assert response.status_code == 404
-    body = response.json()
-    assert body["code"] == "HTTPError"
-    assert body["title"] == "Not Found"
-    assert body["status"] == 404
-    assert body["instance"] == "/no-such-path"
-    assert body["request_id"] == "corr-404"
-    assert response.headers["x-request-id"] == "corr-404"
+    assert response.status_code == status
+    assert response.headers["x-request-id"] == sent
+    if exact_body:
+        assert response.json() == body
+    else:
+        payload = response.json()
+        for key, expected in body.items():
+            assert payload[key] == expected
+    for key, expected in response_headers.items():
+        assert response.headers[key] == expected
 
 
 async def test_contextvar_reset_between_sequential_requests(
