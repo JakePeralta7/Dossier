@@ -306,9 +306,11 @@ def test_mfcc_and_crop_match_the_app_contract() -> None:
     assert float(crop.mean()) == pytest.approx(-0.4161 / 0.1688)
 
 
-def test_vendored_light_asd_license_and_weights_exist() -> None:
+def test_vendored_light_asd_assets_exist() -> None:
     vendor = Path(mfcc_module.__file__).resolve().parent / "vendor" / "light_asd"
     assert (vendor / "LICENSE").is_file()
+    # Runs without torch: the finetune-load test that reads the weights is
+    # importorskip-gated, so this keeps a missing binary visible in CI.
     assert VENDOR_WEIGHTS.is_file()
 
 

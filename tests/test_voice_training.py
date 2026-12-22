@@ -589,6 +589,26 @@ def test_generated_vendor_config_sets_run_fields(tmp_path: Path) -> None:
     )
 
     assert BASELINE_CONFIG.is_file()
+    import yaml  # runtime dependency: parity must never silently no-op
+
+    from dossier_training.voice.config import _FALLBACK_BASELINE
+
+    # Critical keys only: the fallback copy must not drift from the
+    # vendored YAML on the fields the generated vendor config is built from.
+    parsed = yaml.safe_load(BASELINE_CONFIG.read_text(encoding="utf-8"))
+    for key in (
+        "num_epoch",
+        "batch_size",
+        "lr",
+        "fbank_dim",
+        "m_channels",
+        "embedding_size",
+        "wav_reader",
+        "feature_extractor",
+        "embedding_model",
+        "checkpointer",
+    ):
+        assert parsed[key] == _FALLBACK_BASELINE[key], key
     assert payload["data"] == str(tmp_path / "train.csv")
     assert payload["exp_dir"] == str(tmp_path / "exp")
     assert payload["num_epoch"] == 2
@@ -637,28 +657,6 @@ def test_speed_perturb_and_lm_stay_in_step_and_specaugment_is_opt_in(tmp_path: P
     assert (
         augmented["feature_extractor"]["obj"] == "dossier_training.voice.augment.SpecAugmentFBank"
     )
-
-
-def test_fallback_baseline_matches_the_vendored_yaml_when_pyyaml_is_present() -> None:
-    yaml = pytest.importorskip("yaml")
-    from dossier_training.voice.config import _FALLBACK_BASELINE
-
-    # Critical keys only: the fallback copy must not drift from the vendored
-    # YAML on the fields the generated vendor config is built from.
-    parsed = yaml.safe_load(BASELINE_CONFIG.read_text(encoding="utf-8"))
-    for key in (
-        "num_epoch",
-        "batch_size",
-        "lr",
-        "fbank_dim",
-        "m_channels",
-        "embedding_size",
-        "wav_reader",
-        "feature_extractor",
-        "embedding_model",
-        "checkpointer",
-    ):
-        assert parsed[key] == _FALLBACK_BASELINE[key], key
 
 
 def test_voice_worker_params_and_registration() -> None:
