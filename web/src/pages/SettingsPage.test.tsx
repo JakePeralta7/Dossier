@@ -3,7 +3,15 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { HttpResponse, http } from "msw";
-import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
+import {
+  createMemoryRouter,
+  Link,
+  MemoryRouter,
+  Outlet,
+  Route,
+  RouterProvider,
+  Routes,
+} from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OperatorSettings, SettingField, SettingsView, SetupStatus } from "../api/types";
 import { renderWithQuery as render } from "../test/query";
@@ -637,6 +645,7 @@ describe("SettingsPage model artifacts", () => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   window.location.hash = "";
   window.history.replaceState(null, "", "/");
 });
@@ -715,6 +724,27 @@ describe("SettingsPage disclosure", () => {
       scroll.mockRestore();
       window.matchMedia = original;
     }
+  });
+
+  it("defers a deep-link scroll until a manually collapsed group is visible", async () => {
+    const user = userEvent.setup();
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    serveSettings();
+    renderSettings();
+
+    const toggle = await screen.findByRole("button", { name: "Face detection and embedding" });
+    // Advanced groups start collapsed; record an explicit collapse.
+    await user.click(toggle);
+    await user.click(toggle);
+    scroll.mockClear();
+
+    window.location.hash = "#setting-face_min_width";
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "false"));
+    expect(scroll).not.toHaveBeenCalled();
+
+    await user.click(toggle);
+    await waitFor(() => expect(scroll).toHaveBeenCalled());
+    scroll.mockRestore();
   });
 
   it("remembers a manual collapse and the error summary link reveals the erroring group", async () => {
@@ -842,6 +872,24 @@ describe("SettingsPage save scope and guards", () => {
     }
   });
 
+  it("does not hold hash-only popstate while dirty", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "/settings#settings-jobs");
+    serveSettings();
+    renderSettings();
+    const input = await screen.findByLabelText("Voice match floor");
+    await user.clear(input);
+    await user.type(input, "0.7");
+
+    window.history.pushState(null, "", "/settings#settings-storage-s3");
+    const pushState = vi.spyOn(window.history, "pushState");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+
+    expect(pushState).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    pushState.mockRestore();
+  });
+
   it("holds the leave guard for pending secret replacements", async () => {
     const user = userEvent.setup();
     window.history.replaceState(null, "", "/settings");
@@ -879,6 +927,46 @@ describe("SettingsPage save scope and guards", () => {
     const again = await screen.findByRole("dialog");
     await user.click(within(again).getByRole("button", { name: "Discard changes" }));
     expect(await screen.findByText("Episodes page")).toBeVisible();
+  });
+
+  it("strips the router basename from a held link target", async () => {
+    // The real app mounts BrowserRouter with basename="/ui/"; navigate() would
+    // prepend it again if the guard kept the browser pathname as-is.
+    vi.stubEnv("BASE_URL", "/ui/");
+    const user = userEvent.setup();
+    const router = createMemoryRouter(
+      [
+        {
+          element: (
+            <ReactRouterUiProvider>
+              <Link to="/episodes?tab=1#top">Episodes</Link>
+              <Outlet />
+            </ReactRouterUiProvider>
+          ),
+          children: [
+            { path: "/settings", element: <SettingsPage /> },
+            { path: "/episodes", element: <p>Episodes page</p> },
+          ],
+        },
+      ],
+      { basename: "/ui", initialEntries: ["/ui/settings"] },
+    );
+    serveSettings();
+    render(<RouterProvider router={router} />);
+
+    const input = await screen.findByLabelText("Voice match floor");
+    await user.clear(input);
+    await user.type(input, "0.7");
+    await user.click(screen.getByRole("link", { name: "Episodes" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Discard changes" }));
+
+    expect(await screen.findByText("Episodes page")).toBeVisible();
+    // The router location keeps the basename, but it is prefixed exactly
+    // once: "/ui/episodes", never the old broken "/ui/ui/episodes".
+    expect(router.state.location.pathname).toBe("/ui/episodes");
+    expect(router.state.location.search).toBe("?tab=1");
+    expect(router.state.location.hash).toBe("#top");
   });
 
   it("requires confirmation before Discard all resets the page draft", async () => {

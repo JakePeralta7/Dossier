@@ -61,6 +61,19 @@ function prefersReducedMotion(): boolean {
   );
 }
 
+/**
+ * Browser paths include the router basename (`import.meta.env.BASE_URL`, the
+ * same value main.tsx passes to BrowserRouter); `navigate()` prepends it again,
+ * so strip it before handing an anchor target to the router.
+ */
+function appRelativePath(pathname: string): string {
+  const base = import.meta.env.BASE_URL.replace(/\/+$/, "");
+  if (!base) return pathname;
+  if (pathname === base) return "/";
+  if (!pathname.startsWith(`${base}/`)) return pathname;
+  return pathname.slice(base.length);
+}
+
 type SettingGroup = SettingsView["sections"][number]["groups"][number];
 
 interface GroupCounts {
@@ -595,18 +608,20 @@ export function SettingsPage() {
   // A deep link resolves only after the settings query has rendered the
   // groups, which is later than the browser's native fragment scroll. Scroll
   // once per target, after the hash target's group is available (expanded by
-  // the hash reason above); reduced motion gets an instant jump.
+  // the hash reason above); reduced motion gets an instant jump. A manually
+  // collapsed group keeps the target hidden: do not mark it done, and retry
+  // when the disclosure state changes so opening it still scrolls.
   useEffect(() => {
     if (!view || !hashTarget || !hashGroup) return;
     if (scrolledHashRef.current === hashTarget) return;
     const element = document.getElementById(hashTarget) ?? document.getElementById(hashGroup);
-    if (!element) return;
+    if (!element || element.closest("[hidden]") !== null) return;
     scrolledHashRef.current = hashTarget;
     element.scrollIntoView({
       behavior: prefersReducedMotion() ? "auto" : "smooth",
       block: "start",
     });
-  }, [view, hashGroup, hashTarget]);
+  }, [view, hashGroup, hashTarget, manualOpen]);
 
   // Keep the draft (including secret intents) inside the leave guard.
   useEffect(() => {
@@ -663,7 +678,10 @@ export function SettingsPage() {
         return;
       }
       event.preventDefault();
-      setPendingLeave({ kind: "link", to: `${url.pathname}${url.search}${url.hash}` });
+      setPendingLeave({
+        kind: "link",
+        to: `${appRelativePath(url.pathname)}${url.search}${url.hash}`,
+      });
     };
     document.addEventListener("click", onClick, true);
     return () => document.removeEventListener("click", onClick, true);

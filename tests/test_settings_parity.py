@@ -162,6 +162,22 @@ def test_condition_values_are_validated_at_import(monkeypatch: pytest.MonkeyPatc
         registry._build_sections()
 
 
+def test_condition_on_a_secret_field_is_rejected_at_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(registry._GROUP_CONDITIONS, "oidc_provider", (("s3_access_key", "x"),))
+    with pytest.raises(RuntimeError, match="secret field"):
+        registry._build_sections()
+
+
+def test_condition_on_a_non_persisted_field_is_rejected_at_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(registry._GROUP_CONDITIONS, "oidc_provider", (("db_pool_size", "5"),))
+    with pytest.raises(RuntimeError, match="non-persisted"):
+        registry._build_sections()
+
+
 def test_condition_cycles_are_rejected_at_import(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(registry._GROUP_CONDITIONS, "oidc", (("oidc_issuer_url", "x"),))
     monkeypatch.setitem(registry._GROUP_CONDITIONS, "oidc_provider", (("oidc_enabled", "true"),))
