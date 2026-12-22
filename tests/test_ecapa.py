@@ -575,7 +575,9 @@ def test_eres2net_onnx_rejects_speechbrain_frontend_mismatch(tmp_path: Path) -> 
 
 def test_eres2net_onnx_rejects_non_192_graph_at_construction(tmp_path: Path) -> None:
     model = tmp_path / "voice-512.onnx"
-    _tiny_ecapa_onnx(model, output_dim=512)
+    # Match the ERes2Net frontend so the 192-d output contract, not the
+    # frontend mismatch checked earlier, is what this test exercises.
+    _tiny_ecapa_onnx(model, output_dim=512, frontend="kaldi-fbank")
 
     from app.embed.voice import Eres2NetOnnxEmbedder
 
