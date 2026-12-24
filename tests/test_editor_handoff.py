@@ -109,7 +109,7 @@ def test_compose_config_renders_without_filmcraft_web() -> None:
             "-f",
             "compose.yaml",
             "-f",
-            "compose.dev.yaml",
+            "compose.override.yaml",
             "config",
             "--format",
             "json",

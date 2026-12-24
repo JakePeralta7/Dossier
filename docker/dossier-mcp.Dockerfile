@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Build from the Dossier repo root:
-#   docker build -f mcp/dossier-mcp/Dockerfile -t dossier-mcp:dev .
+#   docker build -f docker/dossier-mcp.Dockerfile -t dossier-mcp:dev .
 # The context must include clients/python: dossier-mcp pins the shared
 # dossier-client as a path dependency (../../clients/python).
 #

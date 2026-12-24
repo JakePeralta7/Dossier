@@ -46,7 +46,7 @@ RUN uv sync --frozen --extra dev
 COPY app ./app
 COPY tests ./tests
 COPY tools ./tools
-COPY migrations ./migrations
+COPY alembic ./alembic
 COPY alembic.ini ./
 COPY --from=cli /usr/local/bin/filmcraft-cli /usr/local/bin/filmcraft-cli
 COPY --from=cli /usr/local/share/filmcraft /usr/local/share/filmcraft

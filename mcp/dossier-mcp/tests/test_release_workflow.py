@@ -42,7 +42,7 @@ def test_no_floating_latest_tag() -> None:
 
 def test_uses_the_mcp_dockerfile_and_repo_root_context() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
-    assert "mcp/dossier-mcp/Dockerfile" in text
+    assert "docker/dossier-mcp.Dockerfile" in text
     assert "docker build" in text
 
 

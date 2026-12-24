@@ -1,6 +1,6 @@
 """Cross-check the operation registry against the committed public contract.
 
-Reads ``docs/api/public-v1.openapi.json`` from the Dossier repository root
+Reads ``contracts/openapi-v1.json`` from the Dossier repository root
 (``ROOT`` is ``parents[3]``, the same anchor as ``generate_models.py``) and
 verifies:
 
@@ -49,7 +49,7 @@ from dossier_client.registry import (
 from dossier_client.resources import typed_operation_ids
 
 ROOT = Path(__file__).resolve().parents[3]
-OPENAPI_PATH = ROOT / "docs" / "api" / "public-v1.openapi.json"
+OPENAPI_PATH = ROOT / "contracts" / "openapi-v1.json"
 API_PREFIX = "/api/v1"
 HTTP_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "trace"})
 
@@ -360,7 +360,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--openapi",
         type=Path,
         default=OPENAPI_PATH,
-        help="public OpenAPI contract to check (default: docs/api/public-v1.openapi.json)",
+        help="public OpenAPI contract to check (default: contracts/openapi-v1.json)",
     )
     args = parser.parse_args(argv)
     snapshot = json.loads(args.openapi.read_text(encoding="utf-8"))

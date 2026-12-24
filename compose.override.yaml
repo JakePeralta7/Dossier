@@ -1,3 +1,7 @@
+# Local-dev override (Compose auto-loads compose.override.yaml beside
+# compose.yaml). It switches api/worker/worker-gpu/train to the writable dev
+# targets. Production runs keep the runtime targets by passing the base file
+# explicitly: docker compose -f compose.yaml up -d.
 services:
   api:
     build:

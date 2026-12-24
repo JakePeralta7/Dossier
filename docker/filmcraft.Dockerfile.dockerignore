@@ -1,0 +1,36 @@
+# BuildKit reads this Dockerfile-specific ignore instead of the repo-root
+# .dockerignore for docker/filmcraft.Dockerfile. The runtime target needs
+# pyproject.toml, uv.lock, README.md and app/; the test target also needs
+# tests, tools, alembic and alembic.ini.
+.git
+**/.git
+.gitignore
+.github
+.gitmodules
+.venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.import_linter_cache
+.env
+.env.*
+.pypirc
+secrets
+models
+datasets
+runs
+exports
+contracts
+docs
+web
+training
+clients
+mcp
+compose.yaml
+compose.override.yaml
+compose.test.yaml
+compose.storage.yaml
+.importlinter
+.superpowers

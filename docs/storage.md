@@ -11,14 +11,14 @@ An episode PUTs its media into the bucket under the workspace prefix
 by uploading files through the UI or the upload endpoint; the masters are PUT
 into the bucket at ingest and the bucket copy is authoritative.
 
-## Keeping Docker off C:
+## Keeping Docker off the system drive
 
 `compose.storage.yaml` binds the mutable volumes under `DOSSIER_DATA_HOST`
-(default `D:/Dossier`):
+(see `compose.storage.yaml` for the Windows default):
 
 ```bash
-DOSSIER_DATA_HOST=D:/Dossier \
-docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml up -d --build
+DOSSIER_DATA_HOST=<host-data-dir> \
+docker compose -f compose.yaml -f compose.override.yaml -f compose.storage.yaml up -d --build
 ```
 
 It moves Postgres, Valkey, uploads and the derived workcache under
@@ -505,7 +505,7 @@ instead of failing (see the wizard contract above).
 so any of them can read, write and delete the whole bucket; there is no
 per-service least privilege in v1. Revisit only if the localhost/VPN
 posture changes. The base `compose.yaml` mounts **no** host S3 secret:
-`docker compose up` needs no dummy secret files.
+`docker compose -f compose.yaml up` needs no dummy secret files.
 
 Fresh installs are bucket-first: resources are uploaded through the API into
 bucket keys, so no copy step exists. (The former one-time cutover copy tools
@@ -931,8 +931,8 @@ a. **Copy, with the pre-swap code still running** (or host-side from a
    available to operators as a CLI wrapping the same app service (workers
    still fail startup on a missing configured artifact).
 b. **Deploy the S3-only code.** Create `secrets/postgres_password` if absent,
-   then `docker compose up`. First boot lands in setup mode (empty config
-   volume) even though the bucket is already populated — that is expected.
+   then `docker compose -f compose.yaml up -d --build`. First boot lands in setup mode
+   (empty config volume) even though the bucket is already populated - that is expected.
 c. **Complete the wizard against the populated bucket.** The wizard probe is
    a read-only `HeadBucket` only: it lists and creates nothing, so it succeeds
    on the already-populated bucket exactly as it would on an empty one (the

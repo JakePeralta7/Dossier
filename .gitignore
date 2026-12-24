@@ -198,7 +198,12 @@ docker/rclone/rclone.conf
 # Compose file secrets (the directory keeps a tracked .gitkeep).
 secrets/*
 !secrets/.gitkeep
+# Local third-party drop-ins are runtime-only. The onnxruntime path shim is the
+# one deliberate tracked exception (referenced by [tool.uv.sources]).
+third_party/*
+!third_party/onnxruntime-shim/
 rclone-cache/
+.superpowers/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/

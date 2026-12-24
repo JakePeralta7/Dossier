@@ -1,0 +1,40 @@
+# BuildKit reads this Dockerfile-specific ignore instead of the repo-root
+# .dockerignore for docker/worker.Dockerfile. Only pyproject.toml, uv.lock,
+# README.md, app/ and third_party/onnxruntime-shim (the locked path source)
+# are needed in the root-context build.
+.git
+**/.git
+.gitignore
+.github
+.gitmodules
+.venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.import_linter_cache
+.env
+.env.*
+.pypirc
+secrets
+models
+datasets
+runs
+exports
+contracts
+docs
+web
+tests
+tools
+training
+clients
+mcp
+alembic
+alembic.ini
+.importlinter
+compose.yaml
+compose.override.yaml
+compose.test.yaml
+compose.storage.yaml
+.superpowers

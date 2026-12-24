@@ -36,9 +36,8 @@ def test_default_operation_ids_are_the_contract_ids() -> None:
     contract = __import__("json").loads(
         (
             __import__("pathlib").Path(__file__).resolve().parents[3]
-            / "docs"
-            / "api"
-            / "public-v1.openapi.json"
+            / "contracts"
+            / "openapi-v1.json"
         ).read_text(encoding="utf-8")
     )
     contract_ids = {

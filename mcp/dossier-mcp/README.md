@@ -75,7 +75,7 @@ Example MCP client configuration (adjust the project path):
       "args": [
         "run",
         "--project",
-        "E:\\Git\\Dossier\\mcp\\dossier-mcp",
+        "<path-to-dossier>/mcp/dossier-mcp",
         "python",
         "-m",
         "dossier_mcp"
@@ -211,7 +211,7 @@ uv run mypy src
 uv run pytest -q          # no network, fake transports only
 uv build                   # sdist + wheel
 uv run python tests/test_golden_parity.py   # regenerate golden files after an intentional change
-docker build -f mcp/dossier-mcp/Dockerfile -t dossier-mcp:dev .   # from the repo root
+docker build -f docker/dossier-mcp.Dockerfile -t dossier-mcp:dev .   # from the repo root
 ```
 
 Tests never touch a live server. The opt-in integration suite runs only with

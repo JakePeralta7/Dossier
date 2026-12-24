@@ -7,3 +7,6 @@
 /uv.lock @JakePeralta7
 /.gitmodules @JakePeralta7
 /compose.yaml @JakePeralta7
+/compose.*.yaml @JakePeralta7
+/alembic/ @JakePeralta7
+/docker/ @JakePeralta7

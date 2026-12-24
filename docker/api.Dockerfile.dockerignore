@@ -1,0 +1,44 @@
+# BuildKit reads this Dockerfile-specific ignore instead of the repo-root
+# .dockerignore for docker/api.Dockerfile. Keep secrets, VCS metadata and local
+# caches out of the root-context build while retaining every path the
+# Dockerfile COPY instructions use (app, alembic, alembic.ini, tools, tests,
+# .importlinter, third_party, and the web sources for web-builder).
+.git
+**/.git
+.gitignore
+.github
+.gitmodules
+.venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.import_linter_cache
+.env
+.env.*
+.pypirc
+secrets
+models
+datasets
+runs
+exports
+contracts
+docs
+clients
+mcp
+training
+compose.yaml
+compose.override.yaml
+compose.test.yaml
+compose.storage.yaml
+app/ui
+app/filmcraft-ui
+web/node_modules
+web/dist
+web/codegen
+web/e2e
+web/test-results
+web/playwright-report
+web/*.tsbuildinfo
+.superpowers

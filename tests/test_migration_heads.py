@@ -3,7 +3,7 @@
 Mirrors the fleet pattern (Gateway ``test_migration_heads`` / Dispatch
 T58): exactly one head may exist, and the guard must provably fail on
 a two-head tree. The two-head fixture is built only under ``tmp_path``
--- the committed ``migrations/versions/`` tree is never touched.
+-- the committed ``alembic/versions/`` tree is never touched.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-MIGRATIONS_DIR = ROOT / "migrations"
+MIGRATIONS_DIR = ROOT / "alembic"
 
 _FIXTURE_REVISION = '''"""DT9 two-head fixture (tmp_path only, never committed)."""
 
@@ -48,7 +48,7 @@ def test_migration_history_has_single_head() -> None:
 
 
 def test_single_head_guard_fails_on_a_two_head_tree(tmp_path: Path) -> None:
-    copied = tmp_path / "migrations"
+    copied = tmp_path / "alembic"
     shutil.copytree(MIGRATIONS_DIR, copied, ignore=shutil.ignore_patterns("__pycache__"))
     (copied / "versions" / "9999_dt9_two_head_fixture.py").write_text(
         _FIXTURE_REVISION, encoding="utf-8"

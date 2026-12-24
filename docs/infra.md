@@ -16,6 +16,11 @@ Compose is the only runtime. Dev and prod are both built images; the API serves 
 | `valkey` | `valkey/valkey:9-alpine` | queue, progress, locks, cache |
 
 Every image is pinned by digest (`name:tag@sha256:...`); see [Image pinning](#image-pinning).
+Each shared-root-context image (`api`, `worker`, `train`, `filmcraft`, `dossier-mcp`) is
+built from `docker/<service>.Dockerfile` with a matching
+`docker/<service>.Dockerfile.dockerignore` read by BuildKit; the repo-root `.dockerignore`
+remains the fallback. The standalone MCP image is built with
+`docker build -f docker/dossier-mcp.Dockerfile -t dossier-mcp:dev .`.
 
 Only `api` publishes a port: it is bound to
 `${API_BIND_HOST:-0.0.0.0}:8000` (LAN-direct default, DD1 — see
@@ -50,8 +55,8 @@ and, when OIDC auth is used, the `oidc_state.key` state-cookie HMAC key: read-wr
 secrets are in PostgreSQL (`pgdata`). Back the config volume up together with `pgdata`.
 
 `compose.storage.yaml` can bind the mutable volumes (`pgdata`, `valkeydata`, `uploads`,
-`workcache`) under `DOSSIER_DATA_HOST` (default `D:/Dossier`) when C: is small.
-See [storage.md](storage.md).
+`workcache`) under `DOSSIER_DATA_HOST` (see `compose.storage.yaml` for its default) when
+the system drive is small. See [storage.md](storage.md).
 
 **Upload staging:** the API can ingest synchronously and stage uploads, so `api` mounts
 `uploads` **read-write**; re-ingest runs synchronously through the API endpoint.
@@ -90,8 +95,13 @@ Then:
 
 ```bash
 git submodule update --init --recursive
-docker compose -f compose.yaml -f compose.dev.yaml up --build
+docker compose -f compose.yaml -f compose.override.yaml up --build
 ```
+
+That is the local-dev overlay (writable dev image targets; also auto-loaded by plain
+`docker compose`). Production uses the runtime targets in the base file explicitly:
+`docker compose -f compose.yaml up -d --build` (the explicit `-f` excludes the
+auto-loaded `compose.override.yaml`).
 
 On first boot (no completion marker in PostgreSQL) the API runs in **setup mode**:
 `/health` answers 200, `/readyz` answers 503 with canonical `{status, checks}` plus legacy
@@ -130,13 +140,13 @@ during setup.
 Stop and keep volumes:
 
 ```bash
-docker compose -f compose.yaml -f compose.dev.yaml down
+docker compose -f compose.yaml -f compose.override.yaml down
 ```
 
 Remove volumes as well (destroys the database and datasets):
 
 ```bash
-docker compose -f compose.yaml -f compose.dev.yaml down -v
+docker compose -f compose.yaml -f compose.override.yaml down -v
 ```
 
 ## Configuration
@@ -247,8 +257,8 @@ Configuration is UI-owned: Settings > Authentication (or `/api/settings`), persi
 PostgreSQL with the client secret encrypted under `DOSSIER_SETTINGS_KEY`. Required when
 enabled are a non-blank issuer URL, client id and redirect URI; the client secret is
 optional (public PKCE clients). The settings API rejects enabling OIDC without the three
-required values, and rejects clearing one while it stays enabled. The UI form is in
-[README.md](../README.md#authentication-optional-oidc).
+required values, and rejects clearing one while it stays enabled. The user-facing
+settings table and token workflow are in [authentication.md](authentication.md).
 
 - **Provider requirements.** Register the exact redirect URI configured in
   Settings (for example
@@ -282,7 +292,7 @@ required values, and rejects clearing one while it stays enabled. The UI form is
   management, OIDC/login/logout and editor capability paths, and never
   authenticate `/ws/jobs`. With OIDC disabled a bearer header is ignored and the
   token routes answer 404. The committed public contract is
-  `docs/api/public-v1.openapi.json`: an allowlisted, JSON-only `/api/v1`
+  `contracts/openapi-v1.json`: an allowlisted, JSON-only `/api/v1`
   surface with `bearerAuth`/`cookieAuth`; existing `/api` UI routes are
   unchanged. Token hashes are part of `pgdata` backups; the plaintext exists
   only in the client that received it, so revoke and re-mint after a leak.
@@ -352,7 +362,7 @@ always pass `-p dossier-test`, since `compose.yaml` pins `name: dossier`):
 
 ```bash
 $env:POSTGRES_TEST_PORT='55433'
-docker compose -p dossier-test -f compose.yaml -f compose.dev.yaml -f compose.test.yaml up -d postgres
+docker compose -p dossier-test -f compose.yaml -f compose.override.yaml -f compose.test.yaml up -d postgres
 $env:DOSSIER_TEST_DATABASE_URL='postgresql+psycopg://dossier:devpassword@127.0.0.1:55433/dossier_test'
 uv run pytest -q
 ```
@@ -360,7 +370,7 @@ uv run pytest -q
 Container (the default `postgres:5432`, matching `docker compose exec api`):
 
 ```bash
-docker compose -f compose.yaml -f compose.dev.yaml exec \
+docker compose -f compose.yaml -f compose.override.yaml exec \
   -e DOSSIER_TEST_DATABASE_URL=postgresql+psycopg://dossier:devpassword@postgres:5432/dossier_test \
   api uv run pytest
 ```
@@ -371,7 +381,7 @@ App containers do not receive `DOSSIER_TEST_DATABASE_URL`, and
 password from the secret; URL-encode it if it contains reserved characters):
 
 ```bash
-docker compose -f compose.yaml -f compose.dev.yaml exec \
+docker compose -f compose.yaml -f compose.override.yaml exec \
   -e "DOSSIER_TEST_DATABASE_URL=postgresql+psycopg://dossier:$(cat secrets/postgres_password)@postgres:5432/dossier_test" \
   api uv run pytest
 ```
@@ -380,7 +390,7 @@ docker compose -f compose.yaml -f compose.dev.yaml exec \
 On an existing volume create the database once yourself:
 
 ```bash
-docker compose -p dossier-test -f compose.yaml -f compose.dev.yaml -f compose.test.yaml exec postgres createdb -U dossier dossier_test
+docker compose -p dossier-test -f compose.yaml -f compose.override.yaml -f compose.test.yaml exec postgres createdb -U dossier dossier_test
 ```
 
 `tests/conftest.py` runs `alembic upgrade head` against the test database, so revision `0001`
@@ -433,10 +443,10 @@ docker run --rm --entrypoint stat dossier-worker:check -c '%U:%G %n' /data/resou
 (The former per-root data volumes — `datasets`, `models`, `runs`, `exports`, `resources` — are
 retired with the S3-only cutover; see the runbook in [storage.md](storage.md).)
 
-The dev targets are writable (`compose.dev.yaml` sets `read_only: false`) and run as the same `dossier`
+The dev targets are writable (`compose.override.yaml` sets `read_only: false`) and run as the same `dossier`
 user: they install and run through `uv` with `HOME` and caches under `/tmp`, and tests write into
 `/app`. Volumes created by the earlier root-running dev targets stay root-owned, so an upgraded dev
-environment must either `docker compose -f compose.yaml -f compose.dev.yaml down -v` or run the chown
+environment must either `docker compose -f compose.yaml -f compose.override.yaml down -v` or run the chown
 lines above once. The runtime services use
 `init: true`, `cap_drop: [ALL]`, `no-new-privileges`, and — since DT10 —
 every app service (`api`, `worker`, `worker-gpu`, `filmcraft`, `train`
@@ -470,7 +480,7 @@ caches only, never executed code (binaries run from the image layer).
 
 The one published port is the API's, and its default bind is
 LAN-direct: `${API_BIND_HOST:-0.0.0.0}:8000` in both `compose.yaml` and
-`compose.dev.yaml` (DT10 flipped the previous loopback default; the
+`compose.override.yaml` (DT10 flipped the previous loopback default; the
 in-container uvicorn listens on `--host 0.0.0.0 --port 80`, the host
 port is `${API_PORT:-8000}`, and the Compose healthcheck probes
 `127.0.0.1:80` inside the container).
@@ -793,8 +803,8 @@ port is needed.
   acquires `lock:gpu:0` in Valkey, heartbeats it, and releases it in `finally`. Do not run the
   `train` profile at the same time as `worker-gpu`; both reserve `gpu:0`.
 - Masters live in the bucket and materialize onto the `workcache` volume (Docker's own disk),
-  not an `E:\` bind mount. `E:` goes through virtiofs and is slow for multi-GB masters. If host
-  access is required, use a WSL 2 path or a NAS share.
+  not a secondary-drive bind mount (non-system drives go through virtiofs and are slow for
+  multi-GB masters). If host access is required, use a WSL 2 path or a NAS share.
 - Pin the `pytorch/pytorch` tag in `docker/train.Dockerfile` to the host driver's CUDA version.
 
 ## Backup and restore
@@ -802,17 +812,17 @@ port is needed.
 Take a logical dump before applying a migration to a non-empty database:
 
 ```bash
-docker compose -f compose.yaml -f compose.dev.yaml exec -T postgres \
+docker compose -f compose.yaml -f compose.override.yaml exec -T postgres \
   pg_dump -U dossier -d dossier -Fc > dossier-$(date +%Y%m%d-%H%M).dump
 ```
 
 Restore into an empty database:
 
 ```bash
-docker compose -f compose.yaml -f compose.dev.yaml stop api worker worker-gpu
-docker compose -f compose.yaml -f compose.dev.yaml exec -T postgres \
+docker compose -f compose.yaml -f compose.override.yaml stop api worker worker-gpu
+docker compose -f compose.yaml -f compose.override.yaml exec -T postgres \
   pg_restore -U dossier -d dossier --clean --if-exists < dossier-YYYYMMDD-HHMM.dump
-docker compose -f compose.yaml -f compose.dev.yaml up -d
+docker compose -f compose.yaml -f compose.override.yaml up -d
 ```
 
 Back up `pgdata`, the `config` volume, the bucket and **`DOSSIER_SETTINGS_KEY`** together,

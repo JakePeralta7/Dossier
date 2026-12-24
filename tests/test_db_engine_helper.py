@@ -79,7 +79,7 @@ def test_transient_engine_is_nullpool() -> None:
 
 def test_only_the_helper_constructs_engines() -> None:
     offenders: list[str] = []
-    for directory in (ROOT / "app", ROOT / "migrations"):
+    for directory in (ROOT / "app", ROOT / "alembic"):
         for path in directory.rglob("*.py"):
             if path == HELPER:
                 continue

@@ -12,7 +12,7 @@ from dossier_client.operations import default_registry
 from dossier_client.registry import OperationRegistry, ResponseKind
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
-CONTRACT_PATH = PROJECT_DIR.parents[1] / "docs" / "api" / "public-v1.openapi.json"
+CONTRACT_PATH = PROJECT_DIR.parents[1] / "contracts" / "openapi-v1.json"
 
 
 def load_script(name: str):

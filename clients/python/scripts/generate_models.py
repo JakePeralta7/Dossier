@@ -1,6 +1,6 @@
 """Generate the Dossier wire models from the committed public API contract.
 
-Reads ``docs/api/public-v1.openapi.json`` from the Dossier repository root and
+Reads ``contracts/openapi-v1.json`` from the Dossier repository root and
 writes ``src/dossier_client/models/_generated.py`` with the pinned
 ``datamodel-code-generator``. The output is deterministic (no timestamp
 header, explicit isolated ruff formatting), so ``--check`` can regenerate into
@@ -20,7 +20,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-OPENAPI_PATH = ROOT / "docs" / "api" / "public-v1.openapi.json"
+OPENAPI_PATH = ROOT / "contracts" / "openapi-v1.json"
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = PROJECT_DIR / "src" / "dossier_client" / "models" / "_generated.py"
 

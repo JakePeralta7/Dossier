@@ -11,7 +11,7 @@ ordered plugin chain, an executor that owns retries and error mapping, typed
 resources and the `DossierClient`/`AsyncDossierClient` facades.
 
 The wire models are generated from the committed public contract
-(`docs/api/public-v1.openapi.json`); the operation registry, transport,
+(`contracts/openapi-v1.json`); the operation registry, transport,
 errors, retry, pagination and resources are hand-written.
 
 ## Install
@@ -61,7 +61,7 @@ facade with `execute`/`aclose` for async consumers.
 ## Coverage and exclusions
 
 `dossier-client` targets the committed public contract
-(`docs/api/public-v1.openapi.json`, 64 JSON operations): every one is
+(`contracts/openapi-v1.json`, 64 JSON operations): every one is
 registered with the contract's own operation id and reachable through a typed
 resource method or `execute()`.
 

@@ -49,7 +49,7 @@ jobs:
       - name: Install (locked)
         run: uv sync --frozen --extra dev
       - name: Lint
-        run: uv run ruff check app tests tools migrations training
+        run: uv run ruff check app tests tools alembic training
       - name: Format check
         run: uv run ruff format --check app tests tools
       - name: Type check

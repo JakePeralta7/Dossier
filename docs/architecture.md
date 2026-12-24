@@ -12,7 +12,7 @@ Postgres 19 + pgvector database, and Valkey 8. Compose is the only supported run
 
 ```
 app/                  FastAPI application, domain layers, workers
-migrations/           Alembic environment and revisions (sync, DDL role)
+alembic/           Alembic environment and revisions (sync, DDL role)
 web/                  React 19 SPA, built into the API image
 web/icons/            shared SVG icons (git submodule, pinned)
 docker/               API, worker and training images
@@ -21,8 +21,9 @@ tools/                developer tools (OpenAPI export)
 tests/                Postgres-backed tests
 docs/                 this document, infrastructure and governance
 compose.yaml          production-shaped topology
-compose.dev.yaml      build-based dev overrides
+compose.override.yaml local-dev overrides (auto-loaded; writable dev targets)
 compose.test.yaml     host tests: publish Postgres and create dossier_test
+compose.storage.yaml  bind mutable volumes under DOSSIER_DATA_HOST
 ```
 
 `datasets/`, `runs/`, `exports/` and `app/ui/` are gitignored. In Compose every data root
@@ -61,11 +62,11 @@ Hard rules, enforced by `import-linter` (`.importlinter`):
   `TaskCatalog` port (`app/services/task_catalog.py`) and never imports the `app.queue`
   handler graph; `app.composition` owns the queue wiring.
 - `app/storage` is infrastructure below the layer graph: it never imports the API or services.
-- `app/checks.py` and `migrations/` sit outside the layer graph because they deliberately inspect
+- `app/checks.py` and `alembic/` sit outside the layer graph because they deliberately inspect
   models and schema.
 
 `UnitOfWork` lives in `app/repositories/unit_of_work.py`; cross-cutting checks live in
-`app/checks.py`; Alembic lives in top-level `migrations/`.
+`app/checks.py`; Alembic lives in top-level `alembic/`.
 
 ## Registries
 
@@ -109,7 +110,7 @@ after a successful full run.
 ### Schema ownership (Alembic-only)
 
 Alembic exclusively owns the schema. A DT9 census at head `0023` found zero
-`create_all`/`drop_all` call sites in `app/`, `training/`, `migrations/`,
+`create_all`/`drop_all` call sites in `app/`, `training/`, `alembic/`,
 `tools/` and `tests/`: the test suite migrates a real Postgres with
 `alembic upgrade head` (`tests/conftest.py`), and the API/worker lifespans
 never upgrade anything — production trusts the one-shot Compose `migrate`
@@ -124,7 +125,7 @@ Model change → new revision → review → `upgrade head`. Applied revisions a
 never edited. Every online Alembic run (the `migrate` service, a manual
 operator upgrade, the test suite) is serialised by the session advisory lock
 in `app/db/migration_lock.py` (key pair `(0, 0x444F5353)`; DT9 census found
-no other `pg_advisory*` site in the repo): `migrations/env.py` takes it on a
+no other `pg_advisory*` site in the repo): `alembic/env.py` takes it on a
 dedicated pinned connection around the whole run and releases it in
 `finally` on success and failure. Offline mode takes no lock because it
 never opens a database session. The lock closes the remaining race a
@@ -150,7 +151,7 @@ all pool knobs explicitly (no SQLAlchemy defaults on the production path):
 `app/config.py`, forwarded by `compose.yaml`). Worst case per app-engine
 process is 5 + 10 = 15 connections; app processes never take the
 migration advisory lock (only the `migrate` service, an operator run
-or the test suite do, via `migrations/env.py`), whose lock connection
+or the test suite do, via `alembic/env.py`), whose lock connection
 is one of the two transient connections counted below for the
 `migrate` service.
 `tests/test_db_pools.py` pins these kwargs and the arithmetic.
@@ -170,7 +171,7 @@ bounds checkout waits only.
 | Train profile stack (train replaces worker-gpu) | 49 | 25% |
 
 Transient engines are `NullPool` one-connection checkouts:
-`migrations/env.py` (migration + lock connections, overlapping),
+`alembic/env.py` (migration + lock connections, overlapping),
 `app/checks.py --schema-only` (after the upgrade, sequential within the
 `migrate` container), and `dossier_training`'s per-operation psycopg
 connections (at most 2 overlapping). The train service is
@@ -382,8 +383,9 @@ dropping rotation from a service - or adding a service without it - fails
 the suite. Validate with:
 
 ```bash
-docker compose config >/dev/null
-docker compose --profile train config >/dev/null
+docker compose -f compose.yaml config >/dev/null
+docker compose -f compose.yaml -f compose.override.yaml config >/dev/null
+docker compose -f compose.yaml --profile train config >/dev/null
 ```
 
 ### /metrics waiver (DP9) and collectors (D15)
@@ -572,7 +574,7 @@ Compose is the only runtime (see [infra.md](infra.md)). DT10 close-out:
   estate LAN-direct ruling (D1) for Dossier too.
 - **Decision.** `api` is the only published port and defaults to
   `${API_BIND_HOST:-0.0.0.0}:8000` in `compose.yaml` and
-  `compose.dev.yaml` (DT10 landed the flip; the in-container uvicorn
+  `compose.override.yaml` (DT10 landed the flip; the in-container uvicorn
   bind and the Compose healthcheck are unchanged).
   `API_BIND_HOST=127.0.0.1` remains the documented loopback hardening
   profile.
@@ -719,7 +721,7 @@ Compose is the only runtime (see [infra.md](infra.md)). DT10 close-out:
     JSON business operations (settings/setup/auth/OIDC/token management,
     editor capability sessions, multipart uploads, binary media/downloads,
     text exports and the WebSocket are excluded), each with a stable
-    explicit operation id. `docs/api/public-v1.openapi.json` is the
+    explicit operation id. `contracts/openapi-v1.json` is the
     committed public contract with `bearerAuth` (and `cookieAuth`)
     security schemes; `tools/export_public_api.py --check` enforces
     freshness and `tools/export_openapi.py` keeps the full UI snapshot

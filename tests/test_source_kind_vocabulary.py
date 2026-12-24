@@ -59,7 +59,8 @@ def test_source_kind_column_stays_text_with_the_enum_check() -> None:
     column_type = Source.__table__.c.kind.type
 
     assert isinstance(column_type, SourceKindText)
-    # The DDL must stay TEXT or migrations/0001 would autogenerate a type change.
+    # The DDL must stay TEXT or alembic/versions/0001_initial.py would autogenerate
+    # a type change.
     assert str(column_type.compile(dialect=postgresql.dialect())) == "TEXT"
 
     checks = {

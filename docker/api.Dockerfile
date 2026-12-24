@@ -48,7 +48,7 @@ COPY third_party ./third_party
 FROM base AS dev
 RUN uv sync --frozen --extra dev
 COPY app ./app
-COPY migrations ./migrations
+COPY alembic ./alembic
 COPY tools ./tools
 COPY tests ./tests
 COPY .importlinter ./
@@ -73,7 +73,7 @@ CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "80"
 FROM base AS runtime
 RUN uv sync --frozen --no-dev
 COPY app ./app
-COPY migrations ./migrations
+COPY alembic ./alembic
 COPY --from=web-builder /web/dist ./app/ui
 COPY --from=filmcraft-assets /tmp/web-assets ./app/filmcraft-ui
 ENV DOSSIER_UI_DIR=/app/app/ui DOSSIER_FILMCRAFT_UI_DIR=/app/app/filmcraft-ui

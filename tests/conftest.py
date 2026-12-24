@@ -106,7 +106,7 @@ os.environ["DOSSIER_TRAINING_SCRATCH_DIR"] = str(_TEST_DATA_DIR / "training-scra
 
 def alembic_config(url: str) -> Config:
     config = Config(str(ROOT / "alembic.ini"))
-    config.set_main_option("script_location", str(ROOT / "migrations"))
+    config.set_main_option("script_location", str(ROOT / "alembic"))
     # env.py reads this override; tests never mutate process-wide settings.
     config.attributes["url"] = url
     return config

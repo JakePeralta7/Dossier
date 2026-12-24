@@ -26,7 +26,7 @@ the source override can be dropped.
 - Run: `uv run python -m dossier_mcp` with `DOSSIER_URL` (and
   `DOSSIER_API_TOKEN` for writes). Logs go to stderr; stdout is MCP stdio only.
 - Image (from the repo root; the context must include `clients/python`):
-  `docker build -f mcp/dossier-mcp/Dockerfile -t dossier-mcp:dev .`
+  `docker build -f docker/dossier-mcp.Dockerfile -t dossier-mcp:dev .`
 
 ## Layout
 

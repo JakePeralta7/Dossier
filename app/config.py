@@ -673,7 +673,7 @@ class Settings(BaseSettings):
         self.database_url = complete(self.database_url)
         if self.migration_database_url is not None:
             # Migrations prefer the migration URL (app.checks._sync_url and
-            # migrations/env.py fall back to database_url only when it is
+            # alembic/env.py fall back to database_url only when it is
             # unset), so the file password must complete whichever URL the
             # migration actually uses - unless that URL already embeds its
             # own password, which complete() preserves. In dev the migrate

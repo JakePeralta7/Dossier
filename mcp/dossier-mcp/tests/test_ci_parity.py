@@ -53,4 +53,5 @@ def test_dependabot_covers_the_mcp_project() -> None:
     config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
     entries = {(entry["package-ecosystem"], entry["directory"]) for entry in config["updates"]}
     assert ("uv", "/mcp/dossier-mcp") in entries
-    assert ("docker", "/mcp/dossier-mcp") in entries
+    # The MCP Dockerfile lives in the shared root-context docker/ directory.
+    assert ("docker", "/docker") in entries

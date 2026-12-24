@@ -4,10 +4,10 @@ This is the M8 compatibility proof. It is deliberately *not* a project
 dependency: run it with Pensieve's own environment (or any interpreter that can
 ``import pensieve``)::
 
-    E:\\Git\\Pensieve\\.venv\\Scripts\\python.exe tools\\check_pensieve_seed.py <seed>
+    <Pensieve>/.venv/Scripts/python.exe tools/check_pensieve_seed.py <seed>
 
     # or, if the Pensieve package is comparable and installable on the path:
-    python tools/check_pensieve_seed.py <seed> --pensieve-src E:\\Git\\Pensieve\\src
+    python tools/check_pensieve_seed.py <seed> --pensieve-src <Pensieve>/src
 
 The seed is copied to a temporary directory first, because Pensieve's
 ``open_show_db`` switches the file to WAL; the exported seed itself is never

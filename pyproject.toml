@@ -133,7 +133,7 @@ asyncio_default_test_loop_scope = "session"
 [tool.ruff]
 target-version = "py314"
 line-length = 100
-src = ["app", "tools", "migrations", "tests", "training"]
+src = ["app", "tools", "alembic", "tests", "training"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "UP", "B", "SIM"]

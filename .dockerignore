@@ -1,31 +1,40 @@
 .git
 .gitignore
 .github
+.gitmodules
 .venv
-__pycache__
-*.py[cod]
+**/__pycache__
+**/*.py[cod]
 .pytest_cache
 .ruff_cache
 .mypy_cache
+.import_linter_cache
 .env*
+.pypirc
 # Never send credentials into a build context.
 secrets/
-docker/rclone/rclone.conf
+docker/rclone/
 datasets
 runs
 exports
+models
 docs
 web/node_modules
 web/dist
 web/*/node_modules
 web/*/dist
 web/**/.git
+web/test-results
+web/playwright-report
+*.tsbuildinfo
 app/ui
+app/filmcraft-ui
 .scratch
+.superpowers
 # MCP subprojects are copied into the build context by their Dockerfiles;
 # keep their local environments, caches and build output out of it. The MCP
-# project must not carry its own .dockerignore: only this file (or a
-# <Dockerfile>.dockerignore next to the Dockerfile) is read by Docker.
+# project must not carry its own .dockerignore: only the root context file or a
+# docker/<service>.Dockerfile.dockerignore next to the Dockerfile is read.
 mcp/dossier-mcp/.venv
 mcp/dossier-mcp/dist
 mcp/dossier-mcp/.pytest_cache

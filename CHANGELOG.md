@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Repository structure normalized per hub ADR 0029: Alembic environment and
+  revisions moved from `migrations/` to `alembic/` (with `alembic.ini`
+  `script_location = alembic`), the local-dev overlay is
+  `compose.override.yaml`, shared-root-context images live under
+  `docker/<service>.Dockerfile` with matching `.Dockerfile.dockerignore` files, the
+  public contract is at `contracts/openapi-v1.json`, topic docs live under
+  `docs/`, and secrets/exports/third-party/ignore rules were tightened.
+
 ### Added
 
 - Standalone `dossier-mcp` stdio MCP server (`mcp/dossier-mcp`, its own uv
@@ -29,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   envelope on the list) plus a Settings API-access card (one-time reveal,
   list, revoke, expiry). Adds the
   additive allowlisted `/api/v1` surface, the committed public contract
-  `docs/api/public-v1.openapi.json` with `bearerAuth`/`cookieAuth`, an
+  `contracts/openapi-v1.json` with `bearerAuth`/`cookieAuth`, an
   OpenAPI security-scheme enrichment, and `dos_` log redaction. Records DD4
   in `docs/architecture.md` against hub ADR 0022.
 

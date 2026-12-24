@@ -20,7 +20,7 @@ skipped, and the skip is reported (with each person's consent state) in the
 README and the returned manifest.
 
 ``show.db.seed`` is SQLite built with Pensieve's SHOW_V1 schema. The DDL below
-is a deliberately frozen copy of ``E:\\Git\\Pensieve\\src\\pensieve\\store\\schema.py``
+is a deliberately frozen copy of ``<Pensieve>/src/pensieve/store/schema.py``
 (``SHOW_V1``) and ``APPLICATION_ID`` from ``.../store/db.py``; the app does not
 import Pensieve and must not start depending on it.
 

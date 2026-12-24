@@ -2,7 +2,7 @@
 #
 # Use it when C: is small:
 #
-#   docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml up -d --build
+#   docker compose -f compose.yaml -f compose.override.yaml -f compose.storage.yaml up -d --build
 #
 # Set DOSSIER_DATA_HOST to a directory on the target drive. Docker creates the
 # subdirectories on first use. Forward slashes work on Windows Docker Desktop.

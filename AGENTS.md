@@ -7,34 +7,43 @@ masters, detect faces/voices, human mapping, measurement. It produces a
 seeded roster, calibrated thresholds and ONNX weights (consumed by the
 external Pensieve project). It is a single FastAPI process serving a built
 React SPA, with arq workers, Postgres/pgvector and Valkey; Compose is the
-only supported runtime. See `docs/architecture.md` for the full design and
-`README.md` for run/develop instructions.
+only supported runtime. See [docs/architecture.md](docs/architecture.md) for
+the design and [README.md](README.md) for the quickstart; longer docs live
+under [docs/](docs/README.md).
 
 ## Repository layout
 
-- `app/` — Python package (`app/main.py`, `app/__main__.py` runs
-  `uvicorn app.main:app`). Layers: `app/api` → `app/services` →
-  `app/repositories` → `app/models` → `app/db`, plus `app/core`,
-  `app/queue`, `app/detect`, `app/embed`, `app/storage`, `app/checks.py`.
-- `training/` — separate PyTorch environment (`training/pyproject.toml`);
-  never imported by `app/` (enforced by `.importlinter`).
-- `web/` — React 19 + Vite SPA (`web/src`); codegen workspace in
-  `web/codegen` turns the exported OpenAPI into `web/src/api/schema.d.ts`.
-- `clients/python/` — the independent `dossier-client` uv project (own
-  `pyproject.toml`, `uv.lock`, `.venv` and CI job; never a uv workspace
-  member). See `clients/python/AGENTS.md`.
-- `mcp/dossier-mcp/` — the independent `dossier-mcp` stdio MCP server over
-  `dossier-client` (own `pyproject.toml`, `uv.lock`, `.venv` and CI job;
-  never a uv workspace member; read-only by default). See
-  `mcp/dossier-mcp/AGENTS.md`.
-- `migrations/` — Alembic environment and revisions (sync, DDL role).
-- `docker/` — API, worker, training and FilmCraft Dockerfiles
-  (`api.Dockerfile`, `worker.Dockerfile`, `train.Dockerfile`,
-  `filmcraft.Dockerfile`); `docker/postgres/` holds DB init SQL.
-- `compose.yaml` plus overlays `compose.dev.yaml`, `compose.test.yaml`
-  (publishes Postgres and creates `dossier_test`), `compose.storage.yaml`.
-- `tools/` — developer tools (OpenAPI export); `tests/` — Postgres-backed
-  tests; `docs/` — architecture/infra/storage/governance docs.
+- `app/` - deployable Python package (`app/main.py`; `python -m app` runs
+  uvicorn). Layers: `app/api` -> `app/services` -> `app/repositories` ->
+  `app/models` -> `app/db`, plus `app/core`, `app/queue`, `app/detect`,
+  `app/embed`, `app/storage`, `app/checks.py`.
+- `alembic/` + `alembic.ini` - synchronous Alembic environment and revisions
+  (DDL role); `alembic/env.py` reads `DOSSIER_MIGRATION_DATABASE_URL` or
+  `DOSSIER_DATABASE_URL`.
+- `training/` - separate PyTorch/pip environment (`training/pyproject.toml`);
+  never imported by `app/` (enforced by `.importlinter`). See
+  `training/AGENTS.md`.
+- `web/` - React 19 + Vite SPA (`web/src`); codegen workspace in
+  `web/codegen` turns the exported OpenAPI into `web/src/api/schema.d.ts`;
+  `web/icons` is a pinned git submodule. See `web/AGENTS.md`.
+- `clients/python/` - independent `dossier-client` uv project (own manifest,
+  lockfile, tests and CI job; never a uv workspace member). See
+  `clients/python/AGENTS.md`.
+- `mcp/dossier-mcp/` - independent stdio `dossier-mcp` uv project over
+  `dossier-client` (own manifest, lockfile, tests and CI job; read-only by
+  default). See `mcp/dossier-mcp/AGENTS.md`.
+- `docker/` - shared-root-context images: `docker/<service>.Dockerfile` for
+  `api`, `worker`, `train`, `filmcraft`, `dossier-mcp`, each with a matching
+  `docker/<service>.Dockerfile.dockerignore`; `docker/postgres/` holds DB init
+  SQL and `docker/train-entrypoint.sh` the train entrypoint.
+- `compose.yaml` (runtime stack) plus purpose overlays `compose.override.yaml`
+  (local-dev, auto-loaded), `compose.test.yaml` (publishes Postgres and creates
+  `dossier_test`) and `compose.storage.yaml` (bind volumes under
+  `DOSSIER_DATA_HOST`). Production commands pass `-f compose.yaml` explicitly.
+- `tools/` - CI-wired generators and developer utilities; `tests/` -
+  Postgres-backed tests; `docs/` - topic docs (`docs/README.md` index);
+  `contracts/` - canonical public API contract (`contracts/openapi-v1.json`)
+  and notes (`contracts/README.md`).
 
 ## Commands
 
@@ -46,32 +55,24 @@ uv run python -m app                 # or: uv run uvicorn app.main:app --reload 
 uv run pytest -q                     # needs Postgres, see Verification
 ```
 
-Frontend (from `web/`):
+Frontend (from `web/`, package manager pnpm; see `web/AGENTS.md`):
 
 ```bash
-pnpm install --frozen-lockfile   # package manager is pnpm (see packageManager)
-pnpm run dev
-pnpm run build     # tsc -b && vite build
-pnpm run typecheck
-pnpm run lint
-pnpm run test      # vitest run
-pnpm run test:e2e:320  # Playwright 320px responsive suite (local-only; `pnpm exec playwright install chromium` once)
-pnpm run check:tokens
-pnpm run check:contrast
-pnpm run check:icons
-pnpm run check:bundle   # bundle budget, after build (as in CI)
-pnpm run gen:api   # regenerates schema.d.ts from the exported OpenAPI
-pnpm run check:api
+pnpm install --frozen-lockfile
+pnpm run dev | build | typecheck | lint | test
+pnpm run test:e2e:320                # Playwright 320px responsive suite (local-only)
+pnpm run check:tokens | check:contrast | check:icons | check:bundle
+pnpm run gen:api | check:api         # regenerates schema.d.ts from the exported OpenAPI
 ```
 
-## Verification
+### Verification
 
-Run these before committing backend changes (all verified against the
-repo's own `pyproject.toml` tool config):
+Run these before committing backend changes (single source of truth for
+local checks; CI mirrors each gate):
 
 ```bash
 uv lock --check
-uv run ruff check app tests tools migrations training
+uv run ruff check app tests tools alembic training
 uv run ruff format --check app tests tools
 uv run mypy app
 uv run mypy training/dossier_training
@@ -80,8 +81,7 @@ uv run python tools/export_openapi.py --check
 uv run python tools/export_public_api.py --check
 uv run python tools/export_openapi.py --check-types
 # OpenAPI breaking-change gate (same digest-pinned image as CI): extract the
-# base spec for the ref you are comparing against (e.g. origin/main, or the
-# merge-base of your PR base), then run oasdiff locally and delete the temp file.
+# base spec for the ref you are comparing against, then run oasdiff and delete it.
 git show origin/main:web/src/api/openapi.json > base-openapi.json
 docker run --rm -v "$PWD:/work" -w /work tufin/oasdiff:v1.45.0@sha256:735f2507ec8d680b28d4d156b1d6597165b7100bbad077c01e3c2bc8f39c4831 breaking --fail-on WARN base-openapi.json web/src/api/openapi.json
 rm -f base-openapi.json
@@ -94,25 +94,18 @@ docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest@sha256:c00b6bd0aeb30
 ```
 
 Tests always run against Postgres (never SQLite). From a host checkout, run
-the test database in a separate disposable Compose project and point the
-suite at it:
+the test database in a separate disposable Compose project:
 
 ```bash
-# Always pass -p dossier-test: compose.yaml pins `name: dossier`, so without
-# -p this reuses the live project's postgres container and its shared
-# `pgdata` volume (the naive route recreates the live container; the volume
-# and its data are preserved, and test data stays confined to the isolated
-# `dossier_test` database — never the live `dossier` database). With
-# -p dossier-test you get a throwaway project with its own project-scoped
-# `pgdata` volume on a distinct host port; on that fresh volume the
-# entrypoint runs init.sql + test-init.sql, creating `dossier_test`.
+# Always pass -p dossier-test: compose.yaml pins `name: dossier`; -p gives a
+# throwaway project with its own project-scoped pgdata volume on a distinct
+# host port, creating `dossier_test` on a fresh volume.
 export POSTGRES_TEST_PORT=55433
-docker compose -p dossier-test -f compose.yaml -f compose.dev.yaml -f compose.test.yaml up -d postgres
+docker compose -p dossier-test -f compose.yaml -f compose.override.yaml -f compose.test.yaml up -d postgres
 export DOSSIER_TEST_DATABASE_URL='postgresql+psycopg://dossier:devpassword@127.0.0.1:55433/dossier_test'
-# PowerShell: $env:POSTGRES_TEST_PORT='55433'; $env:DOSSIER_TEST_DATABASE_URL='postgresql+psycopg://dossier:devpassword@127.0.0.1:55433/dossier_test'
+# PowerShell: $env:POSTGRES_TEST_PORT='55433'; $env:DOSSIER_TEST_DATABASE_URL='...'
 uv run pytest -q
-# Tear down the disposable database and its volume when done:
-docker compose -p dossier-test -f compose.yaml -f compose.dev.yaml -f compose.test.yaml down -v
+docker compose -p dossier-test -f compose.yaml -f compose.override.yaml -f compose.test.yaml down -v
 ```
 
 Frontend checks (from `web/`, identical to the CI frontend job):
@@ -120,20 +113,13 @@ Frontend checks (from `web/`, identical to the CI frontend job):
 `pnpm run check:contrast`, `pnpm run check:icons`, `pnpm run test`,
 `pnpm run build`, `pnpm run check:bundle`.
 
-CI also runs two jobs with no pinned local equivalent, listed here so
-this block names every CI gate: `osv` (the SHA-pinned osv-scanner-action
-scanning the lockfiles recursively) and `dependency-review`
-(pull-request only; compares dependency changes against the PR base).
-Both are CI-only by construction; the dependency-audit and secret-scan
-jobs above carry their exact pinned commands locally.
-
-Local-only commands (in Commands above, never CI gates): the dev servers
-(`uv run python -m app`, `pnpm run dev`) and the codegen helpers
-(`pnpm run gen:api` / `pnpm run check:api`, which need a one-time
-`npm ci` in `web/codegen/`; CI proves the same freshness with
-`export_openapi.py --check-types` instead). CI installs backend
-dependencies with `uv sync --frozen --extra dev` after `uv lock --check`;
-the unfrozen `uv sync --extra dev` in Commands is the local dev setup.
+CI-only jobs (no pinned local equivalent): `osv` (the SHA-pinned
+`osv-scanner-action` scanning lockfiles recursively) and `dependency-review`
+(pull-request only). Local-only commands (never CI gates): dev servers
+(`uv run python -m app`, `pnpm run dev`) and codegen helpers (`gen:api` /
+`check:api`; CI proves the same freshness with
+`export_openapi.py --check-types`). CI installs with
+`uv sync --frozen --extra dev` after `uv lock --check`.
 
 ## Conventions
 
@@ -142,75 +128,44 @@ the unfrozen `uv sync --extra dev` in Commands is the local dev setup.
   services own transaction boundaries and never import `fastapi`,
   repositories never commit or raise HTTP errors, models import only
   `app.db.base`, `app.models.registry` and SQLAlchemy.
-- Backends and tasks register through the generic registries in
-  `app/core/registry.py` (decorated `register()`); do not add
-  `if kind == "..."` dispatch chains.
-- Model change → new Alembic revision → review → `upgrade head`. Applied
+- Backends and tasks register through `app/core/registry.py` (decorated
+  `register()`); no `if kind == "..."` dispatch chains.
+- Model change -> new Alembic revision -> review -> `upgrade head`. Applied
   revisions are never edited. Migrations are synchronous against
   `Base.metadata`.
 - Every API error uses the single `ErrorOut` shape
   (`app/api/schemas/errors.py`); routers document real statuses with
   `responses=errors(...)`.
-- There is no env file and the app never reads one. Configuration is split
-  (ADR 0009): bootstrap env-only (DB DSN/password file, Valkey URL,
-  `DOSSIER_SETTINGS_KEY`, pool/bind/paths, per-worker queue wiring) versus
-  UI-owned runtime settings persisted in PostgreSQL (`settings_values`,
-  encrypted `settings_secrets`, `settings_state` revision; migration `0025`)
-  and edited at `/settings` through `/api/settings`. Legacy env,
-  `settings.json` and secret files are imported once, names-only, and never
-  override the store. First-run setup is the standalone `/setup` route.
-  Never commit secrets.
-- Optional OIDC auth is default OFF and configured in Settings
-  (PostgreSQL; client secret encrypted with `DOSSIER_SETTINGS_KEY`).
-  Disabled is a complete gate pass-through (DD1 unchanged); enabled but
-  missing required settings fails closed (503 `auth_misconfigured` on
-  protected API routes, WebSocket 1008), and the settings API rejects
-  enabling it without issuer/client id/redirect URI. Persistence is
-  `auth_users` (unique issuer+subject) and `auth_sessions` (sha256 token
-  hash + CSRF token) added by migration `0024`; no local passwords and no
-  roles. The state-cookie HMAC key is `<config_dir>/oidc_state.key` on the
-  config volume. The Verification test-database route below is unchanged.
-- Ruff: `line-length = 100`, target `py314` (`pyproject.toml`). Mypy:
-  Python 3.14, `check_untyped_defs`, pydantic plugin.
+- No env file; the app never reads one. Configuration is split (ADR 0009):
+  bootstrap env-only vs UI-owned runtime settings in PostgreSQL (migration
+  `0025`), edited at `/settings` through `/api/settings`; first-run setup is
+  `/setup`. Never commit secrets. OIDC auth is default OFF, UI-configured and
+  fails closed when misconfigured; see
+  [docs/authentication.md](docs/authentication.md).
+- Ruff `line-length = 100`, target `py314`; mypy Python 3.14 with
+  `check_untyped_defs` and pydantic plugin.
+- `@jakeperalta7/ui-components` is an exact-pinned npm dependency consumed as
+  source; `web/icons` is a git submodule updated deliberately and committed as
+  a new pin. Frontend contract tests consume the shared `test/errorEnvelopes`
+  table; `web/src/test/error-envelopes.contract.json` remains for the backend
+  `ErrorOut` validation test.
+- Never hand-edit generated code; regenerate with the documented tool and
+  keep CI freshness gates green. Keep docs links repo-relative/portable (no
+  absolute host paths) and files UTF-8 without BOM/LF.
 
-## Shared consumption
+### Deliberate exceptions
 
-- `@jakeperalta7/ui-components` is a pinned npm dependency (exact `2.2.0`
-  in `web/package.json`, public registry, no install auth) consumed as
-  source: `@ui` aliases to the installed package's `src` in
-  `web/vite.config.ts`/`web/vitest.config.ts`, the Vite plugins come from
-  its `tooling/`, and the token/contrast checks run its `scripts/`.
-  `web/icons` remains a git submodule; a Vite plugin serves/emits the SVGs
-  from it (a same-named file in `web/public` wins locally).
-- `web/icons` is committed as a gitlink. Update it deliberately, e.g.
-  `git submodule update --remote web/icons`, then commit the new pin.
-  Updating ui-components is a `web/package.json` version pin plus
-  `pnpm install` (commit the lockfile). Frontend error-contract tests
-  consume the shared `test/errorEnvelopes` table; the local
-  `web/src/test/error-envelopes.contract.json` remains only for the
-  backend `ErrorOut` validation test.
-
-## Toolchain baseline and exceptions
-
-The ecosystem baseline is recorded in the hub's `docs/toolchain-baseline.md`
-(XAPP-09/EAB-8). Dependency updates use Dependabot
-(`.github/dependabot.yml`) with separate groups for `uv` (`/` and
-`/mcp/dossier-mcp`), `pip` (`/training`), `npm` (`/web` and `/web/codegen`),
-`docker` (`/docker` and `/mcp/dossier-mcp`),
-`docker-compose`, `github-actions` and `submodules`; there is no Renovate
-config and no local `docs/toolchain.md`.
-
-Exceptions from the ecosystem baseline:
-
-- `Python runtime`: CI and the images run Python `3.14`
-  (`requires-python = ">=3.14"`), not the baseline `3.15`.
-- `training/` is a separate pip ecosystem: Python `>=3.11` and a
-  `pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime` image, tracked by its own
-  Dependabot entry.
-- `Node runtime`: CI and the image run Node `24`, not the baseline `26`.
-- `PostgreSQL`: `pgvector/pgvector:1.0.0-pg19` (Postgres 19 + pgvector) for
-  CI and Compose, not the baseline `18.x`.
-- `uv image (Dockerfile)`: `0.13`, not the baseline `0.13.7`.
-- `web/codegen` is an npm workspace (`package-lock.json`, `npm ci`) pinned to
-  TypeScript `5.9.3` and `openapi-typescript` `7.13.0`, while `web/` uses pnpm
-  12.21.0 and TypeScript `^7.0.2`; Dependabot tracks both npm directories.
+- `web/icons` is a pinned git submodule (not a published package).
+- `third_party/onnxruntime-shim/` is a tracked local path source referenced by
+  `[tool.uv.sources]` in `pyproject.toml`; other `third_party/` content is
+  runtime-only and ignored (`secrets/` keeps only `.gitkeep`; `exports/`,
+  `datasets/`, `runs/`, `models/` are gitignored).
+- Toolchain deviations from the hub baseline: Python `3.14` (not `3.15`);
+  Node `24` (not `26`); `pgvector/pgvector:1.0.0-pg19` (Postgres 19 + pgvector,
+  not `18.x`); uv image `0.13` (not `0.13.7`); `training/` uses Python `>=3.11`,
+  pip and `pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime` with its own
+  Dependabot entry; `web/codegen` is an npm workspace pinned to TypeScript
+  `5.9.3` / `openapi-typescript` `7.13.0` while `web/` uses pnpm `12.21.0` and
+  TypeScript `^7.0.2`. Ecosystem baseline lives in hub
+  `docs/toolchain-baseline.md`; Dependabot config is
+  `.github/dependabot.yml` (no local `docs/toolchain.md` and no Renovate).

@@ -20,7 +20,7 @@ add `[tool.uv.workspace]` anywhere, and run uv commands from this directory.
 - Generated models: `uv run python scripts/generate_models.py`; freshness:
   `uv run python scripts/generate_models.py --check`.
 - API contract: `uv run python scripts/check_openapi_contract.py` cross-checks
-  the registry against `docs/api/public-v1.openapi.json` (registered-but-missing
+  the registry against `contracts/openapi-v1.json` (registered-but-missing
   and unexplained-unregistered are both failures).
 - Tests: `uv run pytest -q` (no network, no real sleeps).
 - Build: `uv build --no-sources`, then `uv run python scripts/check_wheel.py`.
@@ -53,7 +53,7 @@ add `[tool.uv.workspace]` anywhere, and run uv commands from this directory.
   including the guarded `request_raw` download escape hatch.
 - `src/dossier_client/testing.py` -- fake transports for consumers' tests.
 - `scripts/generate_models.py` -- reads
-  `../../docs/api/public-v1.openapi.json`, writes `models/_generated.py`.
+  `../../contracts/openapi-v1.json`, writes `models/_generated.py`.
 - `scripts/check_openapi_contract.py` -- registry vs public contract
   coverage, exclusions, path/query parameters and model checks.
 - `scripts/check_wheel.py` -- the wheel shape/metadata gate.

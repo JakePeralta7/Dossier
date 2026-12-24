@@ -22,7 +22,7 @@ from app.repositories.unit_of_work import UnitOfWork
 from app.services.auth_tokens import AuthTokenService
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "docs" / "api" / "public-v1.openapi.json"
+OUTPUT = ROOT / "contracts" / "openapi-v1.json"
 
 
 def _contract_tool():

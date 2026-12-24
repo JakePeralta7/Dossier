@@ -45,13 +45,8 @@ updates:
     groups:
       npm:
         patterns: ["*"]
-  - package-ecosystem: docker
-    directory: /mcp/dossier-mcp
-    schedule:
-      interval: weekly
-    groups:
-      docker-mcp:
-        patterns: ["*"]
+  # All shared-context images live under /docker (api, worker, train, filmcraft,
+  # dossier-mcp).
   - package-ecosystem: docker
     directory: /docker
     schedule:

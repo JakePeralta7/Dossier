@@ -1,6 +1,6 @@
 """Session advisory lock serialising Alembic runs (DT9, T58 pattern).
 
-Every online Alembic invocation funnels through ``migrations/env.py``,
+Every online Alembic invocation funnels through ``alembic/env.py``,
 so the lock lives there: the Compose ``migrate`` service (bare
 ``alembic upgrade head``), a manual operator upgrade and the test
 suite's ``command.upgrade`` all serialise on the same key instead of
@@ -17,7 +17,7 @@ acquiring) does not drop it, and the ``finally`` unlock plus engine
 disposal release it on success and failure alike.
 
 Key inventory: a census of ``pg_advisory*`` over ``app/``, ``tests/``,
-``migrations/`` and ``training/`` at DT9 found no other advisory locks
+``alembic/`` and ``training/`` at DT9 found no other advisory locks
 in Dossier, so (0, "DOSS") cannot collide with anything.
 """
 
@@ -42,7 +42,7 @@ MIGRATION_LOCK_KEY_2 = 0x444F5353  # "DOSS"
 
 
 def _sync_url(url: str) -> str:
-    """Return a synchronous psycopg URL (mirrors ``migrations/env.py``)."""
+    """Return a synchronous psycopg URL (mirrors ``alembic/env.py``)."""
     if url.startswith("postgresql+asyncpg://"):
         return "postgresql+psycopg://" + url.removeprefix("postgresql+asyncpg://")
     if url.startswith("postgresql://"):

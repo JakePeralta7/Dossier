@@ -2,7 +2,7 @@
 
 Every entry is an :class:`~dossier_client.registry.Operation` covering one
 operation of the committed public contract
-(``docs/api/public-v1.openapi.json``). The executor and the resources read
+(``contracts/openapi-v1.json``). The executor and the resources read
 this metadata instead of branching on ids. The operation id is the contract
 operation id verbatim, so the registry and the contract can be compared
 exactly (see ``scripts/check_openapi_contract.py``).

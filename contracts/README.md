@@ -1,6 +1,6 @@
 # Public API contract (v1)
 
-`public-v1.openapi.json` is the committed, machine-readable contract for
+`openapi-v1.json` is the committed, machine-readable contract for
 Dossier's public programmatic API: the additive `/api/v1` surface served by
 `app/api/public_v1.py`. Existing UI/session routes under `/api` are not part
 of it.
@@ -26,6 +26,6 @@ of it.
   snapshot against breaking changes. The client and MCP tasks generate their
   wire models from this public contract, never from the UI snapshot.
 
-See DD4 in `../architecture.md` and hub ADR 0022
+See DD4 in `../docs/architecture.md` and hub ADR 0022
 (`0022-api-token-client-mcp-program.md` in the ecosystem hub) for the token,
 scope and forbidden-path policy.

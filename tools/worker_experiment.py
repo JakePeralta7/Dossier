@@ -1,7 +1,7 @@
 """Measured worker-consolidation experiment harness (dev only).
 
 Runs one arm/repetition of the experiment described in
-``C:/Users/eladl/.opencode/plan/worker-consolidation-experiment.md`` against a
+the local worker-consolidation experiment plan (untracked) against a
 live stack, using the same HTTP API the UI uses. It does not create shows or
 seasons: pass an existing disposable show and season, and a short media file.
 

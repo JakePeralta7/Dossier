@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "docs" / "api" / "public-v1.openapi.json"
+OUTPUT = ROOT / "contracts" / "openapi-v1.json"
 
 _METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"})
 

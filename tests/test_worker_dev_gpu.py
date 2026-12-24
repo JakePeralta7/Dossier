@@ -46,7 +46,7 @@ def test_dev_gpu_stage_carries_worker_gpu_extra() -> None:
 
 
 def test_compose_targets_match_stages() -> None:
-    dev = yaml.safe_load((ROOT / "compose.dev.yaml").read_text(encoding="utf-8"))
+    dev = yaml.safe_load((ROOT / "compose.override.yaml").read_text(encoding="utf-8"))
     prod = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
     assert dev["services"]["worker-gpu"]["build"]["target"] == "dev-gpu"
     assert dev["services"]["worker"]["build"]["target"] == "dev"

@@ -6,7 +6,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = PROJECT_ROOT.parents[1]
-DOCKERFILE = PROJECT_ROOT / "Dockerfile"
+DOCKERFILE = REPO_ROOT / "docker" / "dossier-mcp.Dockerfile"
 
 
 def _text() -> str:
@@ -32,7 +32,7 @@ def test_builder_copies_the_path_source_client() -> None:
 
 
 def test_build_context_is_the_repo_root() -> None:
-    assert "docker build -f mcp/dossier-mcp/Dockerfile" in _text()
+    assert "docker build -f docker/dossier-mcp.Dockerfile" in _text()
 
 
 def test_runs_as_non_root() -> None:
@@ -74,10 +74,16 @@ def test_root_dockerignore_excludes_mcp_local_build_output() -> None:
 
 
 def test_only_an_effective_dockerignore_exists() -> None:
-    # Docker reads the context-root .dockerignore or <Dockerfile>.dockerignore,
-    # never mcp/dossier-mcp/.dockerignore. A stale one there is misleading and
-    # once excluded uv.lock, which the Dockerfile copies.
+    # BuildKit reads docker/dossier-mcp.Dockerfile.dockerignore for this
+    # Dockerfile (falling back to the repo-root .dockerignore), never
+    # mcp/dossier-mcp/.dockerignore. A stale one there is misleading and once
+    # excluded uv.lock, which the Dockerfile copies.
     assert not (PROJECT_ROOT / ".dockerignore").exists()
-    dockerfile_ignore = PROJECT_ROOT / "Dockerfile.dockerignore"
-    if dockerfile_ignore.exists():
-        assert "uv.lock" not in _ignore_entries(dockerfile_ignore)
+    assert not (DOCKERFILE.parent / "Dockerfile.dockerignore").exists()
+    dockerfile_ignore = DOCKERFILE.with_name(DOCKERFILE.name + ".dockerignore")
+    assert dockerfile_ignore.is_file()
+    entries = _ignore_entries(dockerfile_ignore)
+    assert "uv.lock" not in entries
+    assert "mcp/dossier-mcp/uv.lock" not in entries
+    assert "clients/python" not in entries
+    assert "mcp/dossier-mcp" not in entries

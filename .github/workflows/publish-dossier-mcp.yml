@@ -83,6 +83,6 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#dossier-mcp-v}"
           sha="sha-${GITHUB_SHA::12}"
-          docker build -f mcp/dossier-mcp/Dockerfile -t "$IMAGE:$version" -t "$IMAGE:$sha" .
+          docker build -f docker/dossier-mcp.Dockerfile -t "$IMAGE:$version" -t "$IMAGE:$sha" .
           docker push "$IMAGE:$version"
           docker push "$IMAGE:$sha"

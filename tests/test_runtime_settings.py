@@ -474,7 +474,7 @@ def test_request_paths_do_not_read_live_settings() -> None:
 
 # ------------------------------------------- repo-wide settings import budget
 
-# Every module in app/, migrations/ and tools/ that imports the process settings
+# Every module in app/, alembic/ and tools/ that imports the process settings
 # singleton. New imports are forbidden; a module that stops reading live
 # settings must be removed here in the same change, so the list only shrinks.
 # Request-path modules are held to the stricter budget above (websocket/edits:
@@ -537,7 +537,7 @@ _SETTINGS_IMPORT_ALLOWLIST = frozenset(
         "app/services/tracks.py",
         "app/services/transcribe.py",
         "app/services/workcache.py",
-        "migrations/env.py",
+        "alembic/env.py",
         "tools/eval_episode.py",
         "tools/fetch_models.py",
     }
@@ -550,7 +550,7 @@ def _check_live_settings_imports_only_shrink() -> None:
     found: set[str] = set()
     paths = [
         path
-        for directory in ("app", "migrations", "tools")
+        for directory in ("app", "alembic", "tools")
         for path in sorted((_ROOT / directory).rglob("*.py"))
     ]
     for path in paths:

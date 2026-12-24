@@ -12,7 +12,7 @@ major version tracks the Dossier public API path major (1.x is `/api/v1`).
 - Independent `uv` project for `dossier-client` under `clients/python`, with
   its own `pyproject.toml`, `uv.lock` and virtual environment (not a workspace).
 - Deterministic Pydantic wire models generated from the committed public
-  contract `docs/api/public-v1.openapi.json`, with a `--check` freshness gate.
+  contract `contracts/openapi-v1.json`, with a `--check` freshness gate.
 - Operation registry covering the entire public contract with stable contract
   operation ids, path-parameter declarations, scope/method validation, MCP
   exposure metadata and a `--check` CLI.

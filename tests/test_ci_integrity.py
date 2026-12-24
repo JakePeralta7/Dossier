@@ -67,7 +67,7 @@ def test_ci_ruff_format_gate_is_present():
 
 
 def test_ci_ruff_check_covers_training():
-    assert "ruff check app tests tools migrations training" in _ci_text()
+    assert "ruff check app tests tools alembic training" in _ci_text()
 
 
 def test_ci_web_bundle_budget_gate_is_present_and_after_build():
@@ -155,7 +155,7 @@ def test_agents_verification_block_names_the_oasdiff_gate():
 def test_agents_verification_block_names_the_ci_gates():
     agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
     for command in (
-        "uv run ruff check app tests tools migrations training",
+        "uv run ruff check app tests tools alembic training",
         "uv run ruff format --check app tests tools",
         "uv run mypy app",
         "uv run mypy training/dossier_training",
@@ -219,7 +219,7 @@ def test_compose_api_bind_defaults_to_lan_direct():
     # Mutation-sensitive: flipping either default back to 127.0.0.1 fails.
     compose = _compose()
     assert compose["services"]["api"]["ports"] == API_PORTS
-    dev = _compose_overlay("compose.dev.yaml")
+    dev = _compose_overlay("compose.override.yaml")
     assert dev["services"]["api"]["ports"] == API_PORTS
     # The flip is app-port-only: no other base service publishes a port...
     for name, service in compose["services"].items():
@@ -274,7 +274,27 @@ def test_compose_read_only_and_capability_dispositions_are_pinned():
     compose_text = (REPO_ROOT / "compose.yaml").read_text(encoding="utf-8")
     assert "default capabilities" in compose_text
     assert "chowns" in compose_text
-    # The dev overlay keeps its writable-layer exception for dev targets.
-    dev = _compose_overlay("compose.dev.yaml")
+    # The local-dev override keeps its writable-layer exception for dev targets.
+    dev = _compose_overlay("compose.override.yaml")
     for name in ("api", "worker", "worker-gpu", "train"):
         assert dev["services"][name].get("read_only") is False, name
+
+
+def test_alembic_script_location_is_the_top_level_alembic_directory():
+    config = (REPO_ROOT / "alembic.ini").read_text(encoding="utf-8")
+    assert "script_location = alembic\n" in config
+    assert (REPO_ROOT / "alembic" / "env.py").is_file()
+    assert (REPO_ROOT / "alembic" / "versions").is_dir()
+    assert not (REPO_ROOT / "migrations").exists()
+
+
+def test_shared_context_dockerfiles_have_matching_ignore_files():
+    for name in ("api", "worker", "train", "filmcraft", "dossier-mcp"):
+        dockerfile = REPO_ROOT / "docker" / f"{name}.Dockerfile"
+        ignore = REPO_ROOT / "docker" / f"{name}.Dockerfile.dockerignore"
+        assert dockerfile.is_file(), dockerfile
+        assert ignore.is_file(), ignore
+        # The Dockerfile-specific ignore is what BuildKit reads; it must keep
+        # the repo-root ignore as the documented fallback still present.
+    assert not (REPO_ROOT / "mcp" / "dossier-mcp" / "Dockerfile").exists()
+    assert not (REPO_ROOT / "mcp" / "dossier-mcp" / ".dockerignore").exists()

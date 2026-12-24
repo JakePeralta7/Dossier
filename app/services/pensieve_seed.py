@@ -33,7 +33,7 @@ logger = logging.getLogger("dossier.pensieve")
 
 
 # `PENS` in ASCII, so Pensieve recognises the file by its header. Copied from
-# E:\Git\Pensieve\src\pensieve\store\db.py (do not edit there from Dossier).
+# <Pensieve>/src/pensieve/store/db.py (do not edit there from Dossier).
 PENSIEVE_APPLICATION_ID = 0x50454E53
 PENSIEVE_SHOW_SCHEMA_VERSION = 1
 

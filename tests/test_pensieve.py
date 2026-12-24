@@ -49,7 +49,7 @@ from tests.fakes import FakeJobQueue, FakeObjectStore
 from tests.settings_support import apply_settings
 
 ROOT = Path(__file__).resolve().parents[1]
-PENSIEVE_ROOT = Path(os.environ.get("PENSIEVE_ROOT", r"E:\Git\Pensieve"))
+PENSIEVE_ROOT = Path(os.environ.get("PENSIEVE_ROOT", str(ROOT.parent / "Pensieve")))
 SHOW_TABLES = {"person", "voiceprint", "faceprint", "seat", "mic", "term", "profile"}
 PLAN_S11_TOML = (
     "[show]\n"
