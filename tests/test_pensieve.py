@@ -49,7 +49,20 @@ from tests.fakes import FakeJobQueue, FakeObjectStore
 from tests.settings_support import apply_settings
 
 ROOT = Path(__file__).resolve().parents[1]
-PENSIEVE_ROOT = Path(os.environ.get("PENSIEVE_ROOT", str(ROOT.parent / "Pensieve")))
+
+
+def _default_pensieve_root() -> Path:
+    # Main checkout: <workspace>/Dossier next to <workspace>/Pensieve.
+    # Linked worktree: <workspace>/worktrees/Dossier-<task> one level deeper.
+    candidates = [ROOT.parent / "Pensieve", ROOT.parent.parent / "Pensieve"]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return candidates[0]
+
+
+_pensieve_override = os.environ.get("PENSIEVE_ROOT")
+PENSIEVE_ROOT = Path(_pensieve_override) if _pensieve_override else _default_pensieve_root()
 SHOW_TABLES = {"person", "voiceprint", "faceprint", "seat", "mic", "term", "profile"}
 PLAN_S11_TOML = (
     "[show]\n"

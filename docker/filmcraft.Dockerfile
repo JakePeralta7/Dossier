@@ -48,6 +48,7 @@ COPY tests ./tests
 COPY tools ./tools
 COPY alembic ./alembic
 COPY alembic.ini ./
+COPY contracts ./contracts
 COPY --from=cli /usr/local/bin/filmcraft-cli /usr/local/bin/filmcraft-cli
 COPY --from=cli /usr/local/share/filmcraft /usr/local/share/filmcraft
 ENV UV_NO_SYNC=1 UV_CACHE_DIR=/tmp/uv-cache

@@ -51,6 +51,7 @@ COPY app ./app
 COPY alembic ./alembic
 COPY tools ./tools
 COPY tests ./tests
+COPY contracts ./contracts
 COPY .importlinter ./
 COPY --from=web-builder /web/dist ./app/ui
 COPY --from=filmcraft-assets /tmp/web-assets ./app/filmcraft-ui

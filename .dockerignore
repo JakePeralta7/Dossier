@@ -18,6 +18,11 @@ datasets
 runs
 exports
 models
+# Third-party drop-ins are runtime-only (mirrors .gitignore); only the tracked
+# onnxruntime path shim may enter a root-context build.
+third_party/*
+!third_party/onnxruntime-shim/
+!third_party/onnxruntime-shim/**
 docs
 web/node_modules
 web/dist

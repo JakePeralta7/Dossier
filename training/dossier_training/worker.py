@@ -16,8 +16,8 @@ the identification metrics and thresholds on the model row.
 Run it with::
 
     PYTHONPATH=training python -m dossier_training.worker
-    # or, in Compose
-    docker compose --profile train up train
+    # or, in Compose (runtime targets; add -f compose.override.yaml for local dev)
+    docker compose -f compose.yaml --profile train up train
 """
 
 from __future__ import annotations

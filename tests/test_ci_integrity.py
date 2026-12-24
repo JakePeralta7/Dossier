@@ -288,6 +288,14 @@ def test_alembic_script_location_is_the_top_level_alembic_directory():
     assert not (REPO_ROOT / "migrations").exists()
 
 
+def _ignore_entries(path: Path) -> set[str]:
+    return {
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+
+
 def test_shared_context_dockerfiles_have_matching_ignore_files():
     for name in ("api", "worker", "train", "filmcraft", "dossier-mcp"):
         dockerfile = REPO_ROOT / "docker" / f"{name}.Dockerfile"
@@ -298,3 +306,32 @@ def test_shared_context_dockerfiles_have_matching_ignore_files():
         # the repo-root ignore as the documented fallback still present.
     assert not (REPO_ROOT / "mcp" / "dossier-mcp" / "Dockerfile").exists()
     assert not (REPO_ROOT / "mcp" / "dossier-mcp" / ".dockerignore").exists()
+
+
+def test_docker_contexts_exclude_runtime_third_party_drop_ins():
+    for path in (
+        REPO_ROOT / ".dockerignore",
+        REPO_ROOT / "docker" / "api.Dockerfile.dockerignore",
+        REPO_ROOT / "docker" / "worker.Dockerfile.dockerignore",
+    ):
+        entries = _ignore_entries(path)
+        assert "third_party/*" in entries, path
+        assert "!third_party/onnxruntime-shim/" in entries, path
+        assert "!third_party/onnxruntime-shim/**" in entries, path
+    for name in ("train", "filmcraft", "dossier-mcp"):
+        entries = _ignore_entries(REPO_ROOT / "docker" / f"{name}.Dockerfile.dockerignore")
+        assert "third_party" in entries, name
+
+
+def test_container_test_targets_copy_the_public_contract():
+    api = (REPO_ROOT / "docker" / "api.Dockerfile").read_text(encoding="utf-8")
+    api_dev = api.split("FROM base AS runtime", 1)[0]
+    assert "COPY contracts ./contracts" in api_dev
+
+    filmcraft = (REPO_ROOT / "docker" / "filmcraft.Dockerfile").read_text(encoding="utf-8")
+    filmcraft_test = filmcraft.split("FROM base AS test", 1)[1].split("FROM base AS runtime", 1)[0]
+    assert "COPY contracts ./contracts" in filmcraft_test
+
+    for name in ("api", "filmcraft"):
+        entries = _ignore_entries(REPO_ROOT / "docker" / f"{name}.Dockerfile.dockerignore")
+        assert "contracts" not in entries, name

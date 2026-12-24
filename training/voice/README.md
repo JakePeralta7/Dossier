@@ -25,7 +25,8 @@ imports `dossier_training`.
 - The **show dataset**: exported `labels/turns.rttm` (confirmed person ids) and
   `labels/people.json` for enough episodes, with at least two confirmed people.
 - The **train image / GPU**: the upstream trainer hard-codes CUDA and NCCL.
-  `docker compose --profile train up train` is the supported path.
+  `docker compose -f compose.yaml --profile train up train` (runtime targets; add
+  `-f compose.override.yaml` for the local-dev target) is the supported path.
 - `torch`, `torchaudio`, `scipy` and `scikit-learn` (provided by the train
   image; deliberately not pinned in `training/pyproject.toml`).
 - No network downloads: the source is vendored and augmentation is disabled by

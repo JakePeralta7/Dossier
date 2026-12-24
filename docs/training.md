@@ -63,7 +63,8 @@ The `train` profile runs `python -m dossier_training.worker` (arq,
 
 Environment: `DOSSIER_DATABASE_URL` (the SQLAlchemy suffix is stripped for
 psycopg), `DOSSIER_VALKEY_URL`, `DOSSIER_DATASETS_DIR`. Compose starts the
-service with `docker compose --profile train up train`.
+runtime train service with `docker compose -f compose.yaml --profile train up train`;
+for the writable local-dev target add `-f compose.override.yaml`.
 
 Missing labels, an unknown model or an unreadable report fail the job with the
 exception text instead of leaving it running.

@@ -8,5 +8,7 @@
 /.gitmodules @JakePeralta7
 /compose.yaml @JakePeralta7
 /compose.*.yaml @JakePeralta7
+/alembic.ini @JakePeralta7
 /alembic/ @JakePeralta7
+/contracts/ @JakePeralta7
 /docker/ @JakePeralta7

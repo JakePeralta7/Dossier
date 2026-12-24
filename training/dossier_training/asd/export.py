@@ -316,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     except ImportError:
         print(
             "export-asd: torch is not installed; run this in the train image "
-            "(docker compose --profile train up train) or install torch",
+            "(docker compose -f compose.yaml --profile train up train) or install torch",
             file=sys.stderr,
         )
         return 1

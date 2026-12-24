@@ -729,7 +729,7 @@ async def reconcile_jobs(ctx: dict[str, Any]) -> dict[str, int]:
 def _train_profile_only(kind: str) -> RuntimeError:
     return RuntimeError(
         f"{kind} runs in the train profile "
-        "(docker compose --profile train up train), not in an app worker; "
+        "(docker compose -f compose.yaml --profile train up train), not in an app worker; "
         "start the train service to consume the 'train' queue"
     )
 

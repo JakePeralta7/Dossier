@@ -330,7 +330,7 @@ def _torch() -> Any:
     except ImportError as exc:
         raise VoiceTrainError(
             "the voice trainer needs torch and torchaudio; run it in the train "
-            "image (docker compose --profile train up train) or install them"
+            "image (docker compose -f compose.yaml --profile train up train) or install them"
         ) from exc
     return torch
 

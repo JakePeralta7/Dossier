@@ -7,7 +7,8 @@ The nearest `AGENTS.md` governs; repo-wide conventions live in `../AGENTS.md`.
 
 `training/` is a separate pip project (`training/pyproject.toml`, Python
 `>=3.11`, no uv workspace membership) served by the profile-gated `train`
-Compose service (`docker compose --profile train up train`). It must never be
+Compose service (`docker compose -f compose.yaml --profile train up train` for
+runtime targets; add `-f compose.override.yaml` for the local-dev target). It must never be
 imported by `app/`; only the training worker, CLI and tests import
 `dossier_training`. The train image (`docker/train.Dockerfile`) is based on
 `pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime` and supplies `torch`/`torchaudio`;

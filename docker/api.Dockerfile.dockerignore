@@ -2,7 +2,7 @@
 # .dockerignore for docker/api.Dockerfile. Keep secrets, VCS metadata and local
 # caches out of the root-context build while retaining every path the
 # Dockerfile COPY instructions use (app, alembic, alembic.ini, tools, tests,
-# .importlinter, third_party, and the web sources for web-builder).
+# contracts, .importlinter, third_party, and the web sources for web-builder).
 .git
 **/.git
 .gitignore
@@ -23,7 +23,10 @@ models
 datasets
 runs
 exports
-contracts
+# Only the tracked onnxruntime path shim from third_party enters the build.
+third_party/*
+!third_party/onnxruntime-shim/
+!third_party/onnxruntime-shim/**
 docs
 clients
 mcp

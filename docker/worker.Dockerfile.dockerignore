@@ -22,6 +22,10 @@ models
 datasets
 runs
 exports
+# Only the tracked onnxruntime path shim from third_party enters the build.
+third_party/*
+!third_party/onnxruntime-shim/
+!third_party/onnxruntime-shim/**
 contracts
 docs
 web
