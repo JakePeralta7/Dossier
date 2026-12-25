@@ -74,6 +74,16 @@ Hard rules, enforced by `import-linter` (`.importlinter`):
 `freeze`, `thawed` and `items`, plus a `register()` decorator. Duplicate keys raise at import;
 unknown keys raise `UnknownRegistration`; production freezes the registries after startup.
 
+`app/core/plugin_registry.py` adds the frozen `PluginSpec` metadata and duplicate-safe
+`PluginCatalog`; `app/composition.py` is the single composition root that derives one spec per
+live task/provider entry and constructs providers through `PluginCatalog.create()` (or
+`create_spec()` for an entry registered after the first-build snapshot). `app/checks.py` derives
+its startup backend validation from `PROVIDER_FAMILIES` plus the VAD registry rather than a
+parallel list, and the read-only `GET /api/catalog` route projects the composed specs (tasks,
+providers, storage backend selection specs) without secrets. The SPA's
+`web/src/core/jobKinds.generated.ts` is generated from the task catalog by
+`tools/export_job_kinds.py`; presentation labels/icons stay in `jobKinds.tsx`.
+
 | Registry | Defined in | Key | Value | Consumer |
 |---|---|---|---|---|
 | `MODEL_REGISTRY` | `app/models/registry.py` | model name | ORM class | checks, seed/export |
@@ -82,10 +92,14 @@ unknown keys raise `UnknownRegistration`; production freezes the registries afte
 | `FACE_DETECTORS`, `DIARIZERS`, `ASD_BACKENDS` | `app/detect/registry.py` | backend name | implementation | pipeline, tests |
 | `VOICE_EMBEDDERS`, `FACE_EMBEDDERS` | `app/embed/registry.py` | backend name | implementation | pipeline, tests |
 | `TRANSCRIBERS` | `app/asr/base.py` | ASR backend name | implementation | `transcribe` service, tests |
+| `VAD_BACKENDS` | `app/media/vad.py` | VAD backend name | implementation | speech-interval audit/diarize |
+| `STORAGE_BACKENDS` | `app/storage/__init__.py` | storage backend name | `StorageBackendSpec` | object-store roots |
 
-Adding a backend or task is one decorated class or function. API and worker dispatch never grow
-`if kind == "..."` chains. An unknown user-supplied name maps to HTTP 422; the same error while
-resolving configured settings is a startup failure.
+Adding a backend or task is one decorated class or function. Settings names for ASR/VAD are
+validated against their live registries; their UI option metadata derives from the same
+registries. API and worker dispatch never grow `if kind == "..."` chains. An unknown
+user-supplied name maps to HTTP 422; the same error while resolving configured settings is a
+startup failure.
 
 ## Database
 

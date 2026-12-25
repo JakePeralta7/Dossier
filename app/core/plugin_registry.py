@@ -221,9 +221,21 @@ class PluginCatalog:
         (config= is forwarded as a keyword).
         """
 
-        spec = self.get(key)
+        return self.create_spec(self.get(key), *args, config=config, **kwargs)
+
+    def create_spec(
+        self, spec: PluginSpec, /, *args: Any, config: Any = None, **kwargs: Any
+    ) -> Any:
+        """Build one spec through the same validation/construction seam.
+
+        ``create()`` resolves a registered key first; this method also serves
+        specs derived on demand from a live registry entry added after the
+        first-build-wins catalog snapshot. Validation semantics are identical
+        to :meth:`create`.
+        """
+
         if spec.factory is None:
-            raise RegistryError(f"{self._name}: plugin {key!r} has no factory")
+            raise RegistryError(f"{self._name}: plugin {spec.key!r} has no factory")
         if spec.config_model is None:
             if config is not None:
                 kwargs.setdefault("config", config)

@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from app.api.auth import router as auth_router
+from app.api.catalog import router as catalog_router
 from app.api.edits import router as edits_router
 from app.api.episodes import router as episodes_router
 from app.api.exports import router as exports_router
@@ -26,6 +27,7 @@ api_router = APIRouter()
 api_router.include_router(health_router)
 api_router.include_router(setup_router)
 api_router.include_router(settings_router)
+api_router.include_router(catalog_router)
 api_router.include_router(auth_router)
 api_router.include_router(tokens_router)
 api_router.include_router(shows_router)
@@ -64,6 +66,7 @@ __all__ = [
     "api_router",
     "auth_router",
     "build_public_v1_router",
+    "catalog_router",
     "edits_router",
     "episodes_router",
     "exports_router",

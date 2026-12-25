@@ -225,6 +225,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Catalog Metadata
+         * @description Return read-only task/provider/storage catalog metadata (secret-free).
+         */
+        get: operations["get_catalog_metadata_api_catalog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/session": {
         parameters: {
             query?: never;
@@ -3289,6 +3309,114 @@ export interface components {
              */
             person_id: string;
         };
+        /**
+         * CatalogEntryOut
+         * @description One registered provider/backend spec metadata entry.
+         */
+        CatalogEntryOut: {
+            /** Key */
+            key: string;
+            /** Category */
+            category: string;
+            /** Version */
+            version: string;
+            /** Capabilities */
+            capabilities: string[];
+            /** Settings Fields */
+            settings_fields: string[];
+            /** Backend Setting */
+            backend_setting?: string | null;
+            /** Output Dimension */
+            output_dimension?: number | null;
+            /** Frontend */
+            frontend?: string | null;
+        };
+        /**
+         * CatalogOut
+         * @description Read-only catalog metadata projected from plugin specs.
+         */
+        CatalogOut: {
+            /** Tasks */
+            tasks: components["schemas"]["CatalogTaskOut"][];
+            /** Providers */
+            providers: components["schemas"]["CatalogProviderOut"][];
+            /** Storage Backends */
+            storage_backends: components["schemas"]["CatalogStorageBackendOut"][];
+        };
+        /**
+         * CatalogProviderOut
+         * @description One provider catalog family and its registered entries.
+         */
+        CatalogProviderOut: {
+            /** Catalog */
+            catalog: string;
+            /** Label */
+            label: string;
+            /** Settings Field */
+            settings_field: string;
+            /** Category */
+            category: string;
+            /** Capability */
+            capability: string;
+            /** Entries */
+            entries: components["schemas"]["CatalogEntryOut"][];
+        };
+        /**
+         * CatalogStorageBackendOut
+         * @description One named storage-backend selection spec (no builder/secrets).
+         */
+        CatalogStorageBackendOut: {
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+            /** Description */
+            description: string;
+        };
+        /**
+         * CatalogTaskOut
+         * @description One registered task kind's spec metadata.
+         */
+        CatalogTaskOut: {
+            /** Key */
+            key: string;
+            /** Category */
+            category: string;
+            /** Version */
+            version: string;
+            /** Api Version */
+            api_version: string;
+            /** Capabilities */
+            capabilities: string[];
+            /** Settings Fields */
+            settings_fields: string[];
+            /** Queue */
+            queue?: string | null;
+            /** Timeout S */
+            timeout_s?: number | null;
+            /** Keep Result S */
+            keep_result_s?: number | null;
+            /** Device Setting */
+            device_setting?: string | null;
+            /** Device Policy */
+            device_policy?: string | null;
+            /** Max Tries */
+            max_tries: number;
+            /** Redrive */
+            redrive: string;
+            /** Idempotency */
+            idempotency: string;
+            /** Cancellation */
+            cancellation: string;
+            /** Failure */
+            failure: string;
+            /** Purpose */
+            purpose?: string | null;
+            /** Requires Cleared */
+            requires_cleared: boolean;
+            /** Backend Setting */
+            backend_setting?: string | null;
+        };
         /** ClusterSuggestionOut */
         ClusterSuggestionOut: {
             /** Cluster */
@@ -6117,6 +6245,26 @@ export interface operations {
                 content: {
                     "application/problem+json": components["schemas"]["ErrorOut"];
                     "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    get_catalog_metadata_api_catalog_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogOut"];
                 };
             };
         };

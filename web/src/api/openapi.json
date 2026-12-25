@@ -705,6 +705,28 @@
         }
       }
     },
+    "/api/catalog": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Get Catalog Metadata",
+        "description": "Return read-only task/provider/storage catalog metadata (secret-free).",
+        "operationId": "get_catalog_metadata_api_catalog_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auth/session": {
       "get": {
         "tags": [
@@ -16758,6 +16780,335 @@
         ],
         "title": "CarryoverSelectionIn",
         "description": "One operator-selected mic cluster-to-person pair to confirm."
+      },
+      "CatalogEntryOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Capabilities"
+          },
+          "settings_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Settings Fields"
+          },
+          "backend_setting": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend Setting"
+          },
+          "output_dimension": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Dimension"
+          },
+          "frontend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frontend"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "category",
+          "version",
+          "capabilities",
+          "settings_fields"
+        ],
+        "title": "CatalogEntryOut",
+        "description": "One registered provider/backend spec metadata entry."
+      },
+      "CatalogOut": {
+        "properties": {
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogTaskOut"
+            },
+            "type": "array",
+            "title": "Tasks"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogProviderOut"
+            },
+            "type": "array",
+            "title": "Providers"
+          },
+          "storage_backends": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogStorageBackendOut"
+            },
+            "type": "array",
+            "title": "Storage Backends"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tasks",
+          "providers",
+          "storage_backends"
+        ],
+        "title": "CatalogOut",
+        "description": "Read-only catalog metadata projected from plugin specs."
+      },
+      "CatalogProviderOut": {
+        "properties": {
+          "catalog": {
+            "type": "string",
+            "title": "Catalog"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "settings_field": {
+            "type": "string",
+            "title": "Settings Field"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "capability": {
+            "type": "string",
+            "title": "Capability"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogEntryOut"
+            },
+            "type": "array",
+            "title": "Entries"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "catalog",
+          "label",
+          "settings_field",
+          "category",
+          "capability",
+          "entries"
+        ],
+        "title": "CatalogProviderOut",
+        "description": "One provider catalog family and its registered entries."
+      },
+      "CatalogStorageBackendOut": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "description"
+        ],
+        "title": "CatalogStorageBackendOut",
+        "description": "One named storage-backend selection spec (no builder/secrets)."
+      },
+      "CatalogTaskOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "api_version": {
+            "type": "string",
+            "title": "Api Version"
+          },
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Capabilities"
+          },
+          "settings_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Settings Fields"
+          },
+          "queue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue"
+          },
+          "timeout_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timeout S"
+          },
+          "keep_result_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keep Result S"
+          },
+          "device_setting": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Setting"
+          },
+          "device_policy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Policy"
+          },
+          "max_tries": {
+            "type": "integer",
+            "title": "Max Tries"
+          },
+          "redrive": {
+            "type": "string",
+            "title": "Redrive"
+          },
+          "idempotency": {
+            "type": "string",
+            "title": "Idempotency"
+          },
+          "cancellation": {
+            "type": "string",
+            "title": "Cancellation"
+          },
+          "failure": {
+            "type": "string",
+            "title": "Failure"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose"
+          },
+          "requires_cleared": {
+            "type": "boolean",
+            "title": "Requires Cleared"
+          },
+          "backend_setting": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend Setting"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "category",
+          "version",
+          "api_version",
+          "capabilities",
+          "settings_fields",
+          "max_tries",
+          "redrive",
+          "idempotency",
+          "cancellation",
+          "failure",
+          "requires_cleared"
+        ],
+        "title": "CatalogTaskOut",
+        "description": "One registered task kind's spec metadata."
       },
       "ClusterSuggestionOut": {
         "properties": {

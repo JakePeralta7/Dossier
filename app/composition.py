@@ -69,14 +69,18 @@ __all__ = [
     "PROVIDER_BACKEND_SETTINGS",
     "PROVIDER_FAMILIES",
     "ProviderFamily",
+    "VAD_CATALOG_NAME",
     "VOICE_EMBEDDER_FRONTENDS",
     "build_catalogs",
     "build_transcriber",
+    "build_vad_catalog",
+    "catalog_keys",
     "catalogs",
     "create_asd_scorer",
     "create_diarizer",
     "create_face_detector",
     "create_face_embedder",
+    "create_vad_backend",
     "create_voice_embedder",
     "freeze_catalogs",
     "get_catalog",
@@ -84,13 +88,19 @@ __all__ = [
     "provider_factory_class",
     "provider_provenance_errors",
     "reset_catalogs",
+    "settings_options_for",
     "task_catalog",
     "validate_catalogs",
+    "vad_catalog",
 ]
 
 logger = logging.getLogger(__name__)
 
 _EMBEDDER_KINDS: frozenset[str] = frozenset({"voice", "face"})
+
+#: Separate plugin catalog for the VAD backend registry (not a settings-driven
+#: ProviderFamily entry: VAD has no provider in PROVIDER_FAMILIES order).
+VAD_CATALOG_NAME = "vad-backends"
 
 RegistryGetter = Callable[[], Any]
 FactoryBuilder = Callable[[Any, str], Callable[..., Any]]
@@ -111,6 +121,7 @@ class ProviderFamily:
     capability: str
     registry: RegistryGetter
     factory_builder: FactoryBuilder
+    label: str = ""
     embedder_kind: str | None = None
     frontends: tuple[tuple[str, str], ...] = ()
 
@@ -190,6 +201,7 @@ _PROVIDER_CLASS_ATTR = "__provider_registry_factory__"
 
 _catalogs: dict[str, PluginCatalog] = {}
 _built = False
+_vad_catalog: PluginCatalog | None = None
 
 
 def _embedding_dimensions() -> tuple[int | None, int | None]:
@@ -310,6 +322,22 @@ def _transcriber_factory(kind: Any) -> Callable[..., Any]:
     return _tag_provider_factory(factory, kind)
 
 
+def _vad_factory(kind: Any) -> Callable[..., Any]:
+    """Adapt a registered VAD backend class/function to the catalog factory.
+
+    Classes are instantiated per call; a callable backend function is returned
+    as-is and invoked by ``app.media.vad.speech_intervals``.
+    """
+
+    def factory(*, config: Settings | None = None) -> Any:
+        del config
+        if isinstance(kind, type):
+            return kind()
+        return kind
+
+    return _tag_provider_factory(factory, kind)
+
+
 # ---------------------------------------------------------------------------
 # Provider families: one descriptor per catalog. The tuple below is the only
 # family list; every provider table, dispatch chain and catalog metadata field
@@ -372,6 +400,7 @@ PROVIDER_FAMILIES: tuple[ProviderFamily, ...] = (
         capability="face_detection",
         registry=_face_detector_registry,
         factory_builder=_kind_only_builder(_face_detector_factory),
+        label="face",
     ),
     ProviderFamily(
         catalog_name="diarizers",
@@ -380,6 +409,7 @@ PROVIDER_FAMILIES: tuple[ProviderFamily, ...] = (
         capability="diarization",
         registry=_diarizer_registry,
         factory_builder=_kind_only_builder(_diarizer_factory),
+        label="diarizer",
     ),
     ProviderFamily(
         catalog_name="asd-backends",
@@ -388,6 +418,7 @@ PROVIDER_FAMILIES: tuple[ProviderFamily, ...] = (
         capability="active_speaker_detection",
         registry=_asd_registry,
         factory_builder=_kind_only_builder(_asd_factory),
+        label="asd",
     ),
     ProviderFamily(
         catalog_name="voice-embedders",
@@ -396,6 +427,7 @@ PROVIDER_FAMILIES: tuple[ProviderFamily, ...] = (
         capability="voice_embedding",
         registry=_voice_embedder_registry,
         factory_builder=_voice_embedder_factory,
+        label="voice",
         embedder_kind="voice",
         frontends=(
             ("eres2net", "sherpa-onnx"),
@@ -410,6 +442,7 @@ PROVIDER_FAMILIES: tuple[ProviderFamily, ...] = (
         capability="face_embedding",
         registry=_face_embedder_registry,
         factory_builder=_face_embedder_factory,
+        label="face-embed",
         embedder_kind="face",
     ),
     ProviderFamily(
@@ -419,6 +452,7 @@ PROVIDER_FAMILIES: tuple[ProviderFamily, ...] = (
         capability="transcription",
         registry=_transcriber_registry,
         factory_builder=_kind_only_builder(_transcriber_factory),
+        label="asr",
     ),
 )
 
@@ -454,6 +488,73 @@ def _provider_registry(catalog_name: str) -> Any:
     if family is None:
         raise KeyError(f"unknown provider catalog {catalog_name!r}")
     return family.registry()
+
+
+def _provider_plugin_spec(
+    family: ProviderFamily,
+    key: str,
+    kind: Any,
+    *,
+    output_dimension: int | None = None,
+    frontend: str | None = None,
+) -> PluginSpec:
+    """Derive one provider catalog spec from its family descriptor."""
+
+    return PluginSpec(
+        key=key,
+        category=family.category,
+        factory=_provider_factory_for(family.catalog_name, key, kind),
+        capabilities=(family.capability,),
+        settings_fields=(family.settings_field,),
+        idempotency="stateless",
+        provenance=Provenance(
+            backend_setting=family.settings_field,
+            output_dimension=output_dimension,
+            frontend=frontend,
+        ),
+    )
+
+
+def _vad_plugin_spec(key: str, kind: Any) -> PluginSpec:
+    """Derive one VAD catalog spec from the live VAD registry entry."""
+
+    return PluginSpec(
+        key=key,
+        category="analyser",
+        factory=_vad_factory(kind),
+        capabilities=("voice_activity_detection",),
+        settings_fields=("vad_backend",),
+        idempotency="stateless",
+        provenance=Provenance(backend_setting="vad_backend"),
+    )
+
+
+def catalog_keys(catalog_name: str) -> tuple[str, ...] | None:
+    """Read-only registry keys for a catalog (selector metadata projection)."""
+
+    family = _FAMILIES_BY_NAME.get(catalog_name)
+    if family is not None:
+        return tuple(key for key, _kind in family.registry().items())
+    if catalog_name == VAD_CATALOG_NAME:
+        from app.media.vad import VAD_BACKENDS
+
+        return tuple(key for key, _kind in VAD_BACKENDS.items())
+    return None
+
+
+def settings_options_for(field_name: str) -> tuple[str, ...] | None:
+    """Registered backend options for a Settings field, else None.
+
+    Keeps the Pydantic Settings field as the typed config source while UI
+    option lists derive from the same registries that construct backends.
+    """
+
+    for family in PROVIDER_FAMILIES:
+        if family.settings_field == field_name:
+            return catalog_keys(family.catalog_name)
+    if field_name == "vad_backend":
+        return catalog_keys(VAD_CATALOG_NAME)
+    return None
 
 
 def _verify_constructed_provenance(catalog_name: str, key: str, plugin: Any) -> None:
@@ -516,6 +617,26 @@ def provider_provenance_errors(catalog_name: str, spec: PluginSpec) -> list[str]
     errors: list[str] = []
     family = _FAMILIES_BY_NAME.get(catalog_name)
     if family is None:
+        if catalog_name != VAD_CATALOG_NAME:
+            return errors
+        expected = "vad_backend"
+        if spec.provenance.backend_setting != expected:
+            errors.append(
+                f"{catalog_name} entry {spec.key!r} backend_setting "
+                f"{spec.provenance.backend_setting!r} is not {expected!r}"
+            )
+        if expected not in spec.settings_fields:
+            errors.append(f"{catalog_name} entry {spec.key!r} settings_fields omit {expected!r}")
+        if spec.provenance.output_dimension is not None:
+            errors.append(
+                f"{catalog_name} entry {spec.key!r} unexpectedly declares "
+                f"output_dimension {spec.provenance.output_dimension!r}"
+            )
+        if spec.provenance.frontend is not None:
+            errors.append(
+                f"{catalog_name} entry {spec.key!r} unexpectedly declares "
+                f"frontend {spec.provenance.frontend!r}"
+            )
         return errors
     expected_setting = family.settings_field
     if spec.provenance.backend_setting != expected_setting:
@@ -592,16 +713,17 @@ def provider_provenance_errors(catalog_name: str, spec: PluginSpec) -> list[str]
 
 
 def _create_provider(family: ProviderFamily, key: str, *args: Any, **kwargs: Any) -> Any:
-    """Construct one provider through its catalog spec (or live-registry fallback)."""
+    """Construct one provider through its catalog spec (or live fallback)."""
 
     catalog = get_catalog(family.catalog_name)
     if catalog.try_get(key) is not None:
         return catalog.create(key, *args, **kwargs)
     # One-way snapshot semantics: a provider added to the live registry after
-    # the catalog build is not in the snapshot; construct it through the same
-    # family closure wrapping the live registry class.
+    # the catalog build is not in the snapshot; derive its spec on demand and
+    # still construct through the same PluginCatalog seam (no direct factory).
     kind = family.registry().get(key)
-    return family.factory_builder(kind, key)(*args, **kwargs)
+    spec = _provider_plugin_spec(family, key, kind)
+    return catalog.create_spec(spec, *args, **kwargs)
 
 
 def create_face_detector(config: Settings | None = None) -> Any:
@@ -665,7 +787,44 @@ def build_transcriber(
     catalog = get_catalog(family.catalog_name)
     if catalog.try_get(backend) is not None:
         return catalog.create(backend, artifacts, device=device)
-    return _transcriber_factory(transcriber_type)(artifacts, device=device)
+    spec = _provider_plugin_spec(family, backend, transcriber_type)
+    return catalog.create_spec(spec, artifacts, device=device)
+
+
+def build_vad_catalog() -> PluginCatalog:
+    """Build (first-use idempotent) the VAD backend spec catalog."""
+
+    global _vad_catalog
+    if _vad_catalog is not None:
+        return _vad_catalog
+    from app.media.vad import VAD_BACKENDS
+
+    catalog = PluginCatalog(VAD_CATALOG_NAME)
+    for key, kind in VAD_BACKENDS.items():
+        catalog.add(_vad_plugin_spec(key, kind))
+    _vad_catalog = catalog
+    return catalog
+
+
+def vad_catalog() -> PluginCatalog:
+    """The composed VAD backend catalog."""
+
+    return build_vad_catalog()
+
+
+def create_vad_backend(name: str | None = None, config: Settings | None = None) -> Any:
+    """Construct the configured (or named) VAD backend through its catalog."""
+
+    cfg = _resolved_settings(config)
+    backend_name = name if name is not None else cfg.vad_backend
+    catalog = build_vad_catalog()
+    if catalog.try_get(backend_name) is not None:
+        return catalog.create(backend_name, config=config)
+    from app.media.vad import VAD_BACKENDS
+
+    kind = VAD_BACKENDS.get(backend_name)
+    spec = _vad_plugin_spec(backend_name, kind)
+    return catalog.create_spec(spec, config=config)
 
 
 def build_catalogs() -> dict[str, PluginCatalog]:
@@ -760,18 +919,12 @@ def build_catalogs() -> dict[str, PluginCatalog]:
         dimension = _provider_dimension(family, voice_dim, face_dim)
         for key, kind in family.registry().items():
             catalog.add(
-                PluginSpec(
-                    key=key,
-                    category=family.category,
-                    factory=_provider_factory_for(family.catalog_name, key, kind),
-                    capabilities=(family.capability,),
-                    settings_fields=(family.settings_field,),
-                    idempotency="stateless",
-                    provenance=Provenance(
-                        backend_setting=family.settings_field,
-                        output_dimension=dimension,
-                        frontend=frontends.get(key),
-                    ),
+                _provider_plugin_spec(
+                    family,
+                    key,
+                    kind,
+                    output_dimension=dimension,
+                    frontend=frontends.get(key),
                 )
             )
 
@@ -794,14 +947,17 @@ def reset_catalogs() -> None:
     the derived catalog snapshot (and its frozen state) is dropped.
     """
 
-    global _built
+    global _built, _vad_catalog
     _catalogs.clear()
+    _vad_catalog = None
     _built = False
 
 
 def get_catalog(name: str) -> PluginCatalog:
     """One composed catalog by name (builds on first use)."""
 
+    if name == VAD_CATALOG_NAME:
+        return build_vad_catalog()
     return build_catalogs()[name]
 
 
@@ -829,6 +985,7 @@ def freeze_catalogs() -> dict[str, PluginCatalog]:
     built = build_catalogs()
     for catalog in built.values():
         catalog.freeze()
+    build_vad_catalog().freeze()
     return built
 
 
@@ -911,4 +1068,15 @@ def validate_catalogs() -> list[str]:
             elif provider_factory_class(spec.factory) is not factory:
                 errors.append(f"{name} entry {key!r} catalog factory differs from registry")
             errors.extend(provider_provenance_errors(name, spec))
+
+    from app.media.vad import VAD_BACKENDS
+
+    vad = build_vad_catalog()
+    for key, spec in vad.items():
+        factory = VAD_BACKENDS.try_get(key)
+        if factory is None:
+            errors.append(f"{VAD_CATALOG_NAME} entry {key!r} in plugin catalog but not registry")
+        elif provider_factory_class(spec.factory) is not factory:
+            errors.append(f"{VAD_CATALOG_NAME} entry {key!r} catalog factory differs from registry")
+        errors.extend(provider_provenance_errors(VAD_CATALOG_NAME, spec))
     return errors

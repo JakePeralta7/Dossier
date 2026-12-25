@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import jobsPy from "../../../../app/api/schemas/jobs.py?raw";
 import enumsPy from "../../../../app/core/enums.py?raw";
-import tasksPy from "../../../../app/queue/tasks.py?raw";
 import type { AnalysisJobKind } from "../../api/client";
 import type { JobKind, JobStatus } from "../../api/types";
 import {
@@ -15,15 +14,17 @@ import {
   jobKindMeta,
   jobStatusMeta,
 } from "../../core/jobKinds";
+import { BACKEND_JOB_KIND_IDS } from "../../core/jobKinds.generated";
 
 /**
- * Contract between the backend task registry and the frontend presentation
- * registry. The transport kind is an open string, so this parse is the only
- * guard against drift: backend kinds come from the @register_task calls in
- * app/queue/tasks.py and backend statuses from the JobStatus literal in
- * app/api/schemas/jobs.py, which composes the members of the core
- * JobStatus StrEnum in app/core/enums.py. Adding a backend kind or status
- * without adding meta (or vice versa) fails here.
+ * Contract between the backend task catalog and the frontend presentation
+ * registry. Backend kinds are generated from the composition PluginCatalog by
+ * `tools/export_job_kinds.py` into `core/jobKinds.generated.ts` (the Python
+ * test suite pins that generated file's freshness), so this test checks the
+ * presentation table against the generated list without parsing Python
+ * source with regular expressions. Backend statuses still come from the
+ * JobStatus literal in app/api/schemas/jobs.py, which composes the members of
+ * the core JobStatus StrEnum in app/core/enums.py.
  */
 
 type Equal<A, B> =
@@ -54,10 +55,6 @@ const registryTypePins: readonly [
   JobStatusMatchesRegistry,
   AnalysisJobKindMatchesRegistry,
 ] = [true, true, true];
-
-function backendKinds(): string[] {
-  return [...tasksPy.matchAll(/@register_task\(\s*"([^"]+)"/g)].map((match) => match[1]);
-}
 
 function coreStatusValues(): Map<string, string> {
   const block =
@@ -91,18 +88,14 @@ describe("job kind registry contract", () => {
     expect(registryTypePins).toEqual([true, true, true]);
   });
 
-  it("parses every @register_task declaration (no silent regex undercount)", () => {
-    // The registry regex above defines the expected set, so a kind it cannot
-    // see would never be required. Pin the parse against the raw declaration
-    // count as well.
-    const declarations = [...tasksPy.matchAll(/@register_task\b/g)].length;
-    expect(backendKinds()).toHaveLength(declarations);
+  it("parses a non-empty generated backend kind list", () => {
+    expect(BACKEND_JOB_KIND_IDS.length).toBeGreaterThan(0);
   });
 
-  it("covers exactly the backend @register_task kinds", () => {
-    const kinds = backendKinds();
+  it("covers exactly the generated backend catalog kinds", () => {
+    const kinds = [...BACKEND_JOB_KIND_IDS];
     expect(new Set(kinds).size).toBe(kinds.length);
-    expect(Object.keys(JOB_KIND_META).sort()).toEqual([...kinds].sort());
+    expect(Object.keys(JOB_KIND_META).sort()).toEqual(kinds.sort());
   });
 
   it("gives every kind a non-empty label", () => {

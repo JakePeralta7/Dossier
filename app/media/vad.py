@@ -1,24 +1,47 @@
-"""Voice-activity detection: Silero when available, adaptive energy otherwise.
+"""Voice-activity detection: registered backends (Silero, adaptive energy).
 
 Silero runs through sherpa-onnx, an optional worker dependency, so it is
-imported lazily inside :func:`_silero_intervals`. This module reads the pure
-settings object (:mod:`app.config`) directly; like the rest of ``app.media`` it
-never imports the API, services, repositories or models, and tests replace
-:func:`silero_available` / :func:`_silero_intervals` so no model is needed.
+imported lazily inside :func:`_silero_intervals`. Backends register in
+:data:`VAD_BACKENDS` (``silero`` and ``energy``) and are constructed through
+the composition-root plugin catalog; settings validation resolves
+``vad_backend`` against this registry. This module reads the pure settings
+object (:mod:`app.config`) lazily inside the selected backend, so like the
+rest of ``app.media`` it never imports the API, services, repositories or
+models, and tests replace :func:`silero_available` / :func:`_silero_intervals`
+so no model is needed.
 """
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import logging
 from pathlib import Path
+from typing import Protocol
 
 import numpy as np
 
-from app.config import settings
+from app.core.registry import Registry, register
 from app.media.audio import DEFAULT_SAMPLE_RATE, energy_vad
 
 logger = logging.getLogger("dossier.vad")
+
+VAD_SETTINGS_FIELD = "vad_backend"
+
+
+class VadBackend(Protocol):
+    """One registered voice-activity detector implementation."""
+
+    name: str
+
+    def speech_intervals(
+        self, samples: np.ndarray, *, sample_rate: int = DEFAULT_SAMPLE_RATE
+    ) -> list[tuple[float, float]]: ...
+
+
+#: Backend name -> implementation class; populated at import for the two
+#: first-party backends below. Tests/plugins may thaw-add fakes.
+VAD_BACKENDS: Registry[str, type] = Registry("vad backends")
 
 # Reasons already logged at warning level. A worker without the model falls
 # back on every call, so one warning per reason is enough.
@@ -89,20 +112,37 @@ def _silero_intervals(
     return intervals
 
 
-def speech_intervals(
+def _energy_intervals(
     samples: np.ndarray,
     *,
     sample_rate: int = DEFAULT_SAMPLE_RATE,
+    fixed_db: float | None,
+    margin_db: float,
 ) -> list[tuple[float, float]]:
-    """Return speech intervals with the configured VAD backend.
+    return energy_vad(
+        samples,
+        sample_rate=sample_rate,
+        threshold_db=fixed_db,
+        margin_db=margin_db,
+    )
 
-    ``vad_backend="silero"`` uses the model only when ``vad_model_path`` is set
-    and sherpa-onnx is importable; otherwise (or when the model fails to load)
-    it logs why once and uses the adaptive energy VAD. ``vad_backend="energy"``
-    always uses the energy VAD.
+
+@register(VAD_BACKENDS, "silero")
+class SileroVadBackend:
+    """Silero ONNX backend with the historical fail-soft energy fallback.
+
+    ``silero`` uses the model only when ``vad_model_path`` is set and
+    sherpa-onnx is importable; otherwise (or when the model fails to load) it
+    logs why once and uses the adaptive energy VAD.
     """
 
-    if settings.vad_backend == "silero":
+    name = "silero"
+
+    def speech_intervals(
+        self, samples: np.ndarray, *, sample_rate: int = DEFAULT_SAMPLE_RATE
+    ) -> list[tuple[float, float]]:
+        from app.config import settings
+
         model_path = settings.vad_model_path
         if model_path is None:
             _warn_once("DOSSIER_VAD_MODEL_PATH is not set")
@@ -117,13 +157,60 @@ def speech_intervals(
                 return _silero_intervals(samples, model_path, sample_rate=sample_rate)
             except Exception as exc:  # a bad model must not fail diarization
                 _warn_once(f"the Silero model could not be loaded ({exc})")
+        return _energy_intervals(
+            samples,
+            sample_rate=sample_rate,
+            fixed_db=settings.vad_energy_fixed_db,
+            margin_db=settings.vad_energy_margin_db,
+        )
 
-    return energy_vad(
-        samples,
-        sample_rate=sample_rate,
-        threshold_db=settings.vad_energy_fixed_db,
-        margin_db=settings.vad_energy_margin_db,
-    )
+
+@register(VAD_BACKENDS, "energy")
+class EnergyVadBackend:
+    """Adaptive energy VAD; never loads or probes a Silero model."""
+
+    name = "energy"
+
+    def speech_intervals(
+        self, samples: np.ndarray, *, sample_rate: int = DEFAULT_SAMPLE_RATE
+    ) -> list[tuple[float, float]]:
+        from app.config import settings
+
+        return _energy_intervals(
+            samples,
+            sample_rate=sample_rate,
+            fixed_db=settings.vad_energy_fixed_db,
+            margin_db=settings.vad_energy_margin_db,
+        )
 
 
-__all__ = ["silero_available", "speech_intervals"]
+def speech_intervals(
+    samples: np.ndarray,
+    *,
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
+) -> list[tuple[float, float]]:
+    """Return speech intervals with the configured registered VAD backend.
+
+    The backend is selected by ``settings.vad_backend`` and constructed
+    through the composition plugin catalog (``create_vad_backend``), so a
+    registry entry added by a test or plugin needs no branch edit here.
+    """
+
+    composition = importlib.import_module("app.composition")
+    backend = composition.create_vad_backend()
+    if hasattr(backend, "speech_intervals"):
+        return list(backend.speech_intervals(samples, sample_rate=sample_rate))
+    if callable(backend):
+        return list(backend(samples, sample_rate=sample_rate))
+    raise TypeError(f"VAD backend {backend!r} does not expose speech_intervals")
+
+
+__all__ = [
+    "EnergyVadBackend",
+    "SileroVadBackend",
+    "VAD_BACKENDS",
+    "VAD_SETTINGS_FIELD",
+    "VadBackend",
+    "silero_available",
+    "speech_intervals",
+]

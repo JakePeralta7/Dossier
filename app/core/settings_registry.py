@@ -1127,6 +1127,14 @@ def _unwrap_annotation(annotation: object) -> object:
         return current
 
 
+def _catalog_registry_options(catalog_name: str) -> tuple[str, ...] | None:
+    """Registered keys for a metadata-declared backend catalog."""
+
+    from app.composition import catalog_keys
+
+    return catalog_keys(catalog_name)
+
+
 def _derive_type(key: str) -> tuple[SettingType, tuple[str, ...] | None]:
     if key in PERSISTED_SECRET_FIELDS:
         return "secret", None
@@ -1143,6 +1151,12 @@ def _derive_type(key: str) -> tuple[SettingType, tuple[str, ...] | None]:
     if annotation is int or annotation is float:
         return "number", None
     if annotation is str:
+        extra = field.json_schema_extra
+        registry_name = extra.get("options_registry") if isinstance(extra, dict) else None
+        if isinstance(registry_name, str) and registry_name:
+            registry_options = _catalog_registry_options(registry_name)
+            if registry_options is not None:
+                return "enum", registry_options
         return "string", None
     if origin is list:
         return "list", None

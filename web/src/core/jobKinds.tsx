@@ -17,14 +17,15 @@ import {
   Volume2,
 } from "lucide-react";
 
+import type { BackendJobKindId } from "./jobKinds.generated";
+
 /**
  * Single presentation registry for backend job kinds and statuses.
  *
- * Mirrors the backend task registry (`TASK_REGISTRY` in
- * `app/queue/registry.py`, populated by `@register_task` in
- * `app/queue/tasks.py`): the transport `kind` is an open string, so no
- * codegen catches drift — `jobKinds.contract.test.ts` parses the backend
- * registrations and asserts this key set matches exactly.
+ * Backend task kinds come from the composition-root plugin catalog and are
+ * generated into `jobKinds.generated.ts` by `tools/export_job_kinds.py`
+ * (freshness checked by the backend test suite). `JOB_KIND_META` must cover
+ * every generated kind exactly; `jobKinds.contract.test.ts` pins the key set.
  *
  * `label` is the canonical label used wherever a job is named (job lists,
  * pipeline stages). `enqueueLabel`, when present, is the shorter heading
@@ -151,7 +152,7 @@ export const JOB_KIND_META = {
   train_asd: {
     label: "Train active-speaker model",
   },
-} as const satisfies Record<string, JobKindMeta>;
+} as const satisfies Record<BackendJobKindId, JobKindMeta>;
 
 /** Every backend job kind (the `@register_task` set). */
 export type JobKindId = keyof typeof JOB_KIND_META;

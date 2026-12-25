@@ -14,6 +14,7 @@ path, because the queue wrapper copies it into the job row.
 
 from __future__ import annotations
 
+import importlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -110,9 +111,10 @@ def create_transcriber(
         ) from None
     # Construction (including the AsrArtifacts bundle + device constructor
     # shape) lives in the composition root's transcriber catalog closure.
-    from app.composition import build_transcriber
-
-    return build_transcriber(backend, transcriber_type, artifacts, device=device)
+    # Resolve dynamically so importing the registry (for settings validation
+    # and metadata) never pulls the composition root into lower layers.
+    composition = importlib.import_module("app.composition")
+    return composition.build_transcriber(backend, transcriber_type, artifacts, device=device)
 
 
 def failure(action: str, model: str, exc: BaseException, *paths: object) -> str:

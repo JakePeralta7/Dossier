@@ -483,8 +483,11 @@ class Settings(BaseSettings):
     # ``silero`` uses the Silero VAD ONNX model through sherpa-onnx when
     # ``vad_model_path`` is set and the worker extra is installed; it falls
     # back to the energy VAD otherwise. ``energy`` always uses the energy VAD.
-    # The ``Literal`` makes a typo a startup failure.
-    vad_backend: Literal["silero", "energy"] = "silero"
+    # Names are validated against the VAD_BACKENDS registry at startup.
+    vad_backend: str = Field(
+        default="silero",
+        json_schema_extra={"options_registry": "vad-backends"},
+    )
     # ``voice_backend`` selects the extractor. Keep ``eres2net`` (sherpa) for
     # the published Pensieve model; use ``eres2net-onnx`` with
     # ``DOSSIER_VOICE_MODEL_PATH=/data/models/voice.onnx`` for M7's fine-tune,
@@ -553,6 +556,30 @@ class Settings(BaseSettings):
             return text if text and text != "auto" else None
         return value
 
+    @field_validator("asr_backend")
+    @classmethod
+    def _known_asr_backend(cls, value: str) -> str:
+        """Validate the selected ASR backend against the live registry."""
+
+        from app.asr.base import TRANSCRIBERS
+
+        if value not in TRANSCRIBERS:
+            names = sorted(key for key, _spec in TRANSCRIBERS.items())
+            raise ValueError(f"unsupported ASR backend {value!r}; expected one of {names}")
+        return value
+
+    @field_validator("vad_backend")
+    @classmethod
+    def _known_vad_backend(cls, value: str) -> str:
+        """Validate the selected VAD backend against the live registry."""
+
+        from app.media.vad import VAD_BACKENDS
+
+        if value not in VAD_BACKENDS:
+            names = sorted(key for key, _spec in VAD_BACKENDS.items())
+            raise ValueError(f"unsupported VAD backend {value!r}; expected one of {names}")
+        return value
+
     # Backend artifacts. The public models default under ``models_dir``; an
     # explicit DOSSIER_*_MODEL_PATH wins. SFace is bundled; ArcFace is opt-in
     # (non-commercial), so its path has no default.
@@ -568,8 +595,12 @@ class Settings(BaseSettings):
     # the default: it loads the pinned snapshot from disk and never calls a
     # model hub. ``sherpa`` runs the sherpa-onnx whisper fallback from the three
     # ``asr_sherpa_*`` files; that backend cannot detect a language, so it needs
-    # ``asr_language`` or a Hebrew show.
-    asr_backend: Literal["faster-whisper", "sherpa"] = "faster-whisper"
+    # ``asr_language`` or a Hebrew show. Names are validated against the
+    # TRANSCRIBERS registry at startup (see the validator below).
+    asr_backend: str = Field(
+        default="faster-whisper",
+        json_schema_extra={"options_registry": "transcribers"},
+    )
     asr_model_path: Path = Path("/data/models") / ASR_MODEL_DIRNAME
     # Selected for a Hebrew show (``Show.language == "he"``) together with
     # ``language=he``.
