@@ -711,7 +711,7 @@
           "catalog"
         ],
         "summary": "Get Catalog Metadata",
-        "description": "Return read-only task/provider/storage catalog metadata (secret-free).",
+        "description": "Return read-only task/provider catalog metadata (secret-free).",
         "operationId": "get_catalog_metadata_api_catalog_get",
         "responses": {
           "200": {
@@ -16870,21 +16870,13 @@
             },
             "type": "array",
             "title": "Providers"
-          },
-          "storage_backends": {
-            "items": {
-              "$ref": "#/components/schemas/CatalogStorageBackendOut"
-            },
-            "type": "array",
-            "title": "Storage Backends"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "tasks",
-          "providers",
-          "storage_backends"
+          "providers"
         ],
         "title": "CatalogOut",
         "description": "Read-only catalog metadata projected from plugin specs."
@@ -16931,31 +16923,6 @@
         ],
         "title": "CatalogProviderOut",
         "description": "One provider catalog family and its registered entries."
-      },
-      "CatalogStorageBackendOut": {
-        "properties": {
-          "name": {
-            "type": "string",
-            "title": "Name"
-          },
-          "label": {
-            "type": "string",
-            "title": "Label"
-          },
-          "description": {
-            "type": "string",
-            "title": "Description"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "name",
-          "label",
-          "description"
-        ],
-        "title": "CatalogStorageBackendOut",
-        "description": "One named storage-backend selection spec (no builder/secrets)."
       },
       "CatalogTaskOut": {
         "properties": {

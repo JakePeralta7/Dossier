@@ -486,7 +486,7 @@ class Settings(BaseSettings):
     # Names are validated against the VAD_BACKENDS registry at startup.
     vad_backend: str = Field(
         default="silero",
-        json_schema_extra={"options_registry": "vad-backends"},
+        json_schema_extra={"options_registry": True},
     )
     # ``voice_backend`` selects the extractor. Keep ``eres2net`` (sherpa) for
     # the published Pensieve model; use ``eres2net-onnx`` with
@@ -599,7 +599,7 @@ class Settings(BaseSettings):
     # TRANSCRIBERS registry at startup (see the validator below).
     asr_backend: str = Field(
         default="faster-whisper",
-        json_schema_extra={"options_registry": "transcribers"},
+        json_schema_extra={"options_registry": True},
     )
     asr_model_path: Path = Path("/data/models") / ASR_MODEL_DIRNAME
     # Selected for a Hebrew show (``Show.language == "he"``) together with

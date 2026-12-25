@@ -492,6 +492,13 @@ fail-closed `StorageError` (the caller retries the whole write). A
 provider rejection at runtime always surfaces as a domain error with a
 fixed, secret-free message.
 
+**Storage backend selection is a documented non-goal.** The plugin-catalog
+unification slice deliberately adds no named `STORAGE_BACKENDS` registry,
+`StorageBackendSpec` or selector setting: `S3ObjectStore` is the only
+`ObjectStore` adapter and the storage roots keep calling the single S3 factory
+directly. Introduce a selection spec only when a second real adapter is
+planned and can be exercised against the protocol.
+
 The single shared key pair is stored encrypted in PostgreSQL
 (`settings_secrets`, Fernet ciphertext under the bootstrap
 `DOSSIER_SETTINGS_KEY`); the API decrypts it for storage calls and every

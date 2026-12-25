@@ -197,6 +197,7 @@ def test_provider_catalogs_match_live_registries() -> None:
     from app.config import Settings
     from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
     from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
+    from app.media.vad import VAD_BACKENDS
 
     catalogs = build_catalogs()
     expected: dict[str, tuple[object, str, int | None]] = {
@@ -214,6 +215,7 @@ def test_provider_catalogs_match_live_registries() -> None:
             expected_embedding_dimension("face"),
         ),
         "transcribers": (TRANSCRIBERS, "asr_backend", None),
+        "vad-backends": (VAD_BACKENDS, "vad_backend", None),
     }
     defaults = Settings(_env_file=None)
     for name, (registry, setting_field, dimension) in expected.items():
@@ -457,6 +459,7 @@ def test_provider_catalog_frontends_and_dimensions_match_contract() -> None:
             "voice_backend",
             "face_embed_backend",
             "asr_backend",
+            "vad_backend",
         }
 
 

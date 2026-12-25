@@ -1,4 +1,4 @@
-"""Read-only catalog metadata: tasks, provider backends and storage backends.
+"""Read-only catalog metadata: task and provider-backend specs.
 
 Projected from the composition-root ``PluginCatalog`` specs and registries;
 never carries config values, credentials or secrets.
@@ -57,26 +57,16 @@ class CatalogProviderOut(APIModel):
     entries: list[CatalogEntryOut]
 
 
-class CatalogStorageBackendOut(APIModel):
-    """One named storage-backend selection spec (no builder/secrets)."""
-
-    name: str
-    label: str
-    description: str
-
-
 class CatalogOut(APIModel):
     """Read-only catalog metadata projected from plugin specs."""
 
     tasks: list[CatalogTaskOut]
     providers: list[CatalogProviderOut]
-    storage_backends: list[CatalogStorageBackendOut]
 
 
 __all__ = [
     "CatalogEntryOut",
     "CatalogOut",
     "CatalogProviderOut",
-    "CatalogStorageBackendOut",
     "CatalogTaskOut",
 ]

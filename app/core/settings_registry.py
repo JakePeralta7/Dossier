@@ -1127,12 +1127,12 @@ def _unwrap_annotation(annotation: object) -> object:
         return current
 
 
-def _catalog_registry_options(catalog_name: str) -> tuple[str, ...] | None:
-    """Registered keys for a metadata-declared backend catalog."""
+def _settings_registry_options(field_name: str) -> tuple[str, ...] | None:
+    """Registered options for a metadata-declared registry-backed field."""
 
-    from app.composition import catalog_keys
+    from app.composition import settings_options_for
 
-    return catalog_keys(catalog_name)
+    return settings_options_for(field_name)
 
 
 def _derive_type(key: str) -> tuple[SettingType, tuple[str, ...] | None]:
@@ -1152,9 +1152,9 @@ def _derive_type(key: str) -> tuple[SettingType, tuple[str, ...] | None]:
         return "number", None
     if annotation is str:
         extra = field.json_schema_extra
-        registry_name = extra.get("options_registry") if isinstance(extra, dict) else None
-        if isinstance(registry_name, str) and registry_name:
-            registry_options = _catalog_registry_options(registry_name)
+        registry_backed = extra.get("options_registry") if isinstance(extra, dict) else None
+        if registry_backed is True:
+            registry_options = _settings_registry_options(key)
             if registry_options is not None:
                 return "enum", registry_options
         return "string", None

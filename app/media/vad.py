@@ -17,16 +17,18 @@ import importlib
 import importlib.util
 import logging
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 
+from app.core.plugin_names import VAD_SETTINGS_FIELD
 from app.core.registry import Registry, register
 from app.media.audio import DEFAULT_SAMPLE_RATE, energy_vad
 
-logger = logging.getLogger("dossier.vad")
+if TYPE_CHECKING:
+    from app.config import Settings
 
-VAD_SETTINGS_FIELD = "vad_backend"
+logger = logging.getLogger("dossier.vad")
 
 
 class VadBackend(Protocol):
@@ -37,6 +39,14 @@ class VadBackend(Protocol):
     def speech_intervals(
         self, samples: np.ndarray, *, sample_rate: int = DEFAULT_SAMPLE_RATE
     ) -> list[tuple[float, float]]: ...
+
+
+def _resolve_settings(config: Settings | None) -> Settings:
+    if config is not None:
+        return config
+    from app.config import settings
+
+    return settings
 
 
 #: Backend name -> implementation class; populated at import for the two
@@ -138,11 +148,13 @@ class SileroVadBackend:
 
     name = "silero"
 
+    def __init__(self, *, config: Settings | None = None) -> None:
+        self._config = config
+
     def speech_intervals(
         self, samples: np.ndarray, *, sample_rate: int = DEFAULT_SAMPLE_RATE
     ) -> list[tuple[float, float]]:
-        from app.config import settings
-
+        settings = _resolve_settings(self._config)
         model_path = settings.vad_model_path
         if model_path is None:
             _warn_once("DOSSIER_VAD_MODEL_PATH is not set")
@@ -171,11 +183,13 @@ class EnergyVadBackend:
 
     name = "energy"
 
+    def __init__(self, *, config: Settings | None = None) -> None:
+        self._config = config
+
     def speech_intervals(
         self, samples: np.ndarray, *, sample_rate: int = DEFAULT_SAMPLE_RATE
     ) -> list[tuple[float, float]]:
-        from app.config import settings
-
+        settings = _resolve_settings(self._config)
         return _energy_intervals(
             samples,
             sample_rate=sample_rate,
@@ -188,16 +202,18 @@ def speech_intervals(
     samples: np.ndarray,
     *,
     sample_rate: int = DEFAULT_SAMPLE_RATE,
+    config: Settings | None = None,
 ) -> list[tuple[float, float]]:
     """Return speech intervals with the configured registered VAD backend.
 
-    The backend is selected by ``settings.vad_backend`` and constructed
-    through the composition plugin catalog (``create_vad_backend``), so a
-    registry entry added by a test or plugin needs no branch edit here.
+    The backend is selected by ``settings.vad_backend`` (or the injected
+    ``config``) and constructed through the composition plugin catalog
+    (``create_vad_backend``), so a registry entry added by a test or plugin
+    needs no branch edit here.
     """
 
     composition = importlib.import_module("app.composition")
-    backend = composition.create_vad_backend()
+    backend = composition.create_vad_backend(config=config)
     if hasattr(backend, "speech_intervals"):
         return list(backend.speech_intervals(samples, sample_rate=sample_rate))
     if callable(backend):

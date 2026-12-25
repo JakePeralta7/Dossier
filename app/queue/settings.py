@@ -30,6 +30,7 @@ from app.checks import (
 )
 from app.config import settings
 from app.core.logging import install_json_logging
+from app.core.plugin_registry import PluginSpec
 from app.core.redact import redact_paths
 from app.db.session import engine
 from app.edit.runner import FilmCraftRunner
@@ -79,19 +80,36 @@ async def _transition(job_id: UUID, outcome: str, message: str = "") -> None:
         logger.exception("could not mark job %s %s", job_id, outcome)
 
 
-def wrap_task(kind: str, spec: TaskSpec) -> WorkerCoroutine:
-    """Wrap one registered task so every run transitions its Postgres row.
+def wrap_task(kind: str, spec: TaskSpec | PluginSpec) -> WorkerCoroutine:
+    """Wrap one task spec so every run transitions its Postgres row.
+
+    ``PluginSpec`` wrappers (the composed catalog path) invoke the handler
+    through ``PluginCatalog.create``; a direct ``TaskSpec`` from tests invokes
+    through ``PluginCatalog.create_spec``. Both run inside the same handler
+    seam, so no call site invokes ``spec.func`` directly.
 
     queued -> running -> succeeded on success. A failed attempt marks the row
-    ``failed`` only on the final try (``ctx["job_try"] >= spec.max_tries``);
-    earlier attempts leave it ``running`` so arq's retry can transition
-    running -> running and the row is not reported dead while it will run again.
-    A cancellation never transitions the row: the API's cancel endpoint has
+    ``failed`` only on the final try (``ctx["job_try"] >= max_tries``); earlier
+    attempts leave it ``running`` so arq's retry can transition running ->
+    running and the row is not reported dead while it will run again. A
+    cancellation never transitions the row: the API's cancel endpoint has
     already compare-and-set it to ``cancelled`` when the user asked, and a
     worker shutdown must leave it active for a retry or the reconciler. Only the
     wrapper writes transitions; the task body reports progress through
     ``JobService``.
     """
+
+    max_tries = spec.retry.max_tries if isinstance(spec, PluginSpec) else spec.max_tries
+
+    async def _invoke(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> Any:
+        from app.composition import create_task, create_task_spec
+
+        if isinstance(spec, PluginSpec):
+            return await create_task(kind, ctx, *args, **kwargs)
+        live = TASK_REGISTRY.try_get(kind)
+        if live is spec or (live is not None and live.func is spec.func):
+            return await create_task(kind, ctx, *args, **kwargs)
+        return await create_task_spec(kind, spec, ctx, *args, **kwargs)
 
     async def wrapped(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> Any:
         await refresh_runtime_settings_async(settings, ensure_legacy=False)
@@ -99,7 +117,7 @@ def wrap_task(kind: str, spec: TaskSpec) -> WorkerCoroutine:
         if job_id is not None:
             await _transition(job_id, "running")
         try:
-            result = await spec.func(ctx, *args, **kwargs)
+            result = await _invoke(ctx, *args, **kwargs)
         except asyncio.CancelledError:
             logger.info(
                 "task %s cancelled (job %s); leaving the row for the cancel endpoint or a retry",
@@ -115,14 +133,14 @@ def wrap_task(kind: str, spec: TaskSpec) -> WorkerCoroutine:
             # Centralizing the redaction here covers every task kind; the
             # sanctioned detail stays in the workspace diagnostics files.
             detail = f"{type(exc).__name__}: {redact_paths(str(exc))}"
-            if job_id is not None and attempt >= spec.max_tries:
+            if job_id is not None and attempt >= max_tries:
                 await _transition(job_id, "failed", detail)
             elif job_id is not None:
                 logger.warning(
                     "task %s attempt %d/%d failed (job %s); retry pending: %s",
                     kind,
                     attempt,
-                    spec.max_tries,
+                    max_tries,
                     job_id,
                     detail,
                 )
@@ -137,18 +155,24 @@ def wrap_task(kind: str, spec: TaskSpec) -> WorkerCoroutine:
 
 
 def worker_functions() -> list[Function]:
-    """The arq function list for this worker's registry snapshot."""
+    """The arq function list for this worker's composed task catalog snapshot."""
 
-    return [
-        func(
-            wrap_task(kind, spec),
-            name=kind,
-            timeout=spec.timeout_s,
-            max_tries=spec.max_tries,
-            keep_result=spec.keep_result_s,
+    from app.composition import get_catalog
+
+    functions: list[Function] = []
+    for kind, spec in get_catalog("tasks").items():
+        functions.append(
+            func(
+                wrap_task(kind, spec),
+                name=kind,
+                timeout=spec.resources.timeout_s if spec.resources.timeout_s is not None else 3600,
+                max_tries=spec.retry.max_tries,
+                keep_result=(
+                    spec.resources.keep_result_s if spec.resources.keep_result_s is not None else 0
+                ),
+            )
         )
-        for kind, spec in TASK_REGISTRY.items()
-    ]
+    return functions
 
 
 async def on_startup(ctx: dict[str, Any]) -> None:

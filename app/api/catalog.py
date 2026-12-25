@@ -8,7 +8,6 @@ from app.api.schemas.catalog import (
     CatalogEntryOut,
     CatalogOut,
     CatalogProviderOut,
-    CatalogStorageBackendOut,
     CatalogTaskOut,
 )
 from app.core.plugin_registry import PluginSpec
@@ -56,13 +55,7 @@ def _entry_out(spec: PluginSpec) -> CatalogEntryOut:
 def build_catalog_metadata() -> CatalogOut:
     """Project the composed specs into the read-only response model."""
 
-    from app.composition import (
-        PROVIDER_FAMILIES,
-        VAD_CATALOG_NAME,
-        build_catalogs,
-        vad_catalog,
-    )
-    from app.storage import STORAGE_BACKENDS
+    from app.composition import PROVIDER_FAMILIES, build_catalogs
 
     catalogs = build_catalogs()
     tasks = [
@@ -86,37 +79,12 @@ def build_catalog_metadata() -> CatalogOut:
                 ],
             )
         )
-    providers.append(
-        CatalogProviderOut(
-            catalog=VAD_CATALOG_NAME,
-            label="vad",
-            settings_field="vad_backend",
-            category="analyser",
-            capability="voice_activity_detection",
-            entries=[
-                _entry_out(spec)
-                for _key, spec in sorted(vad_catalog().items(), key=lambda item: item[0])
-            ],
-        )
-    )
-    storage_backends = [
-        CatalogStorageBackendOut(
-            name=spec.name,
-            label=spec.label,
-            description=spec.description,
-        )
-        for _key, spec in sorted(STORAGE_BACKENDS.items(), key=lambda item: item[0])
-    ]
-    return CatalogOut(
-        tasks=tasks,
-        providers=providers,
-        storage_backends=storage_backends,
-    )
+    return CatalogOut(tasks=tasks, providers=providers)
 
 
 @router.get("/api/catalog", response_model=CatalogOut)
 async def get_catalog_metadata() -> CatalogOut:
-    """Return read-only task/provider/storage catalog metadata (secret-free)."""
+    """Return read-only task/provider catalog metadata (secret-free)."""
 
     return build_catalog_metadata()
 

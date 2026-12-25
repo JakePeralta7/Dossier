@@ -17,12 +17,13 @@ Semantics are deliberately honest about current reality:
 - Retry defaults to max_tries=1 with redrive="operator", matching every
   currently registered task (see app/queue/tasks.py).
 
-PluginCatalog.create is the only construction path that consults
-config_model: when a spec declares one, arguments are validated through it
-before the factory is called. Existing call sites keep constructing
-backends/tasks the way they do today; the catalog is consulted at startup
-validation/freeze and in queue_for routing, not forced into every
-construction site in this zero-behavior-change slice.
+PluginCatalog.create()/create_spec() is the single construction seam for
+provider, VAD and task handlers: worker wrappers and queue adapters resolve
+through the composed task catalog (with the same live-registry create_spec
+fallback as providers for entries added after the first-build snapshot), and
+config_model validation runs before any factory is called whenever a spec
+declares one. The catalog is also consulted at startup validation/freeze and
+in queue_for routing.
 """
 
 from __future__ import annotations

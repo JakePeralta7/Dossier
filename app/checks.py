@@ -394,31 +394,27 @@ def validate_backends() -> list[str]:
         from app.composition import (
             PROVIDER_BACKEND_SETTINGS,
             PROVIDER_FAMILIES,
-            VAD_CATALOG_NAME,
             build_catalogs,
-            build_vad_catalog,
             provider_factory_class,
             provider_provenance_errors,
             validate_catalogs,
         )
-        from app.media.vad import VAD_BACKENDS
     except Exception as exc:  # noqa: BLE001 - startup must report, not crash
         return [f"cannot import backend registries: {type(exc).__name__}: {exc}"]
 
     # Label -> provider catalog name -> live registry, derived from the
-    # single PROVIDER_FAMILIES descriptor (no parallel family selection list),
-    # plus the separate VAD registry catalog. The Settings field per catalog
-    # is single-sourced from composition.PROVIDER_BACKEND_SETTINGS.
+    # single PROVIDER_FAMILIES descriptor (no parallel family selection list).
+    # The Settings field per catalog is single-sourced from
+    # composition.PROVIDER_BACKEND_SETTINGS.
     selections: list[tuple[str, str, Registry[str, type]]] = [
         (family.label or family.catalog_name, family.catalog_name, family.registry())
         for family in PROVIDER_FAMILIES
     ]
-    selections.append(("vad", VAD_CATALOG_NAME, VAD_BACKENDS))
 
     errors: list[str] = []
     configured: list[tuple[str, str, str, Registry[str, type]]] = []
     for label, catalog_name, registry in selections:
-        field = PROVIDER_BACKEND_SETTINGS.get(catalog_name, "vad_backend")
+        field = PROVIDER_BACKEND_SETTINGS[catalog_name]
         key = getattr(settings, field)
         if key is None:
             continue
@@ -442,14 +438,12 @@ def validate_backends() -> list[str]:
     catalogs_built = False
     try:
         built = build_catalogs()
-        built[VAD_CATALOG_NAME] = build_vad_catalog()
     except Exception as exc:  # noqa: BLE001 - startup must report, not crash
         errors.append(f"cannot build plugin catalogs: {type(exc).__name__}: {exc}")
     else:
         catalogs_built = True
         for label, catalog_name, key, registry in configured:
-            catalog = built.get(catalog_name)
-            spec = None if catalog is None else catalog.try_get(key)
+            spec = built[catalog_name].try_get(key)
             if spec is None:
                 continue
             for error in provider_provenance_errors(catalog_name, spec):
@@ -489,13 +483,8 @@ def validate_backends() -> list[str]:
 
 def _backend_registries() -> dict[str, Registry[str, type]]:
     from app.composition import PROVIDER_FAMILIES
-    from app.media.vad import VAD_BACKENDS
 
-    registries: dict[str, Registry[str, type]] = {
-        family.catalog_name: family.registry() for family in PROVIDER_FAMILIES
-    }
-    registries["vad backends"] = VAD_BACKENDS
-    return registries
+    return {family.catalog_name: family.registry() for family in PROVIDER_FAMILIES}
 
 
 def freeze_registries() -> None:

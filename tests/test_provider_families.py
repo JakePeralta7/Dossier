@@ -41,6 +41,7 @@ LEGACY_ORDER = (
     "voice-embedders",
     "face-embedders",
     "transcribers",
+    "vad-backends",
 )
 
 
@@ -50,7 +51,7 @@ def migrated_database() -> None:
 
 
 def test_families_are_unique_and_in_legacy_order() -> None:
-    assert len(PROVIDER_FAMILIES) == 6
+    assert len(PROVIDER_FAMILIES) == 7
     names = tuple(family.catalog_name for family in PROVIDER_FAMILIES)
     settings = tuple(family.settings_field for family in PROVIDER_FAMILIES)
 
@@ -72,6 +73,7 @@ def test_registry_getters_are_live() -> None:
     from app.asr.base import TRANSCRIBERS
     from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
     from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
+    from app.media.vad import VAD_BACKENDS
 
     expected = {
         "face-detectors": FACE_DETECTORS,
@@ -80,6 +82,7 @@ def test_registry_getters_are_live() -> None:
         "voice-embedders": VOICE_EMBEDDERS,
         "face-embedders": FACE_EMBEDDERS,
         "transcribers": TRANSCRIBERS,
+        "vad-backends": VAD_BACKENDS,
     }
     for family in PROVIDER_FAMILIES:
         assert _provider_registry(family.catalog_name) is expected[family.catalog_name]
@@ -154,11 +157,11 @@ def test_composition_source_has_one_family_tuple_and_no_parallel_tables() -> Non
     assert "provider_specs" not in assigned_names
     assert "registries" not in assigned_names
 
-    assert len(_provider_family_calls(tree)) == 6
+    assert len(_provider_family_calls(tree)) == 7
     family_tuples = [
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.Tuple) and len(_provider_family_calls(node)) == 6
+        if isinstance(node, ast.Tuple) and len(_provider_family_calls(node)) == 7
     ]
     assert len(family_tuples) == 1
 

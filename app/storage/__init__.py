@@ -13,7 +13,6 @@ error messages; no secret files are read at use time.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
@@ -24,7 +23,6 @@ import anyio
 from pydantic import SecretStr
 
 from app.core.exceptions import StorageError
-from app.core.registry import Registry
 from app.storage.base import (
     MultipartUploadEntry,
     ObjectEntry,
@@ -40,44 +38,6 @@ from app.storage.s3 import S3ObjectStore
 
 if TYPE_CHECKING:
     from app.config import Settings
-
-
-#: The only first-party object-store adapter today; a selector setting may
-#: point at another registered spec later without editing the storage roots.
-DEFAULT_STORAGE_BACKEND = "s3"
-
-
-@dataclass(frozen=True, slots=True)
-class StorageBackendSpec:
-    """Named selection spec for one ObjectStore adapter factory.
-
-    Registered in :data:`STORAGE_BACKENDS` beside the ``ObjectStore`` protocol.
-    Only the real S3 adapter is registered (no invented adapters); tests and
-    future adapters can thaw-add a spec without touching root dispatch.
-    """
-
-    name: str
-    label: str
-    description: str
-    builder: Callable[[Settings], ObjectStore]
-
-    def __post_init__(self) -> None:
-        if not self.name:
-            raise ValueError("storage backend spec name must be non-empty")
-        if not self.label:
-            raise ValueError(f"storage backend {self.name!r} label must be non-empty")
-
-    def build(self, config: Settings) -> ObjectStore:
-        return self.builder(config)
-
-
-STORAGE_BACKENDS: Registry[str, StorageBackendSpec] = Registry("storage backends")
-
-
-def build_object_store(name: str, config: Settings) -> ObjectStore:
-    """Build the named storage backend spec for ``config``."""
-
-    return STORAGE_BACKENDS.get(name).build(config)
 
 
 @dataclass(frozen=True)
@@ -193,7 +153,7 @@ def create_s3_object_store(
     )
 
 
-def _build_s3_store(config: Settings) -> ObjectStore:
+def _s3_store(config: Settings) -> ObjectStore:
     """The one bucket adapter for ``config`` via the live resolver (S3-only)."""
 
     resolved = resolve_s3_config(config)
@@ -215,23 +175,6 @@ def _build_s3_store(config: Settings) -> ObjectStore:
             resolved.secret_key.get_secret_value() if resolved.secret_key is not None else None
         ),
     )
-
-
-STORAGE_BACKENDS.add(
-    DEFAULT_STORAGE_BACKEND,
-    StorageBackendSpec(
-        name=DEFAULT_STORAGE_BACKEND,
-        label="S3-compatible object storage",
-        description="Shared S3 bucket adapter resolved from PostgreSQL settings.",
-        builder=_build_s3_store,
-    ),
-)
-
-
-def _s3_store(config: Settings) -> ObjectStore:
-    """Construct through the named storage backend selection spec."""
-
-    return build_object_store(DEFAULT_STORAGE_BACKEND, config)
 
 
 def object_store_for_resources(config: Settings) -> ObjectStore:
@@ -325,7 +268,6 @@ async def put_stream_file(store: ObjectStore, key: str, path: Path) -> PutResult
 
 __all__ = [
     "CacheRequest",
-    "DEFAULT_STORAGE_BACKEND",
     "MultipartUploadEntry",
     "ObjectEntry",
     "ObjectHead",
@@ -333,12 +275,9 @@ __all__ = [
     "PutResult",
     "ResolvedS3Config",
     "S3ObjectStore",
-    "STORAGE_BACKENDS",
-    "StorageBackendSpec",
     "StorageCapabilities",
     "StreamedObject",
     "WorkingSetCache",
-    "build_object_store",
     "create_s3_object_store",
     "datasets_store",
     "exports_store",

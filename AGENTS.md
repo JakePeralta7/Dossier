@@ -80,7 +80,6 @@ uv run lint-imports
 uv run python tools/export_openapi.py --check
 uv run python tools/export_public_api.py --check
 uv run python tools/export_openapi.py --check-types
-uv run python tools/export_job_kinds.py --check
 # OpenAPI breaking-change gate (same digest-pinned image as CI): extract the
 # base spec for the ref you are comparing against, then run oasdiff and delete it.
 git show origin/main:web/src/api/openapi.json > base-openapi.json
@@ -152,9 +151,10 @@ CI-only jobs (no pinned local equivalent): `osv` (the SHA-pinned
   `ErrorOut` validation test.
 - Backend catalog metadata is read-only at `GET /api/catalog`, projected from
   the composition `PluginCatalog` specs and registries. `web/src/core/jobKinds.generated.ts`
-  is generated from the task catalog by `uv run python tools/export_job_kinds.py`
-  (freshness pinned in the backend tests); presentation labels/icons remain in
-  `web/src/core/jobKinds.tsx`.
+  is generated from the task catalog by `uv run python tools/export_job_kinds.py`;
+  README/AGENTS CI gates do not run the CLI directly, the backend test suite pins
+  freshness in `tests/test_catalog_unification.py` (run the tool after changing
+  registered tasks). Presentation labels/icons remain in `web/src/core/jobKinds.tsx`.
 - Never hand-edit generated code; regenerate with the documented tool and
   keep CI freshness gates green. Keep docs links repo-relative/portable (no
   absolute host paths) and files UTF-8 without BOM/LF.

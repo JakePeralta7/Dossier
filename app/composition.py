@@ -53,6 +53,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.core.plugin_names import VAD_CATALOG_NAME, VAD_SETTINGS_FIELD
 from app.core.plugin_registry import (
     PluginCatalog,
     PluginSpec,
@@ -73,13 +74,14 @@ __all__ = [
     "VOICE_EMBEDDER_FRONTENDS",
     "build_catalogs",
     "build_transcriber",
-    "build_vad_catalog",
     "catalog_keys",
     "catalogs",
     "create_asd_scorer",
     "create_diarizer",
     "create_face_detector",
     "create_face_embedder",
+    "create_task",
+    "create_task_spec",
     "create_vad_backend",
     "create_voice_embedder",
     "freeze_catalogs",
@@ -91,16 +93,11 @@ __all__ = [
     "settings_options_for",
     "task_catalog",
     "validate_catalogs",
-    "vad_catalog",
 ]
 
 logger = logging.getLogger(__name__)
 
 _EMBEDDER_KINDS: frozenset[str] = frozenset({"voice", "face"})
-
-#: Separate plugin catalog for the VAD backend registry (not a settings-driven
-#: ProviderFamily entry: VAD has no provider in PROVIDER_FAMILIES order).
-VAD_CATALOG_NAME = "vad-backends"
 
 RegistryGetter = Callable[[], Any]
 FactoryBuilder = Callable[[Any, str], Callable[..., Any]]
@@ -201,7 +198,6 @@ _PROVIDER_CLASS_ATTR = "__provider_registry_factory__"
 
 _catalogs: dict[str, PluginCatalog] = {}
 _built = False
-_vad_catalog: PluginCatalog | None = None
 
 
 def _embedding_dimensions() -> tuple[int | None, int | None]:
@@ -229,6 +225,79 @@ def _task_device_policy(kind: str, unconditional: frozenset[str]) -> str | None:
     if kind in unconditional:
         return "unconditional"
     return None
+
+
+def _task_plugin_spec(kind: str, task_spec: Any) -> PluginSpec:
+    """Derive one task catalog spec from the live TaskSpec and job tables."""
+
+    from app.services.jobs_validation import (
+        _DEVICE_KINDS,
+        _UNCONDITIONAL_DEVICE_KINDS,
+        ANALYSIS_STAGES,
+        RERUN_SUCCEEDED_KINDS,
+    )
+
+    stage_best_effort: dict[str, bool] = {
+        stage_kind: best_effort for stage_kind, best_effort, _end in ANALYSIS_STAGES
+    }
+    stage_kinds = frozenset(stage_best_effort)
+    best_effort_kinds = frozenset(
+        stage_kind for stage_kind, best in stage_best_effort.items() if best
+    )
+    device_field = _DEVICE_KINDS.get(kind)
+    settings_fields: tuple[str, ...] = ()
+    if device_field is not None:
+        settings_fields = (device_field,)
+    if kind == "transcribe" and "asr_backend" not in settings_fields:
+        settings_fields = (*settings_fields, "asr_backend")
+    capabilities: list[str] = []
+    if kind in RERUN_SUCCEEDED_KINDS:
+        capabilities.append("rerun_succeeded")
+    if kind in stage_kinds:
+        capabilities.append("analysis_stage")
+    if kind in best_effort_kinds:
+        capabilities.append("best_effort")
+    if device_field is not None:
+        capabilities.append("device_routed")
+    if kind in _UNCONDITIONAL_DEVICE_KINDS:
+        capabilities.append("unconditional_device")
+    if kind == "transcribe":
+        capabilities.append("transcribe_cuda")
+    backend_setting = device_field
+    if kind == "transcribe":
+        backend_setting = "asr_backend"
+    device_policy = _task_device_policy(kind, _UNCONDITIONAL_DEVICE_KINDS)
+    if device_policy is None and device_field is not None:
+        device_policy = "route_by_device"
+    failure = "fail_fast"
+    if kind in best_effort_kinds:
+        failure = "best_effort_in_chain"
+    elif kind in stage_kinds:
+        failure = "fatal_in_chain"
+    purpose = _EXPORTER_PURPOSES.get(kind)
+    return PluginSpec(
+        key=kind,
+        category=_task_category(kind, stage_kinds),
+        factory=task_spec.func,
+        capabilities=tuple(capabilities),
+        settings_fields=settings_fields,
+        resources=ResourcePolicy(
+            queue=task_spec.queue,
+            timeout_s=task_spec.timeout_s,
+            keep_result_s=task_spec.keep_result_s,
+            device_setting=device_field,
+            device_policy=device_policy,
+        ),
+        retry=RetryPolicy(max_tries=task_spec.max_tries, redrive="operator"),
+        idempotency=("rerun_succeeded" if kind in RERUN_SUCCEEDED_KINDS else "succeeded_is_final"),
+        failure=failure,
+        purpose=purpose,
+        requires_cleared=purpose is not None,
+        provenance=Provenance(
+            fingerprint_version="1",
+            backend_setting=backend_setting,
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -325,15 +394,24 @@ def _transcriber_factory(kind: Any) -> Callable[..., Any]:
 def _vad_factory(kind: Any) -> Callable[..., Any]:
     """Adapt a registered VAD backend class/function to the catalog factory.
 
-    Classes are instantiated per call; a callable backend function is returned
+    Classes are instantiated per call with the resolved/injected ``config``
+    when their constructor accepts it; callable backend functions are returned
     as-is and invoked by ``app.media.vad.speech_intervals``.
     """
 
     def factory(*, config: Settings | None = None) -> Any:
-        del config
-        if isinstance(kind, type):
+        if not isinstance(kind, type):
+            return kind
+        import inspect
+
+        try:
+            parameters = inspect.signature(kind).parameters
+        except TypeError, ValueError:
             return kind()
-        return kind
+        accepts_config = "config" in parameters or any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
+        )
+        return kind(config=config) if accepts_config else kind()
 
     return _tag_provider_factory(factory, kind)
 
@@ -379,6 +457,12 @@ def _transcriber_registry() -> Any:
     from app.asr.base import TRANSCRIBERS
 
     return TRANSCRIBERS
+
+
+def _vad_registry() -> Any:
+    from app.media.vad import VAD_BACKENDS
+
+    return VAD_BACKENDS
 
 
 def _kind_only_builder(
@@ -454,6 +538,15 @@ PROVIDER_FAMILIES: tuple[ProviderFamily, ...] = (
         factory_builder=_kind_only_builder(_transcriber_factory),
         label="asr",
     ),
+    ProviderFamily(
+        catalog_name=VAD_CATALOG_NAME,
+        settings_field=VAD_SETTINGS_FIELD,
+        category="analyser",
+        capability="voice_activity_detection",
+        registry=_vad_registry,
+        factory_builder=_kind_only_builder(_vad_factory),
+        label="vad",
+    ),
 )
 
 _FAMILIES_BY_NAME: dict[str, ProviderFamily] = _families_by_name(PROVIDER_FAMILIES)
@@ -515,31 +608,13 @@ def _provider_plugin_spec(
     )
 
 
-def _vad_plugin_spec(key: str, kind: Any) -> PluginSpec:
-    """Derive one VAD catalog spec from the live VAD registry entry."""
-
-    return PluginSpec(
-        key=key,
-        category="analyser",
-        factory=_vad_factory(kind),
-        capabilities=("voice_activity_detection",),
-        settings_fields=("vad_backend",),
-        idempotency="stateless",
-        provenance=Provenance(backend_setting="vad_backend"),
-    )
-
-
 def catalog_keys(catalog_name: str) -> tuple[str, ...] | None:
     """Read-only registry keys for a catalog (selector metadata projection)."""
 
     family = _FAMILIES_BY_NAME.get(catalog_name)
-    if family is not None:
-        return tuple(key for key, _kind in family.registry().items())
-    if catalog_name == VAD_CATALOG_NAME:
-        from app.media.vad import VAD_BACKENDS
-
-        return tuple(key for key, _kind in VAD_BACKENDS.items())
-    return None
+    if family is None:
+        return None
+    return tuple(key for key, _kind in family.registry().items())
 
 
 def settings_options_for(field_name: str) -> tuple[str, ...] | None:
@@ -552,8 +627,6 @@ def settings_options_for(field_name: str) -> tuple[str, ...] | None:
     for family in PROVIDER_FAMILIES:
         if family.settings_field == field_name:
             return catalog_keys(family.catalog_name)
-    if field_name == "vad_backend":
-        return catalog_keys(VAD_CATALOG_NAME)
     return None
 
 
@@ -617,26 +690,6 @@ def provider_provenance_errors(catalog_name: str, spec: PluginSpec) -> list[str]
     errors: list[str] = []
     family = _FAMILIES_BY_NAME.get(catalog_name)
     if family is None:
-        if catalog_name != VAD_CATALOG_NAME:
-            return errors
-        expected = "vad_backend"
-        if spec.provenance.backend_setting != expected:
-            errors.append(
-                f"{catalog_name} entry {spec.key!r} backend_setting "
-                f"{spec.provenance.backend_setting!r} is not {expected!r}"
-            )
-        if expected not in spec.settings_fields:
-            errors.append(f"{catalog_name} entry {spec.key!r} settings_fields omit {expected!r}")
-        if spec.provenance.output_dimension is not None:
-            errors.append(
-                f"{catalog_name} entry {spec.key!r} unexpectedly declares "
-                f"output_dimension {spec.provenance.output_dimension!r}"
-            )
-        if spec.provenance.frontend is not None:
-            errors.append(
-                f"{catalog_name} entry {spec.key!r} unexpectedly declares "
-                f"frontend {spec.provenance.frontend!r}"
-            )
         return errors
     expected_setting = family.settings_field
     if spec.provenance.backend_setting != expected_setting:
@@ -791,40 +844,40 @@ def build_transcriber(
     return catalog.create_spec(spec, artifacts, device=device)
 
 
-def build_vad_catalog() -> PluginCatalog:
-    """Build (first-use idempotent) the VAD backend spec catalog."""
-
-    global _vad_catalog
-    if _vad_catalog is not None:
-        return _vad_catalog
-    from app.media.vad import VAD_BACKENDS
-
-    catalog = PluginCatalog(VAD_CATALOG_NAME)
-    for key, kind in VAD_BACKENDS.items():
-        catalog.add(_vad_plugin_spec(key, kind))
-    _vad_catalog = catalog
-    return catalog
-
-
-def vad_catalog() -> PluginCatalog:
-    """The composed VAD backend catalog."""
-
-    return build_vad_catalog()
-
-
 def create_vad_backend(name: str | None = None, config: Settings | None = None) -> Any:
     """Construct the configured (or named) VAD backend through its catalog."""
 
     cfg = _resolved_settings(config)
-    backend_name = name if name is not None else cfg.vad_backend
-    catalog = build_vad_catalog()
-    if catalog.try_get(backend_name) is not None:
-        return catalog.create(backend_name, config=config)
-    from app.media.vad import VAD_BACKENDS
+    family = _FAMILIES_BY_NAME[VAD_CATALOG_NAME]
+    backend_name = name if name is not None else getattr(cfg, family.settings_field)
+    return _create_provider(family, backend_name, config=config)
 
-    kind = VAD_BACKENDS.get(backend_name)
-    spec = _vad_plugin_spec(backend_name, kind)
-    return catalog.create_spec(spec, config=config)
+
+def create_task(kind: str, *args: Any, **kwargs: Any) -> Any:
+    """Invoke one registered task handler through the composed task catalog.
+
+    The catalog is a first-build-wins snapshot; a task registered afterwards
+    (tests/plugins) derives its spec on demand and still runs through
+    :meth:`PluginCatalog.create_spec` with the same compatibility fallback as
+    providers.
+    """
+
+    import app.queue.tasks  # noqa: F401  (populate TASK_REGISTRY)
+    from app.queue.registry import TASK_REGISTRY
+
+    catalog = get_catalog("tasks")
+    if catalog.try_get(kind) is not None:
+        return catalog.create(kind, *args, **kwargs)
+    spec = _task_plugin_spec(kind, TASK_REGISTRY.get(kind))
+    return catalog.create_spec(spec, *args, **kwargs)
+
+
+def create_task_spec(kind: str, task_spec: Any, *args: Any, **kwargs: Any) -> Any:
+    """Invoke an explicit TaskSpec through the task PluginCatalog seam."""
+
+    catalog = get_catalog("tasks")
+    spec = _task_plugin_spec(kind, task_spec)
+    return catalog.create_spec(spec, *args, **kwargs)
 
 
 def build_catalogs() -> dict[str, PluginCatalog]:
@@ -836,81 +889,12 @@ def build_catalogs() -> dict[str, PluginCatalog]:
 
     import app.queue.tasks  # noqa: F401  (populate TASK_REGISTRY)
     from app.queue.registry import TASK_REGISTRY
-    from app.services.jobs_validation import (
-        _DEVICE_KINDS,
-        _UNCONDITIONAL_DEVICE_KINDS,
-        ANALYSIS_STAGES,
-        RERUN_SUCCEEDED_KINDS,
-    )
-
-    stage_best_effort: dict[str, bool] = {
-        kind: best_effort for kind, best_effort, _end in ANALYSIS_STAGES
-    }
-    stage_kinds = frozenset(stage_best_effort)
-    best_effort_kinds = frozenset(k for k, best in stage_best_effort.items() if best)
 
     built: dict[str, PluginCatalog] = {name: PluginCatalog(name) for name in _CATALOG_NAMES}
 
     task_catalog = built["tasks"]
     for kind, task_spec in TASK_REGISTRY.items():
-        device_field = _DEVICE_KINDS.get(kind)
-        settings_fields: tuple[str, ...] = ()
-        if device_field is not None:
-            settings_fields = (device_field,)
-        if kind == "transcribe" and "asr_backend" not in settings_fields:
-            settings_fields = (*settings_fields, "asr_backend")
-        capabilities: list[str] = []
-        if kind in RERUN_SUCCEEDED_KINDS:
-            capabilities.append("rerun_succeeded")
-        if kind in stage_kinds:
-            capabilities.append("analysis_stage")
-        if kind in best_effort_kinds:
-            capabilities.append("best_effort")
-        if device_field is not None:
-            capabilities.append("device_routed")
-        if kind in _UNCONDITIONAL_DEVICE_KINDS:
-            capabilities.append("unconditional_device")
-        if kind == "transcribe":
-            capabilities.append("transcribe_cuda")
-        backend_setting = device_field
-        if kind == "transcribe":
-            backend_setting = "asr_backend"
-        device_policy = _task_device_policy(kind, _UNCONDITIONAL_DEVICE_KINDS)
-        if device_policy is None and device_field is not None:
-            device_policy = "route_by_device"
-        failure = "fail_fast"
-        if kind in best_effort_kinds:
-            failure = "best_effort_in_chain"
-        elif kind in stage_kinds:
-            failure = "fatal_in_chain"
-        purpose = _EXPORTER_PURPOSES.get(kind)
-        task_catalog.add(
-            PluginSpec(
-                key=kind,
-                category=_task_category(kind, stage_kinds),
-                factory=task_spec.func,
-                capabilities=tuple(capabilities),
-                settings_fields=settings_fields,
-                resources=ResourcePolicy(
-                    queue=task_spec.queue,
-                    timeout_s=task_spec.timeout_s,
-                    keep_result_s=task_spec.keep_result_s,
-                    device_setting=device_field,
-                    device_policy=device_policy,
-                ),
-                retry=RetryPolicy(max_tries=task_spec.max_tries, redrive="operator"),
-                idempotency=(
-                    "rerun_succeeded" if kind in RERUN_SUCCEEDED_KINDS else "succeeded_is_final"
-                ),
-                failure=failure,
-                purpose=purpose,
-                requires_cleared=purpose is not None,
-                provenance=Provenance(
-                    fingerprint_version="1",
-                    backend_setting=backend_setting,
-                ),
-            )
-        )
+        task_catalog.add(_task_plugin_spec(kind, task_spec))
 
     voice_dim, face_dim = _embedding_dimensions()
     for family in PROVIDER_FAMILIES:
@@ -947,17 +931,14 @@ def reset_catalogs() -> None:
     the derived catalog snapshot (and its frozen state) is dropped.
     """
 
-    global _built, _vad_catalog
+    global _built
     _catalogs.clear()
-    _vad_catalog = None
     _built = False
 
 
 def get_catalog(name: str) -> PluginCatalog:
     """One composed catalog by name (builds on first use)."""
 
-    if name == VAD_CATALOG_NAME:
-        return build_vad_catalog()
     return build_catalogs()[name]
 
 
@@ -985,7 +966,6 @@ def freeze_catalogs() -> dict[str, PluginCatalog]:
     built = build_catalogs()
     for catalog in built.values():
         catalog.freeze()
-    build_vad_catalog().freeze()
     return built
 
 
@@ -1068,15 +1048,4 @@ def validate_catalogs() -> list[str]:
             elif provider_factory_class(spec.factory) is not factory:
                 errors.append(f"{name} entry {key!r} catalog factory differs from registry")
             errors.extend(provider_provenance_errors(name, spec))
-
-    from app.media.vad import VAD_BACKENDS
-
-    vad = build_vad_catalog()
-    for key, spec in vad.items():
-        factory = VAD_BACKENDS.try_get(key)
-        if factory is None:
-            errors.append(f"{VAD_CATALOG_NAME} entry {key!r} in plugin catalog but not registry")
-        elif provider_factory_class(spec.factory) is not factory:
-            errors.append(f"{VAD_CATALOG_NAME} entry {key!r} catalog factory differs from registry")
-        errors.extend(provider_provenance_errors(VAD_CATALOG_NAME, spec))
     return errors

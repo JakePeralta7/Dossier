@@ -234,7 +234,7 @@ export interface paths {
         };
         /**
          * Get Catalog Metadata
-         * @description Return read-only task/provider/storage catalog metadata (secret-free).
+         * @description Return read-only task/provider catalog metadata (secret-free).
          */
         get: operations["get_catalog_metadata_api_catalog_get"];
         put?: never;
@@ -3340,8 +3340,6 @@ export interface components {
             tasks: components["schemas"]["CatalogTaskOut"][];
             /** Providers */
             providers: components["schemas"]["CatalogProviderOut"][];
-            /** Storage Backends */
-            storage_backends: components["schemas"]["CatalogStorageBackendOut"][];
         };
         /**
          * CatalogProviderOut
@@ -3360,18 +3358,6 @@ export interface components {
             capability: string;
             /** Entries */
             entries: components["schemas"]["CatalogEntryOut"][];
-        };
-        /**
-         * CatalogStorageBackendOut
-         * @description One named storage-backend selection spec (no builder/secrets).
-         */
-        CatalogStorageBackendOut: {
-            /** Name */
-            name: string;
-            /** Label */
-            label: string;
-            /** Description */
-            description: string;
         };
         /**
          * CatalogTaskOut
