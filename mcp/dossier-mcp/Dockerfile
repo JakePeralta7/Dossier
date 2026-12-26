@@ -8,7 +8,7 @@
 # pinned by docker/api.Dockerfile in this repository (python:3.14-slim) and by
 # the Dispatch MCP Dockerfile (uv). Never replace a digest with a floating tag.
 
-FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS builder
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS builder
 # Mirror the monorepo layout: the path dependency is ../../clients/python
 # relative to mcp/dossier-mcp.
 WORKDIR /repo/mcp/dossier-mcp
@@ -32,7 +32,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --no-deps --target=/install .
 
 
-FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 LABEL org.opencontainers.image.title="dossier-mcp" \
       org.opencontainers.image.description="MCP server (stdio) for the Dossier REST API." \
       org.opencontainers.image.licenses="MIT"
