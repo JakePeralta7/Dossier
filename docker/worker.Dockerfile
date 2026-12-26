@@ -1,4 +1,4 @@
-FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS base
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 # CUDA 12 runtime libraries for onnxruntime-gpu (pip nvidia-* wheels);
 # the ASD CUDA provider dlopens these at session creation.
