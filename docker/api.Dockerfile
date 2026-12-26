@@ -1,4 +1,4 @@
-FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS web-builder
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS web-builder
 # The pnpm pin must match packageManager in web/package.json.
 RUN npm i -g pnpm@12.21.0
 WORKDIR /web
@@ -34,7 +34,7 @@ RUN unzip -q /tmp/web.zip -d /tmp/extract \
     && gzip -9 -k /tmp/web-assets/filmcraft_web_bg.wasm /tmp/web-assets/filmcraft_web.js /tmp/web-assets/index.html \
     && rm -rf /tmp/web.zip /tmp/extract
 
-FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS base
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends libgl1 \
     && rm -rf /var/lib/apt/lists/*
