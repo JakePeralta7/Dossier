@@ -15,12 +15,10 @@ import {
 } from "@ui";
 import { type FormEvent, useState } from "react";
 import { api } from "../api/client";
+import { errorText } from "../api/errors";
+import { formatDateTime } from "../api/format";
 import { QUERY_KEYS } from "../api/query-keys";
 import type { ApiToken, ApiTokenCreated, ApiTokenInput } from "../api/types";
-
-function errorText(err: unknown, fallback: string): string {
-  return err instanceof Error ? err.message : fallback;
-}
 
 const EXPIRY_DEFAULT_DAYS = 90;
 const EXPIRY_MAX_DAYS = 365;
@@ -32,8 +30,7 @@ function expiryIso(days: number): string {
 
 function formatTimestamp(value: string | null | undefined): string {
   if (!value) return "Never";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return formatDateTime(value) ?? value;
 }
 
 function scopeVariant(token: ApiToken): "warning" | "info" {

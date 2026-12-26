@@ -36,8 +36,8 @@ _T0 = datetime(2026, 1, 1, 9, 0, tzinfo=UTC)
 
 
 @pytest.fixture
-def api_overrides(uow: UnitOfWork) -> dict[Any, Any]:
-    return {get_match_service: lambda: MatchService(uow, store=FakeObjectStore())}
+def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any]:
+    return {get_match_service: lambda: MatchService(uow, store=fake_store)}
 
 
 async def _person(

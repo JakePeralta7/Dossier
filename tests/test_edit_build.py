@@ -63,10 +63,9 @@ from app.services.paths import (
     manifest_key,
     workspace_prefix_for,
 )
-from app.storage.base import StorageCapabilities
 from app.storage.cache import WorkingSetCache
 from tests.factories import EpisodeFactory, ShowFactory
-from tests.fakes import FakeObjectStore
+from tests.fakes import FakeObjectStore, PresignableStore
 from tests.filmcraft_fakes import FakeRunner
 
 WORKSPACE = "episodes/ep-one"
@@ -75,32 +74,6 @@ PERSON_A = UUID("01a251e0-0000-7000-8000-000000000001")
 PERSON_B = UUID("01a251e0-0000-7000-8000-000000000002")
 
 SEQUENCE = SequenceSettings(name="Rough cut", width=640, height=360, fps=25.0, sample_rate=48_000)
-
-
-class PresignableStore(FakeObjectStore):
-    """Fake store that can mint presigned GET URLs (records every mint)."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.presigned_calls: list[tuple[str, int]] = []
-
-    @property
-    def capabilities(self) -> StorageCapabilities:
-        return StorageCapabilities(
-            conditional_put=True,
-            multipart=True,
-            server_side_copy=True,
-            range_get=True,
-            listing=True,
-            presigned_get=True,
-        )
-
-    async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
-        self.presigned_calls.append((key, expires_s))
-        return (
-            f"https://store.example.test/{key}"
-            f"?X-Amz-Signature=TESTSIGNATURE&X-Amz-Expires={expires_s}"
-        )
 
 
 def rough_plan(*, fps: float = 25.0) -> RoughCutPlan:
@@ -376,11 +349,6 @@ def resources_dir(tmp_path: Path) -> Path:
 @pytest.fixture
 def runner() -> FakeRunner:
     return FakeRunner()
-
-
-@pytest.fixture
-def fake_store() -> FakeObjectStore:
-    return FakeObjectStore()
 
 
 @pytest.fixture

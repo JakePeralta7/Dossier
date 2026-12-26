@@ -160,11 +160,6 @@ def _connect(seed: Path) -> sqlite3.Connection:
     return connection
 
 
-@pytest.fixture
-def fake_store() -> FakeObjectStore:
-    return FakeObjectStore()
-
-
 def _materialize_tree(store: FakeObjectStore, show: Show, manifest: Any, dest: Path) -> Path:
     """Download the published generation tree to ``dest`` for assertions."""
 

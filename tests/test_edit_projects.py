@@ -97,11 +97,6 @@ def datasets_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def fake_store() -> FakeObjectStore:
-    return FakeObjectStore()
-
-
-@pytest.fixture
 def service(uow: UnitOfWork, datasets_dir: Path, fake_store: FakeObjectStore) -> EditProjectService:
     return EditProjectService(uow, store=fake_store)
 

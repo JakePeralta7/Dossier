@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge } from "@ui";
 import { useState } from "react";
 import { api } from "../../api/client";
+import { errorText } from "../../api/errors";
 import { QUERY_KEYS } from "../../api/query-keys";
 import type { UnattributedTurn } from "../../api/types";
 
@@ -62,7 +63,7 @@ export function UnattributedTurnsSection({
       await assignMut.mutateAsync({ turnId, personId });
       load();
     } catch (err) {
-      setAssignError(err instanceof Error ? err.message : "Could not assign this turn.");
+      setAssignError(errorText(err, "Could not assign this turn."));
     } finally {
       setAssigningTurnId(null);
     }
@@ -74,7 +75,7 @@ export function UnattributedTurnsSection({
       await rerunMut.mutateAsync();
       load();
     } catch (err) {
-      setAssignError(err instanceof Error ? err.message : "Could not re-run resolution.");
+      setAssignError(errorText(err, "Could not re-run resolution."));
     }
   };
 

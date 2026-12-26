@@ -3,6 +3,7 @@ import { Button, Card, CardBody, CardHeader, cn, EmptyState, Loading } from "@ui
 import { ChevronDown, ChevronRight, Download } from "lucide-react";
 import { useState } from "react";
 import { ApiError, api } from "../../api/client";
+import { errorText } from "../../api/errors";
 import { formatTimestamp, speakerLabel } from "../../api/format";
 import { QUERY_KEYS } from "../../api/query-keys";
 import type { Transcript } from "../../api/types";
@@ -46,9 +47,7 @@ export function TranscriptPanel({ episodeId, onSeek, onRunTranscription }: Trans
   const missing = transcriptQuery.error instanceof ApiError && transcriptQuery.error.status === 404;
   const error =
     transcriptQuery.error && !missing
-      ? transcriptQuery.error instanceof Error
-        ? transcriptQuery.error.message
-        : "Could not load the transcript."
+      ? errorText(transcriptQuery.error, "Could not load the transcript.")
       : null;
   const showSpinner = useDelayedLoading(loading);
 

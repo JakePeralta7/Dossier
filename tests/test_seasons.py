@@ -20,10 +20,10 @@ from tests.fakes import FakeObjectStore
 
 
 @pytest.fixture
-def api_overrides(uow: UnitOfWork) -> dict[Any, Any]:
+def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any]:
     # Uploads construct an IngestService eagerly; the fake store keeps the
     # season-validation failure ahead of any real object-store wiring.
-    return {get_episode_service: lambda: EpisodeService(uow, store=FakeObjectStore())}
+    return {get_episode_service: lambda: EpisodeService(uow, store=fake_store)}
 
 
 async def _show(client: AsyncClient, name: str = "Season Show") -> dict[str, object]:

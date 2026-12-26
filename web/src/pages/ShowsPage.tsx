@@ -15,6 +15,7 @@ import { Clapperboard, Plus } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
+import { errorText } from "../api/errors";
 import { QUERY_KEYS } from "../api/query-keys";
 import type { Page, Show } from "../api/types";
 
@@ -52,7 +53,7 @@ export function ShowsPage() {
       setName("");
       setOpen(false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Could not create the show.");
+      setFormError(errorText(err, "Could not create the show."));
     } finally {
       setSaving(false);
     }

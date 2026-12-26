@@ -22,6 +22,7 @@ import { KeyRound, ScanFace, ShieldCheck, ShieldX, UserPlus, Users } from "lucid
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api/client";
+import { errorText } from "../api/errors";
 import { QUERY_KEYS } from "../api/query-keys";
 import type { Page, Person, PersonDetail, Seat } from "../api/types";
 
@@ -99,7 +100,7 @@ function SeatEditor({
     try {
       await onSave(nextCx, nextCy);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save the seat.");
+      setError(errorText(err, "Could not save the seat."));
     } finally {
       setSaving(false);
     }
@@ -303,11 +304,7 @@ export function PeoplePage() {
       setOpen(false);
     } catch (err) {
       setFormError(
-        err instanceof Error
-          ? err.message
-          : editing
-            ? "Could not save the person."
-            : "Could not create the person.",
+        errorText(err, editing ? "Could not save the person." : "Could not create the person."),
       );
     } finally {
       setSaving(false);
@@ -347,7 +344,7 @@ export function PeoplePage() {
         setSelectedId(null);
       }
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : "Could not delete the person.");
+      setDeleteError(errorText(err, "Could not delete the person."));
     } finally {
       setDeleting(false);
     }

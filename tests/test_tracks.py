@@ -72,9 +72,8 @@ from app.services.tracks import (
     _VoiceWindow,
     _window_dbfs,
 )
-from app.storage.base import StorageCapabilities
 from app.storage.cache import WorkingSetCache
-from tests.fakes import FakeObjectStore
+from tests.fakes import FakeObjectStore, PresignableStore
 from tests.media_fixtures import make_bundle, make_video, require_ffmpeg
 from tests.settings_support import apply_settings
 
@@ -97,32 +96,6 @@ class FakeFaceDetector:
             if frame.index == 0:
                 detections.append(_detection(frame, width, height, cx=0.15, score=0.8))
         return detections
-
-
-class PresignableStore(FakeObjectStore):
-    """Fake store that can mint presigned GET URLs (records every mint)."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.presigned_calls: list[tuple[str, int]] = []
-
-    @property
-    def capabilities(self) -> StorageCapabilities:
-        return StorageCapabilities(
-            conditional_put=True,
-            multipart=True,
-            server_side_copy=True,
-            range_get=True,
-            listing=True,
-            presigned_get=True,
-        )
-
-    async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
-        self.presigned_calls.append((key, expires_s))
-        return (
-            f"https://store.example.test/{key}"
-            f"?X-Amz-Signature=TESTSIGNATURE&X-Amz-Expires={expires_s}"
-        )
 
 
 def _detection(frame: Frame, width: int, height: int, *, cx: float, score: float) -> FaceDetection:

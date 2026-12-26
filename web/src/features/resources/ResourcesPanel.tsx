@@ -15,6 +15,7 @@ import {
 import { Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api } from "../../api/client";
+import { errorText } from "../../api/errors";
 import { QUERY_KEYS } from "../../api/query-keys";
 import type { Resource, ResourceKind } from "../../api/types";
 import { ALL_RESOURCE_ACCEPT, inferKind, kindLabel, RESOURCE_KINDS } from "./kinds";
@@ -101,7 +102,7 @@ export function ResourcesPanel({ showId }: { showId: string }) {
       await load();
       setAnnouncement(`Resource “${saved.name}” restored.`);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not restore the resource.");
+      setActionError(errorText(err, "Could not restore the resource."));
     } finally {
       setRestoringId(null);
     }

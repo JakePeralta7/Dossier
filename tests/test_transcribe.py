@@ -43,10 +43,9 @@ from app.services.transcribe import (
     resolve_whisper_path,
     speaker_for,
 )
-from app.storage.base import StorageCapabilities
 from app.storage.cache import WorkingSetCache
 from tests.factories import EpisodeFactory, ShowFactory
-from tests.fakes import FakeObjectStore
+from tests.fakes import FakeObjectStore, PresignableStore
 from tests.settings_support import apply_settings
 
 WORKSPACE = "episodes/ep-one"
@@ -131,32 +130,6 @@ def install_extract(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, Path, d
 
     monkeypatch.setattr(transcribe_module, "extract_wav", fake_extract)
     return calls
-
-
-class PresignableStore(FakeObjectStore):
-    """Fake store that can mint presigned GET URLs (records every mint)."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.presigned_calls: list[tuple[str, int]] = []
-
-    @property
-    def capabilities(self) -> StorageCapabilities:
-        return StorageCapabilities(
-            conditional_put=True,
-            multipart=True,
-            server_side_copy=True,
-            range_get=True,
-            listing=True,
-            presigned_get=True,
-        )
-
-    async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
-        self.presigned_calls.append((key, expires_s))
-        return (
-            f"https://store.example.test/{key}"
-            f"?X-Amz-Signature=TESTSIGNATURE&X-Amz-Expires={expires_s}"
-        )
 
 
 # ------------------------------------------------------------------ seeding

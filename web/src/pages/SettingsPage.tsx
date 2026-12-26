@@ -26,7 +26,7 @@ import { Cog } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
-import { ApiError } from "../api/errors";
+import { ApiError, errorText } from "../api/errors";
 import { QUERY_KEYS } from "../api/query-keys";
 import type {
   OperatorSettings,
@@ -38,7 +38,7 @@ import type {
 import { ApiTokensCard } from "../components/ApiTokensCard";
 import { S3ConnectionForm } from "../components/S3ConnectionForm";
 import { ModelArtifacts } from "./ModelArtifacts";
-import { errorText, settingInputId } from "./settingsShared";
+import { settingInputId } from "./settingsShared";
 
 type DraftValue = string | boolean;
 

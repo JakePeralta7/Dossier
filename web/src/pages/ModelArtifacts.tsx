@@ -2,15 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button } from "@ui";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
+import { errorText } from "../api/errors";
 import { QUERY_KEYS } from "../api/query-keys";
 import type { SetupStatus } from "../api/types";
-import {
-  errorText,
-  MODELS_POLL_MS,
-  ModelsProgress,
-  modelsErrorText,
-  modelsStateOf,
-} from "./settingsShared";
+import { MODELS_POLL_MS, ModelsProgress, modelsErrorText, modelsStateOf } from "./settingsShared";
 
 export function ModelArtifacts({
   status,

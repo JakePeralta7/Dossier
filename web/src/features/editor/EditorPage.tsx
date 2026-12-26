@@ -3,6 +3,7 @@ import { ArrowLeft } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../../api/client";
+import { errorText } from "../../api/errors";
 import { formatBytes, isEpisodeUuid } from "../../api/format";
 import type { EpisodeDetail } from "../../api/types";
 import { type EditorSessionState, useEditorSession } from "./useEditorSession";
@@ -241,7 +242,7 @@ export function EditorPage() {
           : "Export queued — track it in Jobs.",
       );
     } catch (err) {
-      setEditJobNote(err instanceof Error ? err.message : "Could not queue the job.");
+      setEditJobNote(errorText(err, "Could not queue the job."));
     } finally {
       setEditJobBusy(null);
     }

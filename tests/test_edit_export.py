@@ -99,11 +99,6 @@ def runner() -> FakeRunner:
 
 
 @pytest.fixture
-def fake_store() -> FakeObjectStore:
-    return FakeObjectStore()
-
-
-@pytest.fixture
 def service(
     uow: UnitOfWork,
     datasets_dir: Path,

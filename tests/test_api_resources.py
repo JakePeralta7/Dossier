@@ -25,11 +25,6 @@ PRIVATE_REVALIDATE = "private, max-age=0, must-revalidate"
 
 
 @pytest.fixture
-def fake_store() -> FakeObjectStore:
-    return FakeObjectStore()
-
-
-@pytest.fixture
 def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any]:
     return {get_resource_service: lambda: ResourceService(uow, store=fake_store)}
 

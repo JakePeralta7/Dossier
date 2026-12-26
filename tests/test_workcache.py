@@ -52,10 +52,10 @@ from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from app.services.tracks import TrackService, _SourceRef
 from app.services.workcache import pin_sources, presigned_source_url
-from app.storage.base import StorageCapabilities, StreamedObject
+from app.storage.base import StreamedObject
 from app.storage.cache import CacheRequest, WorkingSetCache
 from tests.factories import EpisodeFactory, ShowFactory
-from tests.fakes import CountingStore, FakeObjectStore
+from tests.fakes import CountingStore, FakeObjectStore, PresignableStore
 from tests.filmcraft_fakes import FakeRunner
 from tests.media_fixtures import make_bundle, make_video, require_ffmpeg
 from tests.settings_support import apply_settings
@@ -84,35 +84,6 @@ def sha(data: bytes) -> str:
 
 async def list_keys(store: CountingStore, prefix: str) -> list[str]:
     return sorted([entry.key async for entry in store.list_objects(prefix) if not entry.is_prefix])
-
-
-_PRESIGN_CAPS = StorageCapabilities(
-    conditional_put=True,
-    multipart=True,
-    server_side_copy=True,
-    range_get=True,
-    listing=True,
-    presigned_get=True,
-)
-
-
-class PresignableStore(FakeObjectStore):
-    """Fake store that can mint presigned GET URLs (records every mint)."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.presigned_calls: list[tuple[str, int]] = []
-
-    @property
-    def capabilities(self) -> StorageCapabilities:
-        return _PRESIGN_CAPS
-
-    async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
-        self.presigned_calls.append((key, expires_s))
-        return (
-            f"https://store.example.test/{key}"
-            f"?X-Amz-Signature=TESTSIGNATURE&X-Amz-Expires={expires_s}"
-        )
 
 
 def _source(path: str) -> Source:

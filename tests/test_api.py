@@ -56,11 +56,6 @@ async def _season_id(client: AsyncClient, show_id: object) -> str:
 
 
 @pytest.fixture
-def fake_store() -> FakeObjectStore:
-    return FakeObjectStore()
-
-
-@pytest.fixture
 def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any]:
     return {
         get_match_service: lambda: MatchService(uow, store=fake_store),

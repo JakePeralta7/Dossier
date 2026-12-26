@@ -4,10 +4,19 @@ import {
   errorEnvelopes,
 } from "@jakeperalta7/ui-components/test/errorEnvelopes";
 import { describe, expect, it } from "vitest";
-import { ApiError, errorMessage, operatorMessage } from "./errors";
+import { ApiError, errorMessage, errorText, operatorMessage } from "./errors";
 
 // This file is the keeper for operator wording: downstream tests assert only
 // jargon absence + key verbs, never the exact mapped sentences.
+describe("errorText", () => {
+  it("uses an Error message and falls back for non-Error values", () => {
+    expect(errorText(new Error("boom"), "fallback")).toBe("boom");
+    expect(errorText("boom", "fallback")).toBe("fallback");
+    expect(errorText(null, "fallback")).toBe("fallback");
+    expect(errorText(undefined, "fallback")).toBe("fallback");
+  });
+});
+
 describe("operatorMessage", () => {
   it.each([
     ["analysis/voiceprints.json is missing; run embed_voices first"],

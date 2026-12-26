@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button, CheckboxField, Dialog, Field, Input } from "@ui";
 import { useEffect, useId, useState } from "react";
 import { api } from "../../api/client";
+import { errorText } from "../../api/errors";
 import { formatDuration, formatTimestamp } from "../../api/format";
 import { QUERY_KEYS } from "../../api/query-keys";
 import type { Subject } from "./types";
@@ -78,7 +79,7 @@ export function SplitDialog({ open, episodeId, subject, onOpenChange, onSplit }:
       onSplit(result.cluster);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not split the subject.");
+      setError(errorText(err, "Could not split the subject."));
     } finally {
       setSplitting(false);
     }

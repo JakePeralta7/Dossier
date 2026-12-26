@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../api/client";
+import { errorText } from "../../api/errors";
 
 export interface ShowExport {
   exporting: boolean;
@@ -23,7 +24,7 @@ export function useShowExport(showId: string): ShowExport {
       await exportPensieveMut.mutateAsync();
       setExportNote("Pensieve export queued.");
     } catch (err) {
-      setExportNote(err instanceof Error ? err.message : "Export failed.");
+      setExportNote(errorText(err, "Export failed."));
     } finally {
       setExporting(false);
     }

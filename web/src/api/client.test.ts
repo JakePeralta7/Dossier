@@ -6,6 +6,7 @@ import {
   API_FETCH_TIMEOUT_MS,
   ApiError,
   api,
+  pageQuery,
   parseApiErrorDetail,
   parseEditRevision,
   setUnauthorizedHandler,
@@ -94,6 +95,56 @@ describe("generated response parsers", () => {
     expect(parseApiErrorDetail({ detail: null })).toBe("");
     expect(parseApiErrorDetail("plain text")).toBe("");
     expect(parseApiErrorDetail(null)).toBe("");
+  });
+});
+
+describe("pageQuery", () => {
+  it("encodes the shared limit/offset window in order", () => {
+    expect(pageQuery("/api/shows", { limit: 25, offset: 50 })).toBe(
+      "/api/shows?limit=25&offset=50",
+    );
+    expect(pageQuery(`/api/episodes/${EPISODE_ID}/edit/revisions`, { limit: 3 })).toBe(
+      `/api/episodes/${EPISODE_ID}/edit/revisions?limit=3`,
+    );
+  });
+
+  it("threads paging through the list endpoints", async () => {
+    const seen: string[] = [];
+    server.use(
+      http.get("/api/shows", ({ request }) => {
+        seen.push(new URL(request.url).search);
+        return HttpResponse.json({ items: [], total: 0 });
+      }),
+      http.get("/api/episodes/:id/edit/revisions", ({ request }) => {
+        seen.push(new URL(request.url).search);
+        return HttpResponse.json({ items: [], total: 0 });
+      }),
+    );
+
+    await api.listShows(25, 50);
+    await api.listEditRevisions(EPISODE_ID, 3);
+
+    expect(seen).toEqual(["?limit=25&offset=50", "?limit=3"]);
+  });
+
+  it("advances the offset across listAllTracks pages", async () => {
+    const seen: string[] = [];
+    const tracks = [{ id: "track-1" }, { id: "track-2" }, { id: "track-3" }];
+    server.use(
+      http.get("/api/episodes/:id/tracks", ({ request }) => {
+        const url = new URL(request.url);
+        const limit = Number(url.searchParams.get("limit"));
+        const offset = Number(url.searchParams.get("offset"));
+        seen.push(url.search);
+        return HttpResponse.json({
+          items: tracks.slice(offset, offset + limit),
+          total: tracks.length,
+        });
+      }),
+    );
+
+    await expect(api.listAllTracks(EPISODE_ID, 2)).resolves.toEqual(tracks);
+    expect(seen).toEqual(["?limit=2&offset=0", "?limit=2&offset=2"]);
   });
 });
 

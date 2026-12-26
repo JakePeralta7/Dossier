@@ -19,6 +19,7 @@ import pytest
 import quoin_auth
 
 from app.core import auth
+from app.services import edit_sessions
 from app.services import setup as setup_service
 from app.services.setup import SetupAuthState
 
@@ -87,3 +88,10 @@ def test_host_uses_package_primitives_without_local_reimplementation() -> None:
     assert "token_urlsafe" not in setup_source
     assert "sha256" not in setup_source
     assert setup_service.SETUP_TOKEN_MAX_FAILED_ATTEMPTS == quoin_auth.MAX_SETUP_ATTEMPTS
+
+
+def test_editor_sessions_compare_capability_tokens_with_the_shared_primitive() -> None:
+    source = inspect.getsource(edit_sessions)
+    assert "from quoin_auth import constant_time_equals" in source
+    assert "constant_time_equals(session.token, token)" in source
+    assert "compare_digest" not in source

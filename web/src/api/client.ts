@@ -131,6 +131,19 @@ export function parseApiErrorDetail(value: unknown): string {
   return typeof body.code === "string" ? body.code : "";
 }
 
+/**
+ * Append the shared `limit`/`offset` page window to a documented collection
+ * path, preserving query parameter order and URL encoding.
+ */
+export function pageQuery(
+  path: ApiPath<paths>,
+  { limit, offset }: { limit: number; offset?: number },
+): ApiPath<paths> {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (offset !== undefined) query.set("offset", String(offset));
+  return `${path}?${query.toString()}` as ApiPath<paths>;
+}
+
 const CSRF_INVALID_CODE = "csrf_invalid";
 
 /** True when a 403 is the server's CSRF rejection (code first, wording fallback). */
@@ -415,14 +428,14 @@ export const api = {
     ),
 
   listShows: (limit = 100, offset = 0, signal?: AbortSignal) =>
-    request<Page<Show>>(`/api/shows?limit=${limit}&offset=${offset}`, { signal }),
+    request<Page<Show>>(pageQuery("/api/shows", { limit, offset }), { signal }),
   createShow: (name: string, language = "he") =>
     jsonRequest<Show>("/api/shows", "POST", { name, language }),
   getShow: (showId: string, signal?: AbortSignal) =>
     request<ShowDetail>(`/api/shows/${showId}`, { signal }),
 
   listEpisodes: (showId: string, limit = 100, offset = 0, signal?: AbortSignal) =>
-    request<Page<Episode>>(`/api/shows/${showId}/episodes?limit=${limit}&offset=${offset}`, {
+    request<Page<Episode>>(pageQuery(`/api/shows/${showId}/episodes`, { limit, offset }), {
       signal,
     }),
   listSeasons: (showId: string, signal?: AbortSignal) =>
@@ -470,7 +483,7 @@ export const api = {
   createEditSession: (episodeId: string) =>
     request<EditSession>(`/api/episodes/${episodeId}/edit/session`, { method: "POST" }),
   listEditRevisions: (episodeId: string, limit = 5, signal?: AbortSignal) =>
-    request<Page<EditRevision>>(`/api/episodes/${episodeId}/edit/revisions?limit=${limit}`, {
+    request<Page<EditRevision>>(pageQuery(`/api/episodes/${episodeId}/edit/revisions`, { limit }), {
       signal,
     }),
   // Queues a fresh FilmCraft project build (a new revision on success); this
@@ -490,16 +503,16 @@ export const api = {
     `/api/episodes/${episodeId}/media/${sourceId}`,
 
   listTracks: (episodeId: string, limit = 500, offset = 0, signal?: AbortSignal) =>
-    request<Page<FaceTrack>>(`/api/episodes/${episodeId}/tracks?limit=${limit}&offset=${offset}`, {
+    request<Page<FaceTrack>>(pageQuery(`/api/episodes/${episodeId}/tracks`, { limit, offset }), {
       signal,
     }),
   listTurns: (episodeId: string, limit = 500, offset = 0, signal?: AbortSignal) =>
-    request<Page<SpeakerTurn>>(`/api/episodes/${episodeId}/turns?limit=${limit}&offset=${offset}`, {
+    request<Page<SpeakerTurn>>(pageQuery(`/api/episodes/${episodeId}/turns`, { limit, offset }), {
       signal,
     }),
   listSpeakerAudit: (episodeId: string, limit = 500, offset = 0, signal?: AbortSignal) =>
     request<Page<SpeakerAudit>>(
-      `/api/episodes/${episodeId}/speaker-audit?limit=${limit}&offset=${offset}`,
+      pageQuery(`/api/episodes/${episodeId}/speaker-audit`, { limit, offset }),
       { signal },
     ),
   getEpisodeStats: (episodeId: string, signal?: AbortSignal) =>
@@ -512,7 +525,7 @@ export const api = {
     request<SpeakerResolution>(`/api/episodes/${episodeId}/speaker-resolution`, { method: "POST" }),
   listUnattributedTurns: (episodeId: string, limit = 500, offset = 0, signal?: AbortSignal) =>
     request<Page<UnattributedTurn>>(
-      `/api/episodes/${episodeId}/unattributed-turns?limit=${limit}&offset=${offset}`,
+      pageQuery(`/api/episodes/${episodeId}/unattributed-turns`, { limit, offset }),
       { signal },
     ),
   assignTurnSpeaker: (episodeId: string, turnId: string, personId: string) =>
@@ -530,7 +543,7 @@ export const api = {
     let offset = 0;
     for (;;) {
       const page = await request<Page<FaceTrack>>(
-        `/api/episodes/${episodeId}/tracks?limit=${pageSize}&offset=${offset}`,
+        pageQuery(`/api/episodes/${episodeId}/tracks`, { limit: pageSize, offset }),
         { signal },
       );
       if (offset === 0) total = page.total;
@@ -550,7 +563,7 @@ export const api = {
     let offset = 0;
     for (;;) {
       const page = await request<Page<SpeakerTurn>>(
-        `/api/episodes/${episodeId}/turns?limit=${pageSize}&offset=${offset}`,
+        pageQuery(`/api/episodes/${episodeId}/turns`, { limit: pageSize, offset }),
         { signal },
       );
       if (offset === 0) total = page.total;

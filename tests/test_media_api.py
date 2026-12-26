@@ -22,11 +22,6 @@ from tests.settings_support import apply_settings
 
 
 @pytest.fixture
-def fake_store() -> FakeObjectStore:
-    return FakeObjectStore()
-
-
-@pytest.fixture
 def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any]:
     return {
         get_episode_service: lambda: EpisodeService(uow, store=fake_store),

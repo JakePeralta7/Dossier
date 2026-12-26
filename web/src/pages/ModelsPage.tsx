@@ -21,6 +21,7 @@ import {
 import { Boxes, ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api } from "../api/client";
+import { errorText } from "../api/errors";
 import { isEpisodeUuid } from "../api/format";
 import { QUERY_KEYS } from "../api/query-keys";
 import type { Model, ModelKind, TrainingRunCreate } from "../api/types";
@@ -281,7 +282,7 @@ export function ModelsPage() {
       setKind(result.model.kind);
       await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.models.all() });
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Could not start the run.");
+      setFormError(errorText(err, "Could not start the run."));
     } finally {
       setSubmitting(false);
     }

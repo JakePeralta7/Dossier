@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { type AnalysisJobKind, api } from "../../api/client";
+import { errorText } from "../../api/errors";
 import { QUERY_KEYS } from "../../api/query-keys";
 import type { EpisodeDetail, FaceTrack, Job, Season, Source, SpeakerTurn } from "../../api/types";
 import { useEpisodeJobs } from "../timeline/useEpisodeJobs";
@@ -202,7 +203,7 @@ export function useEpisodePage(id: string): EpisodePageModel {
       await exportMut.mutateAsync();
       await refreshJobs();
     } catch (err) {
-      setExportError(err instanceof Error ? err.message : "Could not start the export.");
+      setExportError(errorText(err, "Could not start the export."));
     } finally {
       setExporting(false);
     }
@@ -217,7 +218,7 @@ export function useEpisodePage(id: string): EpisodePageModel {
       setBuildNote("Edit project build queued.");
       await refreshJobs();
     } catch (err) {
-      setBuildError(err instanceof Error ? err.message : "Could not start the build.");
+      setBuildError(errorText(err, "Could not start the build."));
     } finally {
       setBuildingProject(false);
     }
@@ -267,7 +268,7 @@ export function useEpisodePage(id: string): EpisodePageModel {
         // Ingest is complete; analysis can be started from the panel.
       }
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Re-ingest failed.");
+      setFormError(errorText(err, "Re-ingest failed."));
     } finally {
       setSaving(false);
     }
@@ -295,7 +296,7 @@ export function useEpisodePage(id: string): EpisodePageModel {
       const updated = await assignSeasonMut.mutateAsync(seasonId);
       queryClient.setQueryData<EpisodeDetail>(QUERY_KEYS.episodes.detail(id), updated);
     } catch (err) {
-      setSeasonError(err instanceof Error ? err.message : "Could not update the season.");
+      setSeasonError(errorText(err, "Could not update the season."));
     } finally {
       setMovingSeason(false);
     }
@@ -309,7 +310,7 @@ export function useEpisodePage(id: string): EpisodePageModel {
       await setSourceKindMut.mutateAsync({ sourceId: source.id, kind });
       await load();
     } catch (err) {
-      setSourceKindError(err instanceof Error ? err.message : "Could not update the source role.");
+      setSourceKindError(errorText(err, "Could not update the source role."));
     } finally {
       setSourceKindBusyId(null);
     }
@@ -325,7 +326,7 @@ export function useEpisodePage(id: string): EpisodePageModel {
       setDeleteOpen(false);
       void navigate(`/shows/${showId}`);
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : "Could not delete the episode.");
+      setDeleteError(errorText(err, "Could not delete the episode."));
     } finally {
       setDeleting(false);
     }

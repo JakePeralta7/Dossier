@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import mimetypes
 import re
-import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from uuid import UUID
+
+from quoin_auth import constant_time_equals
 
 from app.config import settings
 from app.core.exceptions import (
@@ -427,9 +428,9 @@ class EditSessionService(BaseService):
         session = self._store.get(episode_id)
         if session is None:
             raise _unauthorized()
-        # Compare as bytes: compare_digest is constant-time and never raises on
-        # a non-ASCII client value the way the str form would.
-        if not secrets.compare_digest(session.token.encode("utf-8"), token.encode("utf-8")):
+        # Shared constant-time text compare: UTF-8 with surrogatepass, so a
+        # non-ASCII client value is refused without raising.
+        if not constant_time_equals(session.token, token):
             raise _unauthorized()
         return session
 

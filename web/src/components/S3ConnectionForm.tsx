@@ -1,5 +1,6 @@
 import { Alert, Button } from "@ui";
 import { useState } from "react";
+import { errorText } from "../api/errors";
 import type { S3ConnectionTest } from "../api/types";
 
 /** The one success wording every S3 connection form shows. */
@@ -48,7 +49,7 @@ export function S3ConnectionForm({ probe, onProbeError, disabled = false }: S3Co
       setResult(await probe());
     } catch (error) {
       if (!onProbeError?.(error)) {
-        setFailure(error instanceof Error ? error.message : "The connection test could not run.");
+        setFailure(errorText(error, "The connection test could not run."));
       }
     } finally {
       setPending(false);

@@ -3,6 +3,7 @@ import { Button, cn, Dialog } from "@ui";
 import { User } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
+import { errorText } from "../../api/errors";
 import { QUERY_KEYS } from "../../api/query-keys";
 import { FaceThumb } from "./FaceThumb";
 import type { Subject } from "./types";
@@ -61,7 +62,7 @@ export function MergeDialog({
       onMerged(target);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not merge the subjects.");
+      setError(errorText(err, "Could not merge the subjects."));
     } finally {
       setMerging(false);
     }

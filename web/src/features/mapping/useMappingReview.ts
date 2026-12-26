@@ -7,6 +7,7 @@ import {
   type FaceClusterAssignInput,
   type MatchUpsertInput,
 } from "../../api/client";
+import { errorText } from "../../api/errors";
 import { QUERY_KEYS } from "../../api/query-keys";
 import type { FaceCluster, Job, Voiceprint } from "../../api/types";
 import {
@@ -156,7 +157,7 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
       await refreshJobs();
       announce("Label export started.");
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not start the export.";
+      const message = errorText(err, "Could not start the export.");
       setExportError(message);
       announce(`Export failed: ${message}`);
     } finally {
@@ -221,7 +222,7 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
       await load({ after: cluster, preserveDrafts: true, quiet: true });
       announce(`${name} stamped.`);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not stamp the identity.";
+      const message = errorText(err, "Could not stamp the identity.");
       setStampError({ cluster, message });
       announce(`Stamp failed for ${name}: ${message}`);
     } finally {
@@ -245,7 +246,7 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
       await load({ preserveDrafts: true, quiet: true });
       announce(`Stamp withdrawn for ${name}.`);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not withdraw the stamp.";
+      const message = errorText(err, "Could not withdraw the stamp.");
       setStampError({ cluster, message });
       announce(`Withdraw failed for ${name}: ${message}`);
     } finally {
@@ -271,8 +272,7 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
           ".",
       );
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Could not confirm the carried-over mappings.";
+      const message = errorText(err, "Could not confirm the carried-over mappings.");
       setCarryoverError(message);
       announce("Carry-over failed: " + message);
     } finally {
@@ -321,7 +321,7 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
       await load({ preserveDrafts: true, quiet: true, faceKeyAfter: result.key });
       announce(`Face clusters merged into ${faceClusterLabel(result.key)}.`);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not merge the face clusters.";
+      const message = errorText(err, "Could not merge the face clusters.");
       setFaceError({ key: fromKey, message });
       announce(`Face cluster merge failed for ${faceClusterLabel(fromKey)}: ${message}`);
     } finally {
@@ -345,7 +345,7 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
       await load({ preserveDrafts: true, quiet: true, faceKeyAfter: result.key });
       announce(`Face cluster ${label} stamped to ${personName}.`);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not stamp the face assignment.";
+      const message = errorText(err, "Could not stamp the face assignment.");
       setFaceError({ key, message });
       announce(`Face assignment failed for ${label}: ${message}`);
     } finally {
@@ -367,8 +367,7 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
       await load({ preserveDrafts: true, quiet: true, faceKeyAfter: result.key });
       announce(`Face assignment withdrawn for ${label}.`);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Could not withdraw the face assignment.";
+      const message = errorText(err, "Could not withdraw the face assignment.");
       setFaceError({ key, message });
       announce(`Face assignment withdraw failed for ${label}: ${message}`);
     } finally {
@@ -393,7 +392,7 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
           : "Enrolled " + label + " as exemplar for " + personName + " (existing faceprint kept).",
       );
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not enrol the exemplar.";
+      const message = errorText(err, "Could not enrol the exemplar.");
       setFaceError({ key, message });
       announce("Exemplar enrolment failed for " + label + ": " + message);
     } finally {
@@ -413,7 +412,7 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
       await load({ preserveDrafts: true, quiet: true, faceKeyAfter: result.cluster.key });
       announce("Enrolled " + label + " as exemplar for " + personName + ".");
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not enrol the exemplar.";
+      const message = errorText(err, "Could not enrol the exemplar.");
       setFaceError({ key: clusterKey, message });
       announce("Exemplar enrolment failed for " + label + ": " + message);
     } finally {
@@ -447,7 +446,7 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
           " left in review.",
       );
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Auto-assign failed.";
+      const message = errorText(err, "Auto-assign failed.");
       announce("Auto-assign failed: " + message);
     } finally {
       setSavingFace(false);
@@ -482,7 +481,7 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
       await load({ preserveDrafts: true, quiet: true, faceKeyAfter: nextKey });
       announce(excluded ? "Face track excluded." : "Face track re-included.");
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not update the face track.";
+      const message = errorText(err, "Could not update the face track.");
       if (current) setFaceError({ key: current.key, message });
       announce(`Face track update failed: ${message}`);
     } finally {

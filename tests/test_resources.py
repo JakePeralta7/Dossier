@@ -82,11 +82,6 @@ def resources_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def fake_store() -> FakeObjectStore:
-    return FakeObjectStore()
-
-
-@pytest.fixture
 def service(uow: UnitOfWork, resources_dir: Path, fake_store: FakeObjectStore) -> ResourceService:
     return ResourceService(uow, resources_dir=resources_dir, store=fake_store)
 

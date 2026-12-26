@@ -16,17 +16,11 @@ import {
 import { Cog } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api, type SetupS3Input } from "../api/client";
-import { ApiError } from "../api/errors";
+import { ApiError, errorText } from "../api/errors";
 import { QUERY_KEYS } from "../api/query-keys";
 import type { S3AddressingStyle, SetupStatus } from "../api/types";
 import { S3ConnectionForm } from "../components/S3ConnectionForm";
-import {
-  errorText,
-  MODELS_POLL_MS,
-  ModelsProgress,
-  modelsErrorText,
-  modelsStateOf,
-} from "./settingsShared";
+import { MODELS_POLL_MS, ModelsProgress, modelsErrorText, modelsStateOf } from "./settingsShared";
 
 const SETUP_TOKEN_FIELD_ID = "setup-token";
 

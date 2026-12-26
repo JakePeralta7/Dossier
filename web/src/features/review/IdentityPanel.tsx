@@ -3,7 +3,7 @@ import { Badge, Button, Combobox, type ComboboxOption, Dialog, Field, Input } fr
 import { Combine, Split, UserPlus, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
-import { operatorMessage } from "../../api/errors";
+import { errorText, operatorMessage } from "../../api/errors";
 import { QUERY_KEYS } from "../../api/query-keys";
 import type { IdentityCandidate, IdentitySuggestions, Person } from "../../api/types";
 import { draftStatusFor, matchStrengthLabel, suggestionForCluster } from "./review";
@@ -279,7 +279,7 @@ export function IdentityPanel({
       setRole("");
       setCreateOpen(false);
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : "Could not create the person.");
+      setCreateError(errorText(err, "Could not create the person."));
     } finally {
       setSaving(false);
     }

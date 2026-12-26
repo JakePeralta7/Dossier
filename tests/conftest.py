@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from httpx import AsyncClient
 
     from app.repositories.unit_of_work import UnitOfWork
-    from tests.fakes import FakeJobQueue
+    from tests.fakes import FakeJobQueue, FakeObjectStore
 
 # psycopg's async driver cannot use Windows' default ProactorEventLoop.
 # pytest-asyncio's loop-factory hook avoids the deprecated event-loop policy.
@@ -276,6 +276,14 @@ def api_overrides() -> dict[Any, Any]:
     ``app.dependency_overrides`` mid-test; teardown clears those too.
     """
     return {}
+
+
+@pytest.fixture
+def fake_store() -> FakeObjectStore:
+    """Fresh in-memory object store per test for API/service override wiring."""
+    from tests.fakes import FakeObjectStore
+
+    return FakeObjectStore()
 
 
 @pytest.fixture

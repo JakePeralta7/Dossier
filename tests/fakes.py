@@ -289,4 +289,33 @@ class CountingStore(FakeObjectStore):
         return await super().put_stream(key, stream, size_hint=size_hint)
 
 
-__all__ = ["CountingStore", "FakeJobQueue", "FakeObjectStore"]
+_PRESIGN_CAPS = StorageCapabilities(
+    conditional_put=True,
+    multipart=True,
+    server_side_copy=True,
+    range_get=True,
+    listing=True,
+    presigned_get=True,
+)
+
+
+class PresignableStore(FakeObjectStore):
+    """Fake store that can mint presigned GET URLs (records every mint)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.presigned_calls: list[tuple[str, int]] = []
+
+    @property
+    def capabilities(self) -> StorageCapabilities:
+        return _PRESIGN_CAPS
+
+    async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
+        self.presigned_calls.append((key, expires_s))
+        return (
+            f"https://store.example.test/{key}"
+            f"?X-Amz-Signature=TESTSIGNATURE&X-Amz-Expires={expires_s}"
+        )
+
+
+__all__ = ["CountingStore", "FakeJobQueue", "FakeObjectStore", "PresignableStore"]

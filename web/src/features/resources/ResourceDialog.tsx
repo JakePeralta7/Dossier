@@ -2,6 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Alert, Button, Dialog, Field, FileDropZone, Input, Meter, Select } from "@ui";
 import { useEffect, useRef, useState } from "react";
 import { api, type CreateResourceInput, type ReplaceResourceInput } from "../../api/client";
+import { errorText } from "../../api/errors";
 import type { Resource, ResourceKind } from "../../api/types";
 import { acceptForKind, acceptHintForKind, kindLabel, RESOURCE_KINDS } from "./kinds";
 
@@ -193,7 +194,7 @@ export function ResourceUploadDialog({
       }
     } catch (error) {
       if (controller.signal.aborted) return;
-      setFormError(error instanceof Error ? error.message : "The upload failed.");
+      setFormError(errorText(error, "The upload failed."));
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
@@ -334,7 +335,7 @@ export function ResourceEditDialog({
       const saved = await updateMut.mutateAsync(input);
       onSaved(saved, `Resource “${saved.name}” updated.`);
     } catch (error) {
-      setFormError(error instanceof Error ? error.message : "The update failed.");
+      setFormError(errorText(error, "The update failed."));
     } finally {
       setBusy(false);
     }
@@ -406,7 +407,7 @@ export function ResourceArchiveDialog({
       const saved = await archiveMut.mutateAsync();
       onArchived(saved);
     } catch (error) {
-      setFormError(error instanceof Error ? error.message : "The archive failed.");
+      setFormError(errorText(error, "The archive failed."));
     } finally {
       setBusy(false);
     }

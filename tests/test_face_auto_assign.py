@@ -53,9 +53,9 @@ from tests.fakes import FakeObjectStore
 
 
 @pytest.fixture
-def api_overrides(uow: UnitOfWork) -> dict[Any, Any]:
+def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any]:
     return {
-        get_match_service: lambda: MatchService(uow, store=FakeObjectStore()),
+        get_match_service: lambda: MatchService(uow, store=fake_store),
     }
 
 

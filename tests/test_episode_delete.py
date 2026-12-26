@@ -285,11 +285,6 @@ async def test_delete_without_workspace_or_sources_touches_no_objects(uow) -> No
 
 
 @pytest.fixture
-def fake_store() -> FakeObjectStore:
-    return FakeObjectStore()
-
-
-@pytest.fixture
 def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any]:
     return {get_episode_service: lambda: EpisodeService(uow, store=fake_store)}
 

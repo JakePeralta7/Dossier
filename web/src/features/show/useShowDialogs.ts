@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ChangeEvent, type RefObject, useEffect, useReducer, useRef } from "react";
 import { api } from "../../api/client";
+import { errorText } from "../../api/errors";
 import { QUERY_KEYS } from "../../api/query-keys";
 import type { OperatorSettings, Season } from "../../api/types";
 
@@ -382,7 +383,7 @@ export function useShowDialogs({ showId, reload, navigate }: ShowDialogsOptions)
       } else {
         dispatch({
           type: "upload/error",
-          message: err instanceof Error ? err.message : "Ingest failed.",
+          message: errorText(err, "Ingest failed."),
         });
       }
     } finally {
@@ -411,7 +412,7 @@ export function useShowDialogs({ showId, reload, navigate }: ShowDialogsOptions)
     } catch (err) {
       dispatch({
         type: "newSeason/error",
-        message: err instanceof Error ? err.message : "Could not create the season.",
+        message: errorText(err, "Could not create the season."),
       });
     } finally {
       dispatch({ type: "newSeason/finish" });
@@ -440,7 +441,7 @@ export function useShowDialogs({ showId, reload, navigate }: ShowDialogsOptions)
     } catch (err) {
       dispatch({
         type: "rename/error",
-        message: err instanceof Error ? err.message : "Could not rename the season.",
+        message: errorText(err, "Could not rename the season."),
       });
     } finally {
       dispatch({ type: "rename/finish" });
@@ -463,7 +464,7 @@ export function useShowDialogs({ showId, reload, navigate }: ShowDialogsOptions)
     } catch (err) {
       dispatch({
         type: "delete/error",
-        message: err instanceof Error ? err.message : "Could not delete the season.",
+        message: errorText(err, "Could not delete the season."),
       });
     } finally {
       dispatch({ type: "delete/finish" });

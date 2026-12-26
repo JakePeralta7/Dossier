@@ -63,11 +63,6 @@ def assert_error(response: Response, status: int, code: str | None = None) -> Er
     return error
 
 
-@pytest.fixture
-def fake_store() -> FakeObjectStore:
-    return FakeObjectStore()
-
-
 def _seed_export(
     fake: FakeObjectStore,
     episode_id: object,

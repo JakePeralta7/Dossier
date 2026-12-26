@@ -1,6 +1,7 @@
 import { Button, Card, CardBody, CardHeader, Loading } from "@ui";
 import { useState } from "react";
 import type { AnalysisJobKind } from "../../api/client";
+import { errorText } from "../../api/errors";
 import { formatDateTime } from "../../api/format";
 import type { Job } from "../../api/types";
 import { useDelayedLoading } from "../../components/useDelayedLoading";
@@ -69,7 +70,7 @@ export function AnalysisPanel({
     try {
       await onEnqueue(kind);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not start the job.");
+      setError(errorText(err, "Could not start the job."));
     } finally {
       setBusy(null);
     }

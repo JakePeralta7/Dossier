@@ -67,11 +67,6 @@ def resources_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def fake_store() -> FakeObjectStore:
-    return FakeObjectStore()
-
-
-@pytest.fixture
 def api_overrides(
     uow: UnitOfWork,
     queue: FakeJobQueue,

@@ -1,10 +1,6 @@
 import { Meter } from "@ui";
 import type { ModelsState, SetupStatus } from "../api/types";
 
-export function errorText(err: unknown, fallback: string): string {
-  return err instanceof Error ? err.message : fallback;
-}
-
 export const MODELS_POLL_MS = 2000;
 
 /** DOM id for one setting control (also the ErrorSummary link target). */

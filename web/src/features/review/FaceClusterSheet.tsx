@@ -15,6 +15,7 @@ import {
 import { Check, Combine, ImageOff, Split, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { api } from "../../api/client";
+import { errorText } from "../../api/errors";
 import { formatTimestamp } from "../../api/format";
 import { QUERY_KEYS } from "../../api/query-keys";
 import type {
@@ -95,7 +96,7 @@ export function FaceClusterMergeDialog({
       onMerged(result.key);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not merge the face clusters.");
+      setError(errorText(err, "Could not merge the face clusters."));
     } finally {
       setMerging(false);
     }
@@ -256,7 +257,7 @@ export function FaceClusterSplitDialog({
       onSplit(result.key);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not split the face cluster.");
+      setError(errorText(err, "Could not split the face cluster."));
     } finally {
       setSplitting(false);
     }

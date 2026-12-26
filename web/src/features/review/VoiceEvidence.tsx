@@ -3,6 +3,7 @@ import { Alert, Button } from "@ui";
 import { Pause, Play } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api/client";
+import { errorText } from "../../api/errors";
 import { formatDuration, formatTimestamp } from "../../api/format";
 import { QUERY_KEYS } from "../../api/query-keys";
 import type { Source, SpeakerTurn, Voiceprint } from "../../api/types";
@@ -131,11 +132,7 @@ export function VoiceEvidence({
   }, [voiceprintsQuery.data, voiceprints, personId, onVoiceprintsChange]);
   useEffect(() => {
     if (voiceprintsQuery.error) {
-      setFetchError(
-        voiceprintsQuery.error instanceof Error
-          ? voiceprintsQuery.error.message
-          : "Could not load voiceprints.",
-      );
+      setFetchError(errorText(voiceprintsQuery.error, "Could not load voiceprints."));
     }
   }, [voiceprintsQuery.error, personId]);
 
@@ -214,7 +211,7 @@ export function VoiceEvidence({
       }
     } catch (error) {
       if (personRef.current === target) {
-        setEnrollError(error instanceof Error ? error.message : "Could not enroll this episode.");
+        setEnrollError(errorText(error, "Could not enroll this episode."));
       }
     } finally {
       if (personRef.current === target) setEnrolling(false);

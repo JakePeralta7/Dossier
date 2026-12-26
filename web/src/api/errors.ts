@@ -2,6 +2,11 @@ import type { ApiErrorBody } from "./types";
 
 export { ApiError } from "@jakeperalta7/ui-components/lib/http";
 
+/** The message from an unknown thrown value, or `fallback` when it is not an Error. */
+export function errorText(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback;
+}
+
 /**
  * Plain operator wording for the backend detail strings operators should
  * never have to decode: voiceprint artifact problems, embedding
