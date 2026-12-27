@@ -1,4 +1,3 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Alert,
   Breadcrumbs,
@@ -20,7 +19,8 @@ import { ApiError, errorText } from "../api/errors";
 import { QUERY_KEYS } from "../api/query-keys";
 import type { S3AddressingStyle, SetupStatus } from "../api/types";
 import { S3ConnectionForm } from "../components/S3ConnectionForm";
-import { MODELS_POLL_MS, ModelsProgress, modelsErrorText, modelsStateOf } from "./settingsShared";
+import { ModelsProgress, modelsErrorText, modelsStateOf } from "./settingsShared";
+import { useModelDownload } from "./useModelDownload";
 
 const SETUP_TOKEN_FIELD_ID = "setup-token";
 
@@ -71,14 +71,10 @@ export function SetupWizard({ status, variant = "embedded" }: SetupWizardProps) 
   const [secretKey, setSecretKey] = useState("");
   const [setupToken, setSetupToken] = useState("");
   const [force, setForce] = useState(false);
-  const [completing, setCompleting] = useState(false);
   const [formError, setFormError] = useState<SetupFormError | null>(null);
   const [done, setDone] = useState(false);
   const [liveStatus, setLiveStatus] = useState<SetupStatus>(status);
-  const [polling, setPolling] = useState(modelsStateOf(status) === "downloading");
   const completionHeadingRef = useRef<HTMLHeadingElement>(null);
-  const completingRef = useRef(false);
-  const latestStatusRef = useRef<SetupStatus>(status);
   const lastAttemptRef = useRef<{ input: SetupS3Input; token: string } | null>(null);
 
   const baseInput = (): Omit<SetupS3Input, "force"> => ({
@@ -92,79 +88,57 @@ export function SetupWizard({ status, variant = "embedded" }: SetupWizardProps) 
 
   const input = (): SetupS3Input => ({ ...baseInput(), force });
 
-  const completeMut = useMutation({
-    mutationFn: (vars: { input: SetupS3Input; token: string }) =>
-      api.completeSetup(vars.input, vars.token),
-  });
-  const pollQuery = useQuery({
-    queryKey: QUERY_KEYS.setup.status(),
-    queryFn: ({ signal }) => api.setupStatus(signal),
-    enabled: polling && !done,
-    refetchInterval: polling && !done ? MODELS_POLL_MS : false,
-    retry: false,
-  });
-
   // Poll while a completion attempt is in flight (or a download was already
   // running when the page loaded). The polled status is the source of truth
   // for model progress, failure and completion; the long-running
   // completeSetup promise alone is not. The poll is the shared setup-status
   // query with a 2s refetchInterval while active.
-  useEffect(() => {
-    const next = pollQuery.data;
-    if (next) {
-      latestStatusRef.current = next;
-      setLiveStatus(next);
-      if (next.setup_complete) {
+  const { requesting: completing, runRequest } = useModelDownload({
+    status: liveStatus,
+    onStatus: setLiveStatus,
+    queryKey: QUERY_KEYS.setup.status(),
+    queryFn: (signal) => api.setupStatus(signal),
+    request: ({ input, token }: { input: SetupS3Input; token: string }) =>
+      api.completeSetup(input, token),
+    disabled: done,
+    retry: false,
+    shouldStopPolling: (next, inFlight) => {
+      if (next.setup_complete || next.models_state === "failed") return true;
+      return (next.models_state === "not_started" || next.models_state === "partial") && !inFlight;
+    },
+    onPolled: (next) => {
+      if (next.setup_complete) setDone(true);
+    },
+    onPollError: (err) => {
+      if (err instanceof ApiError && err.status === 404) {
+        // /setup/* locks out (404) once setup completes.
         setDone(true);
-        setPolling(false);
-      } else if (next.models_state === "failed") {
-        setPolling(false);
-      } else if (
-        (next.models_state === "not_started" || next.models_state === "partial") &&
-        !completingRef.current
-      ) {
-        setPolling(false);
+        return true;
       }
-    } else if (pollQuery.error instanceof ApiError && pollQuery.error.status === 404) {
-      // /setup/* locks out (404) once setup completes.
-      setDone(true);
-      setPolling(false);
-    }
-    // Transient poll failures keep polling (refetchInterval continues).
-  }, [pollQuery.data, pollQuery.error]);
-
-  const submitComplete = async (attemptInput: SetupS3Input, attemptToken: string) => {
-    lastAttemptRef.current = { input: attemptInput, token: attemptToken };
-    completingRef.current = true;
-    setCompleting(true);
-    setPolling(true);
-    setFormError(null);
-    try {
-      const result = await completeMut.mutateAsync({ input: attemptInput, token: attemptToken });
-      latestStatusRef.current = result;
-      setLiveStatus(result);
-      if (result.models_state === "failed") {
-        setPolling(false);
-      } else if (result.models_state !== "downloading") {
+      // Transient poll failures keep polling (refetchInterval continues).
+      return false;
+    },
+    shouldStopAfterResult: (result) => result.models_state !== "downloading",
+    onRequestStart: () => setFormError(null),
+    onRequestSuccess: (result) => {
+      if (result.models_state !== "failed" && result.models_state !== "downloading") {
         // A resolved completion (the backend ran the download inline) is a
         // done signal, but not the only one: polling above also drives it.
         setDone(true);
-        setPolling(false);
       }
-      // If the returned status is still downloading, keep polling: the
-      // polled status decides the outcome.
-    } catch (err) {
+    },
+    onRequestError: (err) => {
       // Prefer the polled state: if it already reports a failed download,
       // its friendly error (with Retry) is shown instead of this rejection.
       // If polling has not reported failure yet, surface the direct error
       // until the next poll; polling continues to a terminal state below.
-      if (latestStatusRef.current.models_state !== "failed") {
-        setFormError(setupPostError(err, "Setup could not be completed."));
-      }
-    } finally {
-      completingRef.current = false;
-      setCompleting(false);
-    }
+      setFormError(setupPostError(err, "Setup could not be completed."));
+    },
+  });
+
+  const submitComplete = async (attemptInput: SetupS3Input, attemptToken: string) => {
+    lastAttemptRef.current = { input: attemptInput, token: attemptToken };
+    await runRequest({ input: attemptInput, token: attemptToken });
   };
 
   const complete = async (event: FormEvent) => {

@@ -10,7 +10,6 @@ store lacks values and the import marker is unset.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -18,12 +17,17 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.config import PERSISTED_FIELDS, PERSISTED_SECRET_FIELDS, Settings, settings
-from app.core.settings_crypto import derive_fernet_key, encrypt_secret
+from app.core.settings_crypto import encrypt_secret
 from app.core.settings_errors import (
     SettingsConflictError,
     SettingsKeyMissingError,
-    SettingsStoreError,
     SettingsValidationError,
+)
+from app.core.settings_import import (
+    log_legacy_import_plan_warnings,
+    log_legacy_import_problems,
+    log_legacy_import_summary,
+    plan_legacy_import,
 )
 from app.core.settings_legacy import gather_legacy_sources
 from app.core.settings_runtime import (
@@ -31,7 +35,6 @@ from app.core.settings_runtime import (
     apply_snapshot_to_settings,
     assemble_snapshot,
     cached_snapshot_for,
-    filter_valid_legacy_values,
     legacy_import_attempted,
     mark_legacy_import_attempted,
     remember_snapshot,
@@ -39,7 +42,6 @@ from app.core.settings_runtime import (
     serialize_persisted_values,
     validate_persisted_values,
 )
-from app.core.settings_sources import source_payload
 from app.repositories.settings import (
     SettingsSecretRepository,
     SettingsStateRepository,
@@ -47,8 +49,6 @@ from app.repositories.settings import (
 )
 from app.services.base import BaseService
 from app.services.uow import open_uow
-
-logger = logging.getLogger("dossier.settings")
 
 _UNSET = object()
 
@@ -154,7 +154,6 @@ class SettingsStoreService(BaseService):
         if config is not None:
             self._config = config
         cfg = self._config
-        problems: list[str] = []
         async with self._uow.transaction():
             state_repo = self._uow.repo(SettingsStateRepository)
             values_repo = self._uow.repo(SettingsValueRepository)
@@ -166,95 +165,43 @@ class SettingsStoreService(BaseService):
             existing_secrets = {row.key for row in await secrets_repo.list_all()}
 
             sources = gather_legacy_sources(cfg)
-            source_values, source_secrets, source_marker = source_payload(sources)
-            problems.extend(sources.problems)
-
-            candidate_values: dict[str, Any] = {}
-            skipped_existing: list[str] = []
-            for name in sorted(source_values):
-                if name in existing_values:
-                    skipped_existing.append(name)
-                    continue
-                if name in PERSISTED_FIELDS:
-                    candidate_values[name] = source_values[name]
-            new_values, invalid_names = filter_valid_legacy_values(
-                candidate_values,
-                base_values=existing_values,
-                base=cfg,
+            plan = plan_legacy_import(
+                cfg,
+                sources,
+                existing_values=existing_values,
+                existing_secrets=existing_secrets,
+                setup_completed_at=state.setup_completed_at,
             )
-            for name in invalid_names:
-                problems.append(f"legacy setting {name} is invalid")
-                logger.warning("legacy setting %s is invalid; skipped", name)
-            imported_values = sorted(new_values)
-            skipped: list[str] = list(skipped_existing)
+            log_legacy_import_plan_warnings(plan)
+            if plan.deferred_key_missing:
+                return LegacyImportResult(
+                    deferred_key_missing=True,
+                    deferred_secrets=plan.deferred_secrets,
+                    problems=plan.problems,
+                )
 
-            new_secrets: dict[str, str] = {}
-            imported_secrets: list[str] = []
-            for name in sorted(source_secrets):
-                if name in existing_secrets:
-                    skipped.append(name)
-                    continue
-                value = source_secrets[name]
-                if value:
-                    new_secrets[name] = value
-                    imported_secrets.append(name)
-
-            if new_secrets:
-                try:
-                    derive_fernet_key(cfg.settings_key)
-                except SettingsStoreError as exc:
-                    logger.warning(
-                        "legacy settings import deferred: %s; legacy secret names: %s",
-                        type(exc).__name__,
-                        ", ".join(sorted(new_secrets)),
-                    )
-                    return LegacyImportResult(
-                        deferred_key_missing=True,
-                        deferred_secrets=tuple(sorted(new_secrets)),
-                        problems=tuple(problems),
-                    )
-
-            marker: datetime | None = None
-            imported_marker = False
-            if source_marker and state.setup_completed_at is None:
-                try:
-                    marker = require_marker(source_marker)
-                except SettingsValidationError:
-                    problems.append("legacy setup_completed_at is invalid")
-                    logger.warning("legacy setup_completed_at is invalid; skipped")
-                else:
-                    state.setup_completed_at = marker
-                    imported_marker = True
-            elif source_marker and state.setup_completed_at is not None:
-                skipped.append("setup_completed_at")
-
-            for name, value in serialize_persisted_values(new_values).items():
+            for name, value in plan.values.items():
                 await values_repo.upsert(name, value, actor=actor)
-            for name, plaintext in new_secrets.items():
+            for name, plaintext in plan.secrets.items():
                 ciphertext = encrypt_secret(cfg.settings_key, plaintext)
                 await secrets_repo.upsert(name, ciphertext, actor=actor)
 
+            if plan.imported_setup_complete:
+                state.setup_completed_at = plan.setup_completed_at
             now = datetime.now(UTC)
             state.legacy_imported_at = now
             state.updated_by = actor
             state.updated_at = now
             await state_repo.bump_revision(state)
 
-        for problem in problems:
-            logger.warning("legacy settings import: %s", problem)
-        if imported_values or imported_secrets or imported_marker:
-            logger.warning(
-                "imported legacy settings into PostgreSQL: settings=%s secrets=%s setup_complete=%s",
-                ", ".join(sorted(imported_values)) or "none",
-                ", ".join(sorted(imported_secrets)) or "none",
-                str(imported_marker).lower(),
-            )
+        log_legacy_import_problems(plan)
+        log_legacy_import_summary(plan)
         result = LegacyImportResult(
-            imported_settings=tuple(sorted(imported_values)),
-            imported_secrets=tuple(sorted(imported_secrets)),
-            imported_setup_complete=imported_marker,
-            skipped_existing=tuple(sorted(set(skipped))),
-            problems=tuple(problems),
+            imported_settings=plan.imported_settings,
+            imported_secrets=plan.imported_secrets,
+            imported_setup_complete=plan.imported_setup_complete,
+            skipped_existing=plan.skipped_existing,
+            problems=plan.problems,
         )
         if apply_after:
             await self.refresh_live(cfg, ensure_legacy=False, force=True)

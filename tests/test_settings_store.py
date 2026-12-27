@@ -661,3 +661,148 @@ def test_sync_loader_reads_committed_postgres_snapshot() -> None:
     snapshot = read_snapshot_sync(Settings(_env_file=None))
     assert snapshot.revision >= 0
     assert snapshot.setup_complete is True
+
+
+def test_sync_refresh_imports_legacy_once_and_defers_without_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import NullPool
+
+    from app.core.settings_sync import refresh_runtime_settings_sync
+    from tests.conftest import TEST_DATABASE_URL
+
+    (tmp_path / "settings.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "setup_completed_at": "2026-12-10T00:00:00Z",
+                "s3_endpoint_url": "https://legacy.example.test:9000",
+                "s3_bucket": "legacy-bucket",
+                "datasets_dir": "/legacy/datasets",
+                "lock_ttl_ms": 1000,
+                "lock_heartbeat_s": 0.5,
+                "export_max_bytes": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    (secrets_dir / "s3_access_key").write_text("LEGACY-ACCESS-SENTINEL\n", encoding="utf-8")
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
+
+    engine = create_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    try:
+        with engine.begin() as connection:
+            baseline = tuple(
+                connection.execute(
+                    text(
+                        "SELECT revision, setup_completed_at, legacy_imported_at, "
+                        "updated_at, updated_by FROM settings_state WHERE id = 1"
+                    )
+                ).one()
+            )
+            connection.execute(
+                text("DELETE FROM settings_values WHERE updated_by = 'legacy-import'")
+            )
+            connection.execute(
+                text("DELETE FROM settings_secrets WHERE updated_by = 'legacy-import'")
+            )
+            connection.execute(
+                text(
+                    "UPDATE settings_state SET setup_completed_at = NULL, "
+                    "legacy_imported_at = NULL WHERE id = 1"
+                )
+            )
+        try:
+            cfg = _cfg(tmp_path)
+            snapshot = refresh_runtime_settings_sync(cfg)
+
+            # The import consumed the setup marker and bumped the revision once
+            # atomically with the legacy-import marker.
+            assert snapshot.revision == baseline[0] + 1
+            assert snapshot.setup_completed_at == datetime(2026, 12, 10, tzinfo=UTC)
+            assert snapshot.legacy_imported_at is not None
+            assert snapshot.values["s3_bucket"] == "legacy-bucket"
+            assert snapshot.values["datasets_dir"] == Path("/legacy/datasets")
+            assert snapshot.values["lock_ttl_ms"] == 1000
+            assert snapshot.values["lock_heartbeat_s"] == pytest.approx(0.5)
+            assert "export_max_bytes" not in snapshot.values
+            assert snapshot.secrets == {"s3_access_key": "LEGACY-ACCESS-SENTINEL"}
+            with engine.connect() as connection:
+                state = connection.execute(
+                    text("SELECT revision, updated_by FROM settings_state WHERE id = 1")
+                ).one()
+            assert state[0] == baseline[0] + 1
+            assert state[1] == "legacy-import"
+
+            # Second refresh is idempotent and never overrides stored values.
+            (tmp_path / "settings.json").write_text(
+                json.dumps({"schema_version": 1, "s3_bucket": "changed-bucket"}),
+                encoding="utf-8",
+            )
+            again = refresh_runtime_settings_sync(cfg)
+            assert again.revision == snapshot.revision
+            assert again.values["s3_bucket"] == "legacy-bucket"
+
+            # Missing encryption key defers the whole import with no rows or marker.
+            with engine.begin() as connection:
+                connection.execute(
+                    text("DELETE FROM settings_values WHERE updated_by = 'legacy-import'")
+                )
+                connection.execute(
+                    text("DELETE FROM settings_secrets WHERE updated_by = 'legacy-import'")
+                )
+                connection.execute(
+                    text(
+                        "UPDATE settings_state SET setup_completed_at = NULL, "
+                        "legacy_imported_at = NULL, revision = :revision WHERE id = 1"
+                    ),
+                    {"revision": baseline[0]},
+                )
+            keyless_cfg = _cfg(tmp_path, settings_key="")
+            deferred = refresh_runtime_settings_sync(keyless_cfg)
+            assert deferred.legacy_imported_at is None
+            assert deferred.setup_completed_at is None
+            assert "s3_bucket" not in deferred.values
+            assert deferred.secrets == {}
+            with engine.connect() as connection:
+                state = connection.execute(
+                    text(
+                        "SELECT revision, legacy_imported_at, setup_completed_at "
+                        "FROM settings_state WHERE id = 1"
+                    )
+                ).one()
+                rows = connection.execute(
+                    text("SELECT count(*) FROM settings_values WHERE updated_by = 'legacy-import'")
+                ).scalar_one()
+            assert state[0] == baseline[0]
+            assert state[1] is None
+            assert state[2] is None
+            assert rows == 0
+        finally:
+            with engine.begin() as connection:
+                connection.execute(
+                    text("DELETE FROM settings_values WHERE updated_by = 'legacy-import'")
+                )
+                connection.execute(
+                    text("DELETE FROM settings_secrets WHERE updated_by = 'legacy-import'")
+                )
+                connection.execute(
+                    text(
+                        "UPDATE settings_state SET revision = :revision, "
+                        "setup_completed_at = :setup_completed_at, "
+                        "legacy_imported_at = :legacy_imported_at, "
+                        "updated_at = :updated_at, updated_by = :updated_by WHERE id = 1"
+                    ),
+                    {
+                        "revision": baseline[0],
+                        "setup_completed_at": baseline[1],
+                        "legacy_imported_at": baseline[2],
+                        "updated_at": baseline[3],
+                        "updated_by": baseline[4],
+                    },
+                )
+    finally:
+        engine.dispose()

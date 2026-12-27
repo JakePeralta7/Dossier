@@ -13,7 +13,7 @@ from app.models.settings import SettingsSecret, SettingsState, SettingsValue
 from app.repositories.base import BaseRepository
 from app.repositories.registry import register_repository
 
-_SNAPSHOT_SQL = text(
+SETTINGS_SNAPSHOT_SQL = text(
     """
     SELECT s.revision,
            s.setup_completed_at,
@@ -46,7 +46,9 @@ _SNAPSHOT_SQL = text(
 )
 
 
-def _json_rows(value: Any) -> list[dict[str, Any]]:
+def json_rows(value: Any) -> list[dict[str, Any]]:
+    """Normalize the JSONB row arrays returned by the snapshot query."""
+
     if isinstance(value, str):
         try:
             parsed = json.loads(value)
@@ -95,15 +97,15 @@ class SettingsStateRepository(BaseRepository[SettingsState]):
     ]:
         """Read state+values+secrets in ONE SQL statement (consistent snapshot)."""
 
-        row = (await self._session.execute(_SNAPSHOT_SQL)).first()
+        row = (await self._session.execute(SETTINGS_SNAPSHOT_SQL)).first()
         if row is None:
             return 0, None, None, None, None, {}, {}
         raw_values = {
-            str(item["key"]): item.get("value") for item in _json_rows(row[5]) if "key" in item
+            str(item["key"]): item.get("value") for item in json_rows(row[5]) if "key" in item
         }
         raw_secrets = {
             str(item["key"]): str(item.get("ciphertext", ""))
-            for item in _json_rows(row[6])
+            for item in json_rows(row[6])
             if "key" in item
         }
         return int(row[0]), row[1], row[2], row[3], row[4], raw_values, raw_secrets
@@ -164,7 +166,9 @@ class SettingsSecretRepository(BaseRepository[SettingsSecret]):
 
 
 __all__ = [
+    "SETTINGS_SNAPSHOT_SQL",
     "SettingsSecretRepository",
     "SettingsStateRepository",
     "SettingsValueRepository",
+    "json_rows",
 ]
