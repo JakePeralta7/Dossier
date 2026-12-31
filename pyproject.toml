@@ -69,6 +69,10 @@ dev = [
   # the Test step to run those tests instead of failing on import.
   "opencv-python-headless>=4.10,<5",
   "pytest-timeout>=2.4.0",
+  # Shared dev/CI tooling: deterministic OpenAPI export/freshness, path
+  # selection/schema pruning and operation/security validation; exact pin
+  # (zero core dependencies). Host bootstrap/policy stays in `tools/`.
+  "quoin-devtools==0.1.0",
 ]
 worker = [
   "opencv-python-headless>=4.10,<5",

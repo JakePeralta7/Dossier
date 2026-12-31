@@ -6,6 +6,9 @@ the composition-root task ``PluginCatalog`` (same specs as
 ``app.composition.build_catalogs()["tasks"]``). This replaces the brittle
 source-regex contract parse of ``app/queue/tasks.py``.
 
+Freshness checks and LF-normalized writes come from
+``quoin_devtools.openapi``; the task-catalog projection stays host-owned.
+
     python tools/export_job_kinds.py
     python tools/export_job_kinds.py --check   # committed file freshness
 """
@@ -15,6 +18,8 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+
+from quoin_devtools.openapi import check_rendered, write_rendered
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "web" / "src" / "core" / "jobKinds.generated.ts"
@@ -47,8 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     rendered = render_job_kinds()
     if args.check:
-        existing = OUTPUT.read_text(encoding="utf-8") if OUTPUT.is_file() else ""
-        if existing != rendered:
+        if not check_rendered(OUTPUT, rendered):
             print(
                 f"{OUTPUT} is stale; run `uv run python tools/export_job_kinds.py`",
                 file=sys.stderr,
@@ -56,8 +60,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"{OUTPUT} is up to date")
         return 0
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(rendered, encoding="utf-8", newline="\n")
+    write_rendered(OUTPUT, rendered)
     print(f"wrote {OUTPUT}")
     return 0
 

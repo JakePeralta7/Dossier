@@ -422,6 +422,7 @@ dev = [
     { name = "pytest-asyncio" },
     { name = "pytest-timeout" },
     { name = "pyyaml" },
+    { name = "quoin-devtools" },
     { name = "ruff" },
 ]
 worker = [
@@ -478,6 +479,7 @@ requires-dist = [
     { name = "python-multipart", specifier = ">=0.0.20" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.5,<7" },
     { name = "quoin-auth", specifier = "==0.1.0" },
+    { name = "quoin-devtools", marker = "extra == 'dev'", specifier = "==0.1.0" },
     { name = "quoin-net", specifier = "==0.1.0" },
     { name = "quoin-web", extras = ["fastapi"], specifier = "==0.1.0" },
     { name = "redis", specifier = ">=5,<6" },
@@ -1770,6 +1772,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/3a/0a/a2b0b94a05f35b1245a94c5c176da96fcad5ed5d8acb7539a9282beb9931/quoin_auth-0.1.0.tar.gz", hash = "sha256:f4f432fa3eefcc4a5d7a4cefae4cb5742720b172e7f2a1d6bde1abecb9d9735d", size = 8918, upload-time = "2026-12-19T16:28:47.621Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/80/4c/c055e7845718f294147bafd042da85c0fa9e4889cc55c79d39a708e5cd8f/quoin_auth-0.1.0-py3-none-any.whl", hash = "sha256:a5df64b8cab2f962b027955147bd5ac65a1d2a15fce0de829700ec4c139018b2", size = 10947, upload-time = "2026-12-19T16:28:46.391Z" },
+]
+
+[[package]]
+name = "quoin-devtools"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/4e/a5/092c03d88ef23b851f26859a7445343a52c18bfe31cbe08cda37ad4213a1/quoin_devtools-0.1.0.tar.gz", hash = "sha256:785ff5c57aa84acc91ad36ebeb7a5aa2477987ec57e91a44c44ca72a7f0acbc2", size = 51109, upload-time = "2026-12-30T23:01:22.06Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/41/9a/d9f10f337eb6c1091428dd14f370f18f6d5341a70661dcee5babc299aa7f/quoin_devtools-0.1.0-py3-none-any.whl", hash = "sha256:2475df95a42c1e2f793225ce7522ed4ff9b7e78955f7f11a63e53da558aa5e44", size = 55820, upload-time = "2026-12-30T23:01:20.891Z" },
 ]
 
 [[package]]

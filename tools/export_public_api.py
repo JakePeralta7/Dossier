@@ -6,6 +6,11 @@ management, editor capability sessions, multipart uploads, binary downloads and
 the WebSocket feed are never present. Every operation carries an explicit
 operation id, a bearer/cookie security requirement and JSON-only bodies.
 
+Deterministic JSON rendering, freshness, path selection, unreferenced schema
+pruning and operation-ID/security validation come from
+``quoin_devtools.openapi``; this host keeps the app import bootstrap, public
+allowlist, path-family policy, JSON-media rules and contract metadata.
+
     python tools/export_public_api.py
     python tools/export_public_api.py --check   # committed contract freshness
 """
@@ -13,15 +18,22 @@ operation id, a bearer/cookie security requirement and JSON-only bodies.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 from typing import Any
 
+from quoin_devtools.openapi import (
+    HTTP_METHOD_SET,
+    build_openapi,
+    export_openapi,
+    prune_unreferenced_schemas,
+    render_json,
+    select_paths,
+    validate_openapi,
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "contracts" / "openapi-v1.json"
-
-_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"})
 
 _CONTRACT_DESCRIPTION = (
     "Dossier public programmatic API v1. Additive allowlisted surface under "
@@ -33,15 +45,30 @@ _CONTRACT_DESCRIPTION = (
 )
 
 
+def _load_app() -> Any:
+    from app.main import app
+
+    return app
+
+
+def _expected_operation_ids() -> dict[str, str]:
+    from app.api.public_v1 import PUBLIC_OPERATIONS, V1_PREFIX
+
+    expected: dict[str, str] = {}
+    for operation in PUBLIC_OPERATIONS:
+        v1_path = V1_PREFIX + operation.source_path[len("/api") :]
+        expected[f"{operation.method.upper()} {v1_path}"] = operation.operation_id
+    return expected
+
+
 def _validate(contract: dict[str, Any]) -> None:
-    from app.api.public_v1 import PUBLIC_OPERATION_IDS, V1_PREFIX
+    from app.api.public_v1 import V1_PREFIX
     from app.core.auth_tokens import is_editor_capability_path, is_token_forbidden_path
 
     paths: dict[str, Any] = contract.get("paths") or {}
     if not paths:
         raise SystemExit("public contract has no paths")
-    seen: set[str] = set()
-    for path, item in paths.items():
+    for path in paths:
         if not path.startswith(V1_PREFIX + "/"):
             raise SystemExit(f"non-v1 path in public contract: {path}")
         # Explicit exclusions, independent of the token policy: an editor route
@@ -52,21 +79,23 @@ def _validate(contract: dict[str, Any]) -> None:
             raise SystemExit(f"non-JSON captions path in public contract: {path}")
         if is_token_forbidden_path(path):
             raise SystemExit(f"forbidden path family in public contract: {path}")
+
+    problems = validate_openapi(
+        contract,
+        expected_operation_ids=_expected_operation_ids(),
+        expected_exhaustive=True,
+        required_schemes=("bearerAuth",),
+        allowed_schemes=("bearerAuth", "cookieAuth"),
+        require_operation_security=True,
+    )
+    if problems:
+        raise SystemExit("invalid public contract: " + "; ".join(problems))
+
+    for item in paths.values():
         for method, operation in item.items():
-            if method not in _METHODS or not isinstance(operation, dict):
+            if method not in HTTP_METHOD_SET or not isinstance(operation, dict):
                 continue
-            operation_id = operation.get("operationId")
-            if not isinstance(operation_id, str) or not operation_id:
-                raise SystemExit(f"missing explicit operation id: {method} {path}")
-            if operation_id not in PUBLIC_OPERATION_IDS:
-                raise SystemExit(f"operation not in the public allowlist: {operation_id}")
-            if operation_id in seen:
-                raise SystemExit(f"duplicate operation id: {operation_id}")
-            seen.add(operation_id)
-            security = operation.get("security") or []
-            schemes = {scheme for requirement in security for scheme in requirement}
-            if "bearerAuth" not in schemes:
-                raise SystemExit(f"operation lacks bearerAuth: {operation_id}")
+            operation_id = operation["operationId"]
             body = operation.get("requestBody") or {}
             for media in body.get("content") or {}:
                 if media != "application/json":
@@ -77,57 +106,17 @@ def _validate(contract: dict[str, Any]) -> None:
                 for media in (response or {}).get("content") or {}:
                     if media != "application/json":
                         raise SystemExit(f"non-JSON success response on {operation_id}: {media}")
-    if seen != set(PUBLIC_OPERATION_IDS):
-        missing = sorted(set(PUBLIC_OPERATION_IDS) - seen)
-        raise SystemExit(f"allowlisted operations missing from the contract: {missing}")
 
 
-def _collect_refs(node: Any, found: set[str]) -> None:
-    """Collect component-schema names referenced anywhere under *node*."""
+def build_contract() -> dict[str, Any]:
+    """Build and validate the public contract mapping."""
 
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if (
-                key == "$ref"
-                and isinstance(value, str)
-                and value.startswith("#/components/schemas/")
-            ):
-                found.add(value.rsplit("/", 1)[-1])
-            else:
-                _collect_refs(value, found)
-    elif isinstance(node, list):
-        for item in node:
-            _collect_refs(item, found)
-
-
-def _prune_schemas(paths: dict[str, Any], schemas: dict[str, Any]) -> dict[str, Any]:
-    """Keep only the component schemas reachable from the public operations."""
-
-    needed: set[str] = set()
-    _collect_refs(paths, needed)
-    keep: set[str] = set()
-    while needed:
-        name = needed.pop()
-        if name in keep or name not in schemas:
-            continue
-        keep.add(name)
-        _collect_refs(schemas[name], needed)
-    return {name: schema for name, schema in schemas.items() if name in keep}
-
-
-def render_contract() -> str:
-    """Serialize the committed public contract deterministically."""
-
-    from app.main import app
-
-    schema = app.openapi()
     from app.api.public_v1 import V1_PREFIX
 
-    paths = {
-        path: item
-        for path, item in (schema.get("paths") or {}).items()
-        if path.startswith(V1_PREFIX + "/")
-    }
+    schema = build_openapi(_load_app)
+    select_paths(schema, included_prefix=V1_PREFIX + "/")
+    paths: dict[str, Any] = schema.get("paths") or {}
+    components: dict[str, Any] = schema["components"]
     contract: dict[str, Any] = {
         "openapi": schema.get("openapi", "3.1.0"),
         "info": {
@@ -138,12 +127,19 @@ def render_contract() -> str:
         "servers": [{"url": "/"}],
         "paths": paths,
         "components": {
-            "securitySchemes": schema["components"]["securitySchemes"],
-            "schemas": _prune_schemas(paths, schema["components"].get("schemas", {})),
+            "securitySchemes": components["securitySchemes"],
+            "schemas": components.get("schemas", {}),
         },
     }
+    prune_unreferenced_schemas(contract)
     _validate(contract)
-    return json.dumps(contract, indent=2, ensure_ascii=False) + "\n"
+    return contract
+
+
+def render_contract() -> str:
+    """Serialize the committed public contract deterministically."""
+
+    return render_json(build_contract(), sort_keys=False, ensure_ascii=False)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -155,22 +151,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    rendered = render_contract()
-    if args.check:
-        existing = OUTPUT.read_text(encoding="utf-8") if OUTPUT.is_file() else ""
-        if existing != rendered:
-            print(
-                f"{OUTPUT} is stale; run `uv run python tools/export_public_api.py`",
-                file=sys.stderr,
-            )
-            return 1
-        print(f"{OUTPUT} is up to date")
-        return 0
-
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(rendered, encoding="utf-8", newline="\n")
-    print(f"wrote {OUTPUT}")
-    return 0
+    return export_openapi(
+        OUTPUT,
+        document_provider=build_contract,
+        check=args.check,
+        sort_keys=False,
+        ensure_ascii=False,
+    )
 
 
 if __name__ == "__main__":

@@ -7,6 +7,10 @@ FastAPI application, which builds its schema at import time.
     python tools/export_openapi.py --check        # committed JSON freshness
     python tools/export_openapi.py --check-types  # committed schema.d.ts freshness
 
+Deterministic JSON rendering, freshness checks and write/check semantics come
+from ``quoin_devtools.openapi``; this host keeps the app import bootstrap and
+the local TypeScript codegen check.
+
 ``--check-types`` runs the pinned generator from ``web/codegen`` (install it
 once with ``npm install`` there); it never reaches the network. The codegen
 workspace carries its own TypeScript 5.x because this repo's web toolchain uses
@@ -16,12 +20,14 @@ TypeScript 7, which is outside the generator's peer range.
 from __future__ import annotations
 
 import argparse
-import json
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
+
+from quoin_devtools.openapi import build_openapi, export_openapi, render_json
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "web" / "src" / "api" / "openapi.json"
@@ -30,10 +36,15 @@ CODEGEN = ROOT / "web" / "codegen"
 TYPES_GENERATOR = CODEGEN / "node_modules" / "openapi-typescript" / "bin" / "cli.js"
 
 
-def render_schema() -> str:
+def _load_app() -> Any:
     from app.main import app
 
-    return json.dumps(app.openapi(), indent=2, ensure_ascii=False) + "\n"
+    return app
+
+
+def render_schema() -> str:
+    schema = build_openapi(_load_app)
+    return render_json(schema, sort_keys=False, ensure_ascii=False)
 
 
 def _node_command() -> str | None:
@@ -106,25 +117,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    rendered = render_schema()
-    if args.check:
-        existing = OUTPUT.read_text(encoding="utf-8") if OUTPUT.is_file() else ""
-        if existing != rendered:
-            print(
-                f"{OUTPUT} is stale; run `uv run python tools/export_openapi.py`",
-                file=sys.stderr,
-            )
-            return 1
-        print(f"{OUTPUT} is up to date")
-        return 0
+    if args.check_types and not args.check:
+        return check_types(render_schema())
 
-    if args.check_types:
-        return check_types(rendered)
-
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(rendered, encoding="utf-8", newline="\n")
-    print(f"wrote {OUTPUT}")
-    return 0
+    return export_openapi(
+        OUTPUT,
+        load_app=_load_app,
+        check=args.check,
+        sort_keys=False,
+        ensure_ascii=False,
+    )
 
 
 if __name__ == "__main__":

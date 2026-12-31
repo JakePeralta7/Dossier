@@ -890,3 +890,7 @@ rendered from `app.main` (into a temp dir) and diffs the result with the committ
 `web/src/api/openapi.json` and diffs that. The two inputs match whenever `--check` passes, but
 they are not the same check: `--check-types` also catches a stale `schema.d.ts` after a codegen
 change, while `check:api` is the offline one. `--check` (JSON freshness) needs no Node.
+Deterministic OpenAPI JSON rendering/freshness, path selection, schema pruning and
+operation-ID/security validation come from the exact-pinned dev dependency
+`quoin-devtools` (`quoin_devtools.openapi`); the app bootstrap, public contract policy,
+runtime security decoration and TypeScript codegen stay host-owned.

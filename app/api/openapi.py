@@ -14,6 +14,10 @@ security requirement (the oasdiff breaking-change gate treats one as
 session probe changed. The schemes themselves are declared once in
 ``components.securitySchemes``, and decorated operations document the 401/403
 problem responses the middleware can produce.
+
+This security decoration stays host-owned: the export/select/prune/validate
+helpers live in dev tooling, while this runtime app module must stay importable
+without dev-only dependencies.
 """
 
 from __future__ import annotations

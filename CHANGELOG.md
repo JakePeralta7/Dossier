@@ -9,14 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Dev/CI tooling now uses the exact-pinned `quoin-devtools==0.1.0` dev
-  dependency (PyPI, zero core dependencies) in the independent
-  `mcp/dossier-mcp` uv project: its `tests/test_ci_parity.py` delegates
-  workflow job/step parsing and required-gate comparison to
-  `quoin_devtools.ci_parity` while preserving the MCP job/working-directory,
-  action-pin and Dependabot assertions. Root `tests/test_ci_integrity.py`
-  keeps its YAML workflow metadata checks because they cover fields outside
-  `ci_parity`'s run-step parser.
+- Root dev tooling adds the exact-pinned `quoin-devtools==0.1.0` dev dependency
+  (PyPI, zero core dependencies, dev-only so the `--no-dev` runtime images stay
+  unchanged). `tools/export_openapi.py`, `tools/export_public_api.py` and
+  `tools/export_job_kinds.py` delegate deterministic JSON rendering/freshness,
+  write/check semantics, path selection, unreferenced-schema pruning and
+  operation-ID/security validation to `quoin_devtools.openapi`; host-owned app
+  bootstrap, public allowlist/path/JSON-media policy, runtime security
+  decoration (`app/api/openapi.py`) and the job-kind catalog projection remain
+  local. Committed OpenAPI, public-contract and job-kind artifacts are
+  unchanged; migrating verify/testing/codegen helpers is future work.
+- Dev/CI tooling in the independent `mcp/dossier-mcp` uv project uses the
+  exact-pinned `quoin-devtools==0.1.0` dev dependency (PyPI, zero core
+  dependencies): its `tests/test_ci_parity.py` delegates workflow job/step
+  parsing and required-gate comparison to `quoin_devtools.ci_parity` while
+  preserving the MCP job/working-directory, action-pin and Dependabot
+  assertions. Root `tests/test_ci_integrity.py` keeps its YAML workflow
+  metadata checks because they cover fields outside `ci_parity`'s run-step
+  parser.
 - Repository structure normalized per hub ADR 0029: Alembic environment and
   revisions moved from `migrations/` to `alembic/` (with `alembic.ini`
   `script_location = alembic`), the local-dev overlay is
