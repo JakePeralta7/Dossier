@@ -4,12 +4,18 @@ Every non-2xx API response uses :class:`ErrorOut`, an RFC 9457 problem
 document (``application/problem+json``, with ``application/json`` still
 accepted by clients) extended with Dossier's stable ``code``. Routers document
 only the statuses a route can really produce by passing ``responses=errors(...)``;
-the handlers in :mod:`app.api.errors` are what actually builds the payload.
+the handlers in :mod:`app.api.errors` are what actually builds the payload
+through the shared ``quoin-web`` problem helpers. The OpenAPI models and
+``errors(...)`` builder stay host-owned because their names, schemas and
+descriptions are Dossier's public contract (``quoin-web``'s ``ProblemDetail``
+is a differently shaped generic model, not this schema).
 """
 
 from __future__ import annotations
 
 from typing import Any
+
+from quoin_web.problems import DEFAULT_PROBLEM_TYPE, PROBLEM_MEDIA_TYPE
 
 from app.api.schemas.common import APIModel
 
@@ -41,7 +47,7 @@ class ErrorOut(APIModel):
     - ``errors``: field-level failures (validation and settings errors).
     """
 
-    type: str = "about:blank"
+    type: str = DEFAULT_PROBLEM_TYPE
     title: str
     status: int
     detail: str
@@ -64,7 +70,7 @@ def _error_response(description: str) -> dict[str, Any]:
         "model": ErrorOut,
         "description": description,
         "content": {
-            "application/problem+json": {
+            PROBLEM_MEDIA_TYPE: {
                 "schema": {"$ref": "#/components/schemas/ErrorOut"},
             },
         },

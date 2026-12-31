@@ -105,6 +105,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- API errors: problem envelopes, validation flattening and FastAPI responses
+  now build on the exact-pinned `quoin-web[fastapi]==0.1.0` package. Dossier
+  keeps its host-owned `ErrorOut`/`FieldErrorOut`/`errors(...)` OpenAPI
+  contract, error codes/statuses, `HTTPError` header/status normalization,
+  request-id carrier, safe 500 behavior and OpenAPI schema unchanged. Request
+  validation adopts quoin-web's safe policy: allowlisted static Pydantic
+  messages are kept (credential-redacted), parsing/custom-validator details
+  collapse to `invalid value` instead of echoing submitted input,
+  non-identifier location segments (including map keys and hyphenated/header
+  aliases such as `If-Match`) become `<key>` and extra-forbidden keys
+  `<extra>`, and the non-object-body field fallback stays `request`; tests
+  cover the safe policy, request-id isolation and the exact package pin. JSON
+  logging, log redaction and request-id plumbing remain host-owned for a later
+  rollout.
 - Backend: the SPA CSP `connect-src` Host predicate now comes from the
   exact-pinned `quoin-net==0.1.0` package (`host_header_is_safe`) instead
   of a local regex; the emitted policy is unchanged.

@@ -435,8 +435,12 @@ status. `instance` is the request path when it is known, and `request_id` is
 the `X-Request-ID` correlation id when one is bound. On validation and
 settings failures `errors` lists one entry per request location with the
 validator's (or envelope) code and a flattened location (`title`,
-`items.0.name`, or `request` for a non-object body); there is no legacy
-`fields` map on the wire. The OpenAPI `ErrorOut` schema
+`items.0.name`, or `request` for a non-object body); validation details follow
+`quoin-web`'s safe policy (allowlisted static Pydantic messages pass through
+credential redaction, while parsing/custom-validator details use the generic
+`invalid value`, non-identifier location segments such as map keys and header
+aliases like `If-Match` become `<key>`, and extra-forbidden keys `<extra>`);
+there is no legacy `fields` map on the wire. The OpenAPI `ErrorOut` schema
 types the same members, documents both media types, and routers document only
 the statuses a route can really produce with `responses=errors(...)`, so
 `schema.d.ts` types every error as `ErrorOut`.

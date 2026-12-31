@@ -7,7 +7,10 @@ the application in ``app.main``.
 Every failure - domain, ``HTTPException``, request validation or a bug - is
 answered with the RFC 9457 problem document defined by
 :class:`~app.api.schemas.errors.ErrorOut` (``application/problem+json``;
-clients also accept ``application/json``):
+clients also accept ``application/json``). The envelope construction,
+validation flattening and FastAPI response helper come from ``quoin-web``;
+Dossier keeps its error codes/statuses, OpenAPI models, request-id carrier,
+validation location policy, logging and safe-500 behavior here:
 
 - ``DomainError``: ``code`` is the exception class name (``ConflictError``,
   ``NotFoundError``, ...) and ``detail`` its message; the exception owns the
@@ -18,6 +21,11 @@ clients also accept ``application/json``):
   the exception's detail (JSON-encoded when it is not a string).
 - ``RequestValidationError``: 422, code ``ValidationError``, a fixed summary in
   ``detail`` and one flattened ``errors`` entry per request location.
+  Flattening uses quoin-web's safe validation policy: allowlisted static
+  Pydantic messages pass through credential redaction, parsing/custom-validator
+  details collapse to the generic ``invalid value``, non-identifier location
+  segments (map keys and header aliases such as ``If-Match``) become ``<key>``
+  and extra-forbidden keys ``<extra>``.
 - Anything else: logged with a traceback server-side and answered with a fixed
   500 body; the exception message never reaches the client.
 
@@ -30,12 +38,16 @@ from __future__ import annotations
 
 import json
 import logging
-from http import HTTPStatus
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from quoin_web import PROBLEM_MEDIA_TYPE as PROBLEM_MEDIA_TYPE
+from quoin_web.fastapi import FastAPIProblemConfig
+from quoin_web.fastapi import problem_response as shared_problem_response
+from quoin_web.problems import LocationPolicy, ProblemPolicy, flatten_validation_error
+from quoin_web.problems import problem_payload as shared_problem_payload
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.exceptions import DomainError
@@ -44,20 +56,28 @@ from app.core.registry import UnknownRegistration
 
 logger = logging.getLogger("dossier.api")
 
-#: The canonical error media type; ``application/json`` stays accepted.
-PROBLEM_MEDIA_TYPE = "application/problem+json"
 
-# The first ``loc`` item is the request part, not a field the caller sent.
-_LOC_PREFIXES = frozenset({"body", "query", "path", "header", "cookie"})
+def _host_request_id() -> str | None:
+    """Dossier's bound id from app.core.logging until the request-id migration."""
+
+    return get_current_request_id() or None
 
 
-def _title(status: int) -> str:
-    """Short human-readable summary for one HTTP status."""
+def _host_request_id_for_request(_request: Request) -> str | None:
+    return _host_request_id()
 
-    try:
-        return HTTPStatus(status).phrase
-    except ValueError:
-        return "Error"
+
+_PROBLEM_POLICY = ProblemPolicy(request_id_provider=_host_request_id)
+
+# Keep Dossier's historical validation fallbacks (`request` for a non-object
+# body and the lowercase generic detail); quoin-web supplies the safe
+# allowlist/redaction/sanitization policy.
+_VALIDATION_LOCATION_POLICY = LocationPolicy(
+    fallback_field="request",
+    default_detail="invalid value",
+)
+
+_PROBLEM_CONFIG = FastAPIProblemConfig(request_id_provider=_host_request_id_for_request)
 
 
 def problem_payload(
@@ -72,24 +92,18 @@ def problem_payload(
 
     ``instance`` is the request path when one is available; ``request_id`` is
     added only while a correlation id is bound. Field-level failures ride
-    only in the canonical ``errors`` array.
+    only in the canonical ``errors`` array. Delegates envelope construction to
+    ``quoin-web`` with Dossier's request-id policy.
     """
 
-    payload: dict[str, Any] = {
-        "type": "about:blank",
-        "title": _title(status),
-        "status": status,
-        "detail": detail,
-        "code": code,
-    }
-    if instance:
-        payload["instance"] = instance
-    request_id = get_current_request_id()
-    if request_id:
-        payload["request_id"] = request_id
-    if errors:
-        payload["errors"] = errors
-    return payload
+    return shared_problem_payload(
+        status=status,
+        code=code,
+        detail=detail,
+        instance=instance,
+        errors=errors,
+        policy=_PROBLEM_POLICY,
+    )
 
 
 def problem_response(
@@ -100,18 +114,19 @@ def problem_response(
     detail: str,
     errors: list[dict[str, str]] | None = None,
 ) -> JSONResponse:
-    """One error response for a request, with the canonical media type."""
+    """One error response for a request, with the canonical media type.
 
-    return JSONResponse(
-        status_code=status,
-        content=problem_payload(
-            status=status,
-            code=code,
-            detail=detail,
-            instance=request.url.path,
-            errors=errors,
-        ),
-        media_type=PROBLEM_MEDIA_TYPE,
+    Delegates to ``quoin-web``'s FastAPI response helper with Dossier's
+    request-id policy.
+    """
+
+    return shared_problem_response(
+        request,
+        status=status,
+        code=code,
+        detail=detail,
+        errors=errors,
+        config=_PROBLEM_CONFIG,
     )
 
 
@@ -121,20 +136,12 @@ def _validation_details(exc: RequestValidationError) -> list[dict[str, str]]:
     ``loc`` is ``("body", "items", 0, "name")`` for a nested list item, so the
     prefix is dropped and the key becomes ``items.0.name``. Errors without a
     location (a body that is not an object at all) become ``request``. Every
-    entry keeps its validator code.
+    entry keeps its validator code; quoin-web's safe location/detail policy
+    redacts or collapses submitted input and replaces non-identifier location
+    segments (map keys and header aliases such as ``If-Match``) with ``<key>``.
     """
 
-    errors: list[dict[str, str]] = []
-    for error in exc.errors():
-        loc = [str(part) for part in error.get("loc", ())]
-        if loc and loc[0] in _LOC_PREFIXES:
-            loc = loc[1:]
-        key = ".".join(loc) or "request"
-        message = str(error.get("msg", "invalid value"))
-        errors.append(
-            {"field": key, "code": str(error.get("type") or "invalid"), "detail": message}
-        )
-    return errors
+    return flatten_validation_error(exc, location_policy=_VALIDATION_LOCATION_POLICY)
 
 
 async def domain_error_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -189,6 +196,8 @@ async def internal_error_handler(request: Request, exc: Exception) -> JSONRespon
 
 
 def install_error_handlers(app: FastAPI) -> None:
+    """Install Dossier's host handlers (rendered through quoin-web helpers)."""
+
     app.add_exception_handler(DomainError, domain_error_handler)
     app.add_exception_handler(UnknownRegistration, unknown_registration_handler)
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)

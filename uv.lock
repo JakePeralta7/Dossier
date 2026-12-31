@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -402,6 +402,7 @@ dependencies = [
     { name = "python-multipart" },
     { name = "quoin-auth" },
     { name = "quoin-net" },
+    { name = "quoin-web", extra = ["fastapi"] },
     { name = "redis" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "uuid-utils" },
@@ -478,6 +479,7 @@ requires-dist = [
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.5,<7" },
     { name = "quoin-auth", specifier = "==0.1.0" },
     { name = "quoin-net", specifier = "==0.1.0" },
+    { name = "quoin-web", extras = ["fastapi"], specifier = "==0.1.0" },
     { name = "redis", specifier = ">=5,<6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17.7" },
     { name = "sherpa-onnx", marker = "extra == 'worker'", specifier = ">=1.12,<2" },
@@ -1777,6 +1779,20 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/ff/bd/86931cb4667b4a9fa8dcf160bd1fda33f839471b5d2285b85e5259bee270/quoin_net-0.1.0.tar.gz", hash = "sha256:4bda51b145926773c1ef76a96ab95b484d985b27cec92f504cc99e546828075e", size = 12651, upload-time = "2026-12-20T07:45:27.6Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/65/d0/a61f8b2e5884fdf675fb95b00c13a1bcb07fc8cce6b27732b46dedc38426/quoin_net-0.1.0-py3-none-any.whl", hash = "sha256:f25391e851ffd2e0cf6fec210e2b6e57d0cf3b3518886cc4badcfe09f0d7236b", size = 14780, upload-time = "2026-12-20T07:45:26.565Z" },
+]
+
+[[package]]
+name = "quoin-web"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/16/91/f9b46e5496782c19d20d45644446a45255dc53dab8be0c82933a7cfeb35f/quoin_web-0.1.0.tar.gz", hash = "sha256:2ae6e4a334fb10da4bf102c4e1ee17a965633ca8f0f80d8e6b438c56842d20b9", size = 27141, upload-time = "2026-12-30T23:01:21.317Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4d/7a/0797cfab165968f189a1be1b705d75bfe74146c5b5e640057231376ea1c5/quoin_web-0.1.0-py3-none-any.whl", hash = "sha256:b6947d7dacd559bfa2f8a642bbe3af63d1d5e1c3b5489b30effe32ed13c61929", size = 30010, upload-time = "2026-12-30T23:01:20.268Z" },
+]
+
+[package.optional-dependencies]
+fastapi = [
+    { name = "fastapi" },
 ]
 
 [[package]]

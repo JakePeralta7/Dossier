@@ -104,7 +104,9 @@ async def test_validation_errors_use_the_canonical_envelope(client: AsyncClient)
     assert error.request_id == "corr-validation"
     # Field-level failures are canonical entries only.
     assert error.errors
-    assert {item.field for item in error.errors} == {"name"}
+    assert [(item.field, item.code, item.detail) for item in error.errors] == [
+        ("name", "missing", "Field required")
+    ]
 
 
 async def test_person_and_episode_routes(client: AsyncClient) -> None:
@@ -316,7 +318,10 @@ async def test_nested_validation_errors_use_dotted_keys(client: AsyncClient) -> 
 
     error = assert_error(response, 422, "ValidationError")
     assert error.errors is not None
-    assert {item.field for item in error.errors} == {"turn_ids.0"}
+    assert {(item.field, item.code, item.detail) for item in error.errors} == {
+        ("turn_ids.0", "uuid_parsing", "invalid value")
+    }
+    assert "not-a-uuid" not in response.text
 
 
 async def test_unsatisfiable_range_uses_the_error_contract(
