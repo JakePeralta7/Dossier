@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from httpx import AsyncClient, Response
+from httpx import AsyncClient
 
 from app.api.deps import get_match_service, get_media_service
 from app.api.errors import install_error_handlers
@@ -26,33 +26,11 @@ from app.services.media import MediaService
 from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from tests.fakes import FakeObjectStore
+from tests.helpers import assert_error
+from tests.helpers import season_id as _season_id
 from tests.settings_support import apply_settings
 
 MISSING_ID = "01a251e0-0000-7000-8000-000000000000"
-
-
-def assert_error(response: Response, status: int, code: str | None = None) -> ErrorOut:
-    """Assert the status and that the body validates against the one schema."""
-
-    assert response.status_code == status, response.text
-    error = ErrorOut.model_validate(response.json())
-    # Canonical members are authoritative for every handled error.
-    assert error.type == "about:blank"
-    assert error.title
-    assert error.status == status
-    assert error.instance is not None
-    if code is not None:
-        assert error.code == code
-    return error
-
-
-async def _season_id(client: AsyncClient, show_id: object) -> str:
-    response = await client.post(
-        f"/api/shows/{show_id}/seasons",
-        json={"name": f"Season {uuid4().hex[:8]}"},
-    )
-    assert response.status_code == 201, response.text
-    return response.json()["id"]
 
 
 @pytest.fixture

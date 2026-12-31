@@ -39,7 +39,7 @@ from app.edit.render import default_times, requested_times
 from app.edit.runner import FilmCraftResult, FilmCraftRunner
 from app.edit.ticks import rate_fraction, seconds_to_ticks
 from app.main import app
-from app.media.probe import AudioInfo, MediaError, ProbeResult, VideoInfo, probe_async
+from app.media.probe import AudioInfo, ProbeResult, VideoInfo, probe_async
 from app.models.episode import Episode
 from app.models.show import Show
 from app.repositories.unit_of_work import UnitOfWork
@@ -51,7 +51,7 @@ from app.services.paths import (
     workspace_prefix_for,
 )
 from tests.factories import EpisodeFactory, ShowFactory
-from tests.fakes import FakeObjectStore
+from tests.fakes import FakeObjectStore, ProbeStub
 from tests.filmcraft_fakes import FakeRunner
 from tests.settings_support import apply_settings
 
@@ -70,22 +70,6 @@ def datasets_dir(tmp_path: Path) -> Path:
 @pytest.fixture
 def exports_dir(tmp_path: Path) -> Path:
     return tmp_path / "exports"
-
-
-class ProbeStub:
-    """A canned probe: one result repeats, several are consumed in order."""
-
-    def __init__(self, *results: ProbeResult) -> None:
-        self.results = list(results)
-        self.calls: list[Path] = []
-
-    async def __call__(self, path: Path | str) -> ProbeResult:
-        self.calls.append(Path(path))
-        if not self.results:
-            raise MediaError("no canned probe result")
-        if len(self.results) == 1:
-            return self.results[0]
-        return self.results.pop(0)
 
 
 @pytest.fixture

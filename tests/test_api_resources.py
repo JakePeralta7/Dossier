@@ -18,6 +18,7 @@ from app.core.ids import new_uuid7
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.resources import ResourceService
 from tests.fakes import FakeObjectStore
+from tests.helpers import assert_error
 from tests.media_fixtures import make_audio, make_font, make_image, make_video
 from tests.settings_support import apply_settings
 
@@ -34,14 +35,6 @@ def resources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "resources"
     apply_settings(monkeypatch, resources_dir=root)
     return root
-
-
-def assert_error(response: Response, status: int, code: str | None = None) -> ErrorOut:
-    assert response.status_code == status, response.text
-    error = ErrorOut.model_validate(response.json())
-    if code is not None:
-        assert error.code == code
-    return error
 
 
 async def _show(client: AsyncClient, name: str = "Resources Show") -> dict[str, object]:

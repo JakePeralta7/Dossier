@@ -13,7 +13,7 @@ from urllib.parse import quote
 from uuid import UUID
 
 import pytest
-from httpx import AsyncClient, Response
+from httpx import AsyncClient
 
 from app.api.deps import (
     get_edit_bundle_service,
@@ -23,7 +23,6 @@ from app.api.deps import (
     get_job_queue,
     get_resource_service,
 )
-from app.api.schemas.errors import ErrorOut
 from app.core.ids import new_uuid7
 from app.media.storage import resolve_under
 from app.models.episode import Episode
@@ -39,6 +38,7 @@ from app.services.edit_translation import EditTranslationService
 from app.services.resources import ResourceService
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import FakeJobQueue, FakeObjectStore
+from tests.helpers import assert_error
 from tests.media_fixtures import make_font
 from tests.settings_support import apply_settings
 
@@ -181,14 +181,6 @@ def encoded(name: str) -> str:
 
 def token_headers(token: str) -> dict[str, str]:
     return {"X-Dossier-Edit-Token": token}
-
-
-def assert_error(response: Response, status: int, code: str | None = None) -> ErrorOut:
-    assert response.status_code == status, response.text
-    error = ErrorOut.model_validate(response.json())
-    if code is not None:
-        assert error.code == code
-    return error
 
 
 async def create_session(client: AsyncClient, episode_id: object) -> dict[str, Any]:

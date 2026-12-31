@@ -40,7 +40,7 @@ from app.core.exceptions import (
 )
 from app.edit.ticks import rate_fraction, seconds_to_ticks
 from app.main import app
-from app.media.probe import AudioInfo, MediaError, ProbeResult, VideoInfo
+from app.media.probe import AudioInfo, ProbeResult, VideoInfo
 from app.media.storage import UploadItem
 from app.models.episode import Episode
 from app.models.show import Show
@@ -71,7 +71,7 @@ from app.storage.base import (
     PutResult,
 )
 from tests.factories import EpisodeFactory, ShowFactory
-from tests.fakes import CountingStore, FakeJobQueue, FakeObjectStore
+from tests.fakes import CountingStore, FakeJobQueue, FakeObjectStore, ProbeStub
 from tests.filmcraft_fakes import FakeRunner, png_bytes
 from tests.media_fixtures import make_font
 
@@ -91,22 +91,6 @@ def _enabled_logger(name: str) -> Iterator[None]:
         yield
     finally:
         logger.disabled = was_disabled
-
-
-class ProbeStub:
-    """A canned probe: one result repeats, several are consumed in order."""
-
-    def __init__(self, *results: ProbeResult) -> None:
-        self.results = list(results)
-        self.calls: list[Path] = []
-
-    async def __call__(self, path: Path | str) -> ProbeResult:
-        self.calls.append(Path(path))
-        if not self.results:
-            raise MediaError("no canned probe result")
-        if len(self.results) == 1:
-            return self.results[0]
-        return self.results.pop(0)
 
 
 # The proxy encode is the real PyAV one; these tests use real fixture clips

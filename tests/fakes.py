@@ -1,4 +1,4 @@
-"""Shared in-memory fakes: ``ObjectStore`` and ``JobQueue`` test doubles.
+"""Shared in-memory fakes: ``ObjectStore``, ``JobQueue`` and media probe doubles.
 
 One home for the fakes every API/service test file shares. ``FakeObjectStore``
 carries the GC listing/GET failure-injection knobs formerly local to
@@ -13,6 +13,7 @@ import hashlib
 import io
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import UUID
 
@@ -23,6 +24,7 @@ from app.core.exceptions import (
     StorageRangeNotSatisfiableError,
     StorageUnsupportedError,
 )
+from app.media.probe import MediaError, ProbeResult
 from app.storage.base import (
     MultipartUploadEntry,
     ObjectEntry,
@@ -264,6 +266,22 @@ class FakeJobQueue:
         return True
 
 
+class ProbeStub:
+    """A canned probe: one result repeats, several are consumed in order."""
+
+    def __init__(self, *results: ProbeResult) -> None:
+        self.results = list(results)
+        self.calls: list[Path] = []
+
+    async def __call__(self, path: Path | str) -> ProbeResult:
+        self.calls.append(Path(path))
+        if not self.results:
+            raise MediaError("no canned probe result")
+        if len(self.results) == 1:
+            return self.results[0]
+        return self.results.pop(0)
+
+
 class CountingStore(FakeObjectStore):
     """Fake counting GETs, optionally failing PUTs mid-sequence."""
 
@@ -318,4 +336,10 @@ class PresignableStore(FakeObjectStore):
         )
 
 
-__all__ = ["CountingStore", "FakeJobQueue", "FakeObjectStore", "PresignableStore"]
+__all__ = [
+    "CountingStore",
+    "FakeJobQueue",
+    "FakeObjectStore",
+    "PresignableStore",
+    "ProbeStub",
+]

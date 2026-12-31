@@ -30,6 +30,7 @@ from app.services.edit_translation import EditTranslationService
 from app.services.paths import export_marker_key, export_media_key
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import FakeObjectStore
+from tests.helpers import assert_error
 from tests.settings_support import apply_settings, store_settings
 
 WORKSPACE = "episodes/edit-api"
@@ -53,14 +54,6 @@ def encoded(name: str) -> str:
     """Percent-encode a path parameter, forcing dots so ``..`` stays one segment."""
 
     return quote(name, safe="").replace(".", "%2E")
-
-
-def assert_error(response: Response, status: int, code: str | None = None) -> ErrorOut:
-    assert response.status_code == status, response.text
-    error = ErrorOut.model_validate(response.json())
-    if code is not None:
-        assert error.code == code
-    return error
 
 
 def _seed_export(
