@@ -6,6 +6,15 @@ All notable changes to `dossier-mcp` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Dev/CI tooling now uses the exact-pinned `quoin-devtools==0.1.0` dev
+  dependency (PyPI, zero core dependencies): `tests/test_ci_parity.py` uses
+  `quoin_devtools.ci_parity` for workflow job/step parsing and required-gate
+  comparison while retaining its MCP job, working-directory, full-SHA action
+  pin and Dependabot checks. `uv.lock` regenerated from PyPI; adoption/pin
+  tests added.
+
 ## [0.1.0]
 
 ### Added

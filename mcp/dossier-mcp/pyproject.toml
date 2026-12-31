@@ -26,6 +26,9 @@ dev = [
     "mypy>=2.4,<3",
     "ruff>=0.17.6,<1",
     "pyyaml>=6",
+    # Shared dev/CI tooling: workflow/job/step parsing and required-gate
+    # comparison for the MCP CI parity test; exact pin (zero core deps).
+    "quoin-devtools==0.1.0",
 ]
 
 [build-system]

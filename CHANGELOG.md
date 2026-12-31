@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Dev/CI tooling now uses the exact-pinned `quoin-devtools==0.1.0` dev
+  dependency (PyPI, zero core dependencies) in the independent
+  `mcp/dossier-mcp` uv project: its `tests/test_ci_parity.py` delegates
+  workflow job/step parsing and required-gate comparison to
+  `quoin_devtools.ci_parity` while preserving the MCP job/working-directory,
+  action-pin and Dependabot assertions. Root `tests/test_ci_integrity.py`
+  keeps its YAML workflow metadata checks because they cover fields outside
+  `ci_parity`'s run-step parser.
 - Repository structure normalized per hub ADR 0029: Alembic environment and
   revisions moved from `migrations/` to `alembic/` (with `alembic.ini`
   `script_location = alembic`), the local-dev overlay is
