@@ -334,10 +334,7 @@ def test_episode_workspace_prefix_legacy_head_walk(
     store: TrainingObjectStore, client: FakeS3Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seed_episode(client, workspace="shows/s/ep1")
-    monkeypatch.setenv(
-        "DOSSIER_DATABASE_URL",
-        os.environ.get("DOSSIER_TEST_DATABASE_URL", train_worker.database_dsn()),
-    )
+    monkeypatch.setenv("DOSSIER_DATABASE_URL", TEST_DATABASE_URL)
     show_id = episode_id = recorded_id = None
     with psycopg.connect(train_worker.database_dsn()) as conn, conn.cursor() as cursor:
         cursor.execute(

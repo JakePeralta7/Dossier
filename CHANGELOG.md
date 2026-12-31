@@ -18,7 +18,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bootstrap, public allowlist/path/JSON-media policy, runtime security
   decoration (`app/api/openapi.py`) and the job-kind catalog projection remain
   local. Committed OpenAPI, public-contract and job-kind artifacts are
-  unchanged; migrating verify/testing/codegen helpers is future work.
+  unchanged; migrating remaining verify/codegen helpers is future work.
+- `tests/conftest.py` now delegates disposable test-database URL normalization
+  and the fail-closed `_test`/destructive-name guard to exact-pinned
+  `quoin_devtools.pytest_helpers.require_destructive_database_url` (with the
+  explicit `DOSSIER_TEST_ALLOW_DESTRUCTIVE=1` override and credential-safe
+  errors). Dossier keeps its `DOSSIER_TEST_DATABASE_URL` env name and container
+  default, Alembic migration/seed, savepoint transaction isolation, settings
+  reset table targets, data-root isolation and client fixtures. DB-free
+  adoption/subprocess tests cover the default, URL normalization, non-`_test`
+  rejection, exact override acknowledgement and non-PostgreSQL rejection; test
+  modules reuse the guarded URL instead of duplicate env fallbacks.
 - Dev/CI tooling in the independent `mcp/dossier-mcp` uv project uses the
   exact-pinned `quoin-devtools==0.1.0` dev dependency (PyPI, zero core
   dependencies): its `tests/test_ci_parity.py` delegates workflow job/step

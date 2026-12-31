@@ -354,6 +354,15 @@ syntax, not that a digest still exists.
 ## Test database
 
 Tests need a disposable `dossier_test` database; never point them at `dossier`.
+`tests/conftest.py` validates `DOSSIER_TEST_DATABASE_URL` through the
+exact-pinned `quoin_devtools.pytest_helpers.require_destructive_database_url`
+guard: it normalizes PostgreSQL URLs (rejecting malformed/non-PostgreSQL
+schemes) and fails closed for database names that do not contain `_test`
+(without echoing credentials) before any migration runs.
+`DOSSIER_TEST_ALLOW_DESTRUCTIVE=1` explicitly acknowledges destruction of a
+disposable database with another name. When the variable is unset, the
+documented container default (`.../dossier_test`) still applies; an explicitly
+empty value fails closed.
 
 Host (disposable project; publishes Postgres on
 `127.0.0.1:${POSTGRES_TEST_PORT:-55432}` — set `POSTGRES_TEST_PORT=55433` to

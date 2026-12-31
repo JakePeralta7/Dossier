@@ -56,7 +56,11 @@ rm -f requirements.lock
 docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f detect --source /repo --redact --verbose
 ```
 
-Tests always use Postgres (never SQLite); disposable host test DB:
+Tests always use Postgres (never SQLite); disposable host test DB. `tests/conftest.py`
+guards the configured test database through `quoin_devtools.pytest_helpers`: the
+name must contain `_test` (the unset-env container default is `dossier_test`),
+and `DOSSIER_TEST_ALLOW_DESTRUCTIVE=1` is only for an explicitly disposable
+non-`_test` name:
 
 ```bash
 export POSTGRES_TEST_PORT=55433

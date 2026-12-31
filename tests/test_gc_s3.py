@@ -31,6 +31,7 @@ from app.storage.base import (
     MultipartUploadEntry,
     ObjectHead,
 )
+from tests.conftest import TEST_DATABASE_URL
 from tests.factories import EpisodeFactory, ShowFactory, SourceFactory
 from tests.fakes import FakeObjectStore
 
@@ -313,17 +314,11 @@ async def test_s3_resources_promote_committed_mid_sweep_is_kept(
     uow: UnitOfWork, episode: Episode, store: FakeObjectStore
 ) -> None:
     """A row committed during listing is seen by the pre-delete refresh."""
-    import os
-
     import psycopg
 
     from app.core.ids import new_uuid7
 
-    url = os.environ.get(
-        "DOSSIER_TEST_DATABASE_URL",
-        "postgresql+psycopg://dossier:devpassword@127.0.0.1:55432/dossier_test",
-    )
-    dsn = url.replace("postgresql+psycopg://", "postgresql://")
+    dsn = TEST_DATABASE_URL.replace("postgresql+psycopg://", "postgresql://")
     sha = "a5" * 32
     raced_show_id = new_uuid7()
     key = f"{raced_show_id}/font/{sha}/asset.ttf"

@@ -7,7 +7,6 @@ transaction is invisible to it). Every row it creates is deleted in ``finally``.
 
 from __future__ import annotations
 
-import os
 import socket
 import uuid
 from pathlib import Path
@@ -17,6 +16,7 @@ import psycopg
 import pytest
 
 from app.core.ids import new_uuid7
+from tests.conftest import TEST_DATABASE_URL
 
 pytest.importorskip("dossier_training")  # training/ is put on sys.path by conftest
 
@@ -138,10 +138,7 @@ async def test_eval_run_evaluates_and_stores_metrics(
     monkeypatch.setattr(
         train_worker, "create_store_from_env", lambda: TrainingObjectStore(client, "bucket")
     )
-    monkeypatch.setenv(
-        "DOSSIER_DATABASE_URL",
-        os.environ.get("DOSSIER_TEST_DATABASE_URL", train_worker.database_dsn()),
-    )
+    monkeypatch.setenv("DOSSIER_DATABASE_URL", TEST_DATABASE_URL)
 
     show_id = episode_id = model_id = job_id = None
     with psycopg.connect(train_worker.database_dsn()) as conn, conn.cursor() as cursor:

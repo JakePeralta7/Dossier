@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import psycopg
 from alembic import command
+from quoin_devtools.testing import quote_identifier
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
@@ -59,9 +60,7 @@ def _ensure_database(name: str) -> None:
     with psycopg.connect(admin_url.render_as_string(hide_password=False), autocommit=True) as conn:
         exists = conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone()
         if not exists:
-            from psycopg import sql
-
-            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+            conn.execute(f"CREATE DATABASE {quote_identifier(name)}")
 
 
 def _table_names(engine) -> set[str]:  # type: ignore[no-untyped-def]

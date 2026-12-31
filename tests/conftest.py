@@ -3,7 +3,8 @@
 The migration itself is under test: the session fixture runs ``alembic upgrade
 head`` once against ``DOSSIER_TEST_DATABASE_URL``. Every test then runs inside an
 outer transaction with a savepoint-bound AsyncSession, so no rows leak between
-tests. SQLite is never used.
+tests. The configured URL is validated by the shared quoin-devtools
+destructive-database guard before any migration runs. SQLite is never used.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from alembic import command
 from alembic.config import Config
+from quoin_devtools.pytest_helpers import require_destructive_database_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -66,9 +68,29 @@ if str(TRAINING_ROOT) not in sys.path:
 # Default matches `docker compose exec api pytest`: the Compose network reaches
 # Postgres as `postgres:5432`. Host runs must export
 # DOSSIER_TEST_DATABASE_URL (127.0.0.1:55432 with compose.test.yaml).
-TEST_DATABASE_URL = os.environ.get(
-    "DOSSIER_TEST_DATABASE_URL",
-    "postgresql+psycopg://dossier:devpassword@postgres:5432/dossier_test",
+TEST_DATABASE_URL_ENV = "DOSSIER_TEST_DATABASE_URL"
+DESTRUCTIVE_OVERRIDE_ENV = "DOSSIER_TEST_ALLOW_DESTRUCTIVE"
+DEFAULT_TEST_DATABASE_URL = "postgresql+psycopg://dossier:devpassword@postgres:5432/dossier_test"
+# Shared fail-closed guard: normalize the PostgreSQL URL and require a
+# disposable database name containing `_test` (dossier_test, and the derived
+# dossier_test_migrations database) unless DOSSIER_TEST_ALLOW_DESTRUCTIVE=1
+# explicitly acknowledges destruction. Errors never echo credentials. The
+# explicit mapping only exposes the two guard inputs, using the documented
+# container default when the URL variable is unset (an empty value still fails).
+_GUARD_ENV = {
+    TEST_DATABASE_URL_ENV: os.environ.get(TEST_DATABASE_URL_ENV, DEFAULT_TEST_DATABASE_URL),
+    DESTRUCTIVE_OVERRIDE_ENV: os.environ.get(DESTRUCTIVE_OVERRIDE_ENV, ""),
+}
+TEST_DATABASE_URL = require_destructive_database_url(
+    TEST_DATABASE_URL_ENV,
+    override_env=DESTRUCTIVE_OVERRIDE_ENV,
+    match="contains",
+    environ=_GUARD_ENV,
+    missing_message=(
+        "Cannot run tests: DOSSIER_TEST_DATABASE_URL is not set. "
+        "Point it at an empty PostgreSQL database whose name contains _test."
+    ),
+    error_context="the test suite runs Alembic migrations and deletes settings rows",
 )
 
 # Settings are instantiated at import time, so point every URL at the test
