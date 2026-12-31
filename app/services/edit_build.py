@@ -27,7 +27,7 @@ import logging
 import math
 import shutil
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
@@ -81,12 +81,18 @@ from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.edit_exports import publish_qc_stills_to_store
 from app.services.edit_projects import PROJECT_SCHEMA_VERSION, EditProjectService
+from app.services.edit_runtime import (
+    Progress,
+    lazy_object_store,
+    resolve_datasets_store,
+    resolve_episode_workspace,
+    resolve_working_set_cache,
+)
+from app.services.edit_runtime import report_progress as _report
 from app.services.paths import (
     captions_key,
     edit_dir,
     job_dir,
-    resolve_workspace_prefix,
-    scratch_workspace_path,
 )
 from app.services.selection import (
     select_angles,
@@ -102,14 +108,10 @@ from app.services.workcache import (
     pin_sources,
     pinned_source_path,
     presigned_source_url,
-    working_set_cache,
 )
-from app.storage import datasets_store
 from app.storage import resources_store as make_resources_store
 from app.storage.base import ObjectStore, read_stream, reading
 from app.storage.cache import WorkingSetCache
-
-Progress = Callable[[float, str], Awaitable[None]]
 
 # Same channel as the runner: build diagnostics, never media or biometrics.
 logger = logging.getLogger("dossier.edit")
@@ -162,21 +164,22 @@ class EditBuildService(BaseService):
         )
         self._runner = runner
         self._timeout_s = timeout_s
-        self._store = datasets_store(settings, injected=store)
+        self._store = resolve_datasets_store(injected=store)
         self._resources_store_injected = resources_store
         self._resources_store_cache: ObjectStore | None = None
         # Masters and finish resources materialize pinned in the cache for
         # the CLI passes; present when either root is bucket-backed.
-        self._cache = working_set_cache(self._store, cache)
+        self._cache = resolve_working_set_cache(self._store, cache=cache)
 
     @property
     def _resources_store(self) -> ObjectStore:
         """The resources store, built on first use (see EditProjectService)."""
 
-        if self._resources_store_cache is None:
-            self._resources_store_cache = make_resources_store(
-                settings, injected=self._resources_store_injected
-            )
+        self._resources_store_cache = lazy_object_store(
+            self._resources_store_cache,
+            injected=self._resources_store_injected,
+            factory=make_resources_store,
+        )
         return self._resources_store_cache
 
     async def build(
@@ -206,10 +209,11 @@ class EditBuildService(BaseService):
 
         # Copy the transcript pointer out before the read transaction ends:
         # the finish pass resolves the SRT through it, never a path.
-        prefix = await resolve_workspace_prefix(self._store, episode, sources)
+        prefix, root = await resolve_episode_workspace(
+            self._store, self._datasets_dir, episode, sources
+        )
         transcript_generation = int(episode.transcript_generation or 0)
         captions_sha256 = episode.captions_sha256 or ""
-        root = scratch_workspace_path(self._datasets_dir, prefix)
         title = episode.title
         duration_hint = episode.duration_s
 
@@ -785,11 +789,6 @@ def _qc_record(result: QcResult) -> dict[str, Any]:
             for still in result.stills
         ],
     }
-
-
-async def _report(progress: Progress | None, value: float, message: str) -> None:
-    if progress is not None:
-        await progress(value, message)
 
 
 def _sequence_name(title: str) -> str:

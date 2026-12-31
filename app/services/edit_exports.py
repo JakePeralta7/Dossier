@@ -36,7 +36,7 @@ import io
 import json
 import os
 import shutil
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
@@ -76,6 +76,14 @@ from app.repositories.resource import ResourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.edit_projects import EditProjectService
+from app.services.edit_runtime import (
+    Progress,
+    lazy_object_store,
+    resolve_datasets_store,
+    resolve_episode_workspace,
+    resolve_working_set_cache,
+)
+from app.services.edit_runtime import report_progress as _report
 from app.services.paths import (
     edit_dir,
     export_marker_key,
@@ -85,25 +93,17 @@ from app.services.paths import (
     qc_dir,
     qc_file_key,
     qc_manifest_key,
-    resolve_workspace_prefix,
-    scratch_workspace_path,
 )
 from app.services.track_refs import SourceSnapshot
-from app.services.workcache import working_set_cache
-from app.storage import (
-    datasets_store,
-    put_stream_file,
-)
 from app.storage import (
     exports_store as make_exports_store,
 )
+from app.storage import put_stream_file
 from app.storage import (
     resources_store as make_resources_store,
 )
 from app.storage.base import ObjectStore, reading
 from app.storage.cache import CacheRequest, WorkingSetCache
-
-Progress = Callable[[float, str], Awaitable[None]]
 
 # A deliverable name is one component with a media extension; the sidecar is
 # ``<name>.json`` and must never be requested as the export itself.
@@ -205,33 +205,35 @@ class EditExportService(BaseService):
         # The datasets twin (revision reads, QC stills) forwarded to every
         # EditProjectService child, and the deliverables twin (exports) this
         # service publishes through (both lazy secondary roots).
-        self._store = datasets_store(settings, injected=store)
+        self._store = resolve_datasets_store(injected=store)
         self._exports_store_injected = exports_store
         self._exports_store_cache: ObjectStore | None = None
         self._resources_store_injected = resources_store
         self._resources_store_cache: ObjectStore | None = None
         # Stored revisions embed cache paths for bucket masters/resources;
         # render/export re-materialize that pin set before opening them.
-        self._cache = working_set_cache(self._store, cache)
+        self._cache = resolve_working_set_cache(self._store, cache=cache)
 
     @property
     def _exports_store(self) -> ObjectStore:
         """The exports store, built on first use (see EditProjectService)."""
 
-        if self._exports_store_cache is None:
-            self._exports_store_cache = make_exports_store(
-                settings, injected=self._exports_store_injected
-            )
+        self._exports_store_cache = lazy_object_store(
+            self._exports_store_cache,
+            injected=self._exports_store_injected,
+            factory=make_exports_store,
+        )
         return self._exports_store_cache
 
     @property
     def _resources_store(self) -> ObjectStore:
         """The resources store, built on first use (see EditProjectService)."""
 
-        if self._resources_store_cache is None:
-            self._resources_store_cache = make_resources_store(
-                settings, injected=self._resources_store_injected
-            )
+        self._resources_store_cache = lazy_object_store(
+            self._resources_store_cache,
+            injected=self._resources_store_injected,
+            factory=make_resources_store,
+        )
         return self._resources_store_cache
 
     # ------------------------------------------------------------------ render
@@ -486,8 +488,9 @@ class EditExportService(BaseService):
             )
             for row in resource_rows
         )
-        prefix = await resolve_workspace_prefix(self._store, episode, sources)
-        root = scratch_workspace_path(self._datasets_dir, prefix)
+        prefix, root = await resolve_episode_workspace(
+            self._store, self._datasets_dir, episode, sources
+        )
         projects = EditProjectService(
             self._uow,
             store=self._store,
@@ -971,11 +974,6 @@ def _export_manifest(
         },
         "created_at": utc_now(),
     }
-
-
-async def _report(progress: Progress | None, value: float, message: str) -> None:
-    if progress is not None:
-        await progress(value, message)
 
 
 __all__ = [
