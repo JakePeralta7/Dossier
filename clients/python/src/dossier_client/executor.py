@@ -22,6 +22,8 @@ from dataclasses import dataclass, replace
 from typing import Any, NoReturn
 
 from pydantic import BaseModel, ValidationError
+from quoin_client.errors import ConfigurationError as _QuoinConfigurationError
+from quoin_client.errors import ResponseTooLargeError as _QuoinResponseTooLargeError
 
 from .errors import (
     ConfigurationError,
@@ -209,6 +211,8 @@ class _ExecutorCore:
             return self._prepare(ctx, operation)
         except DossierClientError as setup_error:
             self._fail(ctx, setup_error, attempts=0, duration_ms=0.0)
+        except _QuoinConfigurationError as exc:
+            self._fail(ctx, ConfigurationError(str(exc)), attempts=0, duration_ms=0.0)
         except Exception as exc:
             self._fail(
                 ctx,
@@ -216,6 +220,27 @@ class _ExecutorCore:
                 attempts=0,
                 duration_ms=0.0,
             )
+
+    def _transport_failure(
+        self, operation: Operation, prepared: PreparedRequest, exc: Exception
+    ) -> DossierClientError:
+        if isinstance(exc, DossierClientError):
+            return exc
+        if isinstance(exc, _QuoinResponseTooLargeError):
+            return ProtocolError(
+                f"{operation.method} {operation.path} returned a response that exceeded"
+                f" the size limit: {exc}",
+                status=None,
+                request_id=prepared.headers.get("X-Request-ID"),
+            )
+        if isinstance(exc, _QuoinConfigurationError):
+            return ConfigurationError(str(exc))
+        return TransportError(
+            f"{operation.method} {operation.path} failed before a response:"
+            f" {type(exc).__name__}: {exc}",
+            request_id=prepared.headers.get("X-Request-ID"),
+            retryable=True,
+        )
 
     @staticmethod
     def _map_success(
@@ -427,23 +452,19 @@ class SyncExecutor(_ExecutorCore):
                 response = self._transport.send(prepared)
             except Exception as exc:
                 elapsed = self._clock() - started
+                mapped = self._transport_failure(operation, prepared, exc)
+                if not isinstance(mapped, TransportError):
+                    self._fail(ctx, mapped, attempts=attempts, duration_ms=elapsed * 1000)
                 decision = self._retry_decision(
                     operation, attempts=attempts, elapsed=elapsed, transport_error=True
                 )
                 if decision.retry:
                     self._sleep(decision.delay or 0.0)
                     continue
-                self._fail(
-                    ctx,
-                    TransportError(
-                        f"{operation.method} {operation.path} failed before a response:"
-                        f" {type(exc).__name__}: {exc}",
-                        request_id=prepared.headers.get("X-Request-ID"),
-                        retryable=True,
-                    ),
-                    attempts=attempts,
-                    duration_ms=elapsed * 1000,
+                mapped.retryable = mapped.retryable and self._retry.method_retryable(
+                    operation.method, retry_safe=operation.retry_safe
                 )
+                self._fail(ctx, mapped, attempts=attempts, duration_ms=elapsed * 1000)
             elapsed = self._clock() - started
             if 200 <= response.status_code < 300:
                 try:
@@ -517,23 +538,19 @@ class AsyncExecutor(_ExecutorCore):
                 response = await self._transport.send(prepared)
             except Exception as exc:
                 elapsed = self._clock() - started
+                mapped = self._transport_failure(operation, prepared, exc)
+                if not isinstance(mapped, TransportError):
+                    self._fail(ctx, mapped, attempts=attempts, duration_ms=elapsed * 1000)
                 decision = self._retry_decision(
                     operation, attempts=attempts, elapsed=elapsed, transport_error=True
                 )
                 if decision.retry:
                     await self._sleep(decision.delay or 0.0)
                     continue
-                self._fail(
-                    ctx,
-                    TransportError(
-                        f"{operation.method} {operation.path} failed before a response:"
-                        f" {type(exc).__name__}: {exc}",
-                        request_id=prepared.headers.get("X-Request-ID"),
-                        retryable=True,
-                    ),
-                    attempts=attempts,
-                    duration_ms=elapsed * 1000,
+                mapped.retryable = mapped.retryable and self._retry.method_retryable(
+                    operation.method, retry_safe=operation.retry_safe
                 )
+                self._fail(ctx, mapped, attempts=attempts, duration_ms=elapsed * 1000)
             elapsed = self._clock() - started
             if 200 <= response.status_code < 300:
                 try:

@@ -35,6 +35,29 @@ class _StubResponse:
         self.status_code = status_code
         self.headers = httpx.Headers(headers or {})
         self.content = content
+        self.closed = False
+
+    def iter_bytes(self):
+        if self.content:
+            yield self.content
+
+    async def aiter_bytes(self):
+        if self.content:
+            yield self.content
+
+    def close(self) -> None:
+        self.closed = True
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class _StubCookies:
+    def __init__(self) -> None:
+        self.cleared = 0
+
+    def clear(self) -> None:
+        self.cleared += 1
 
 
 class _StubSyncClient:
@@ -46,6 +69,7 @@ class _StubSyncClient:
         self.sent: list[tuple[httpx.Request, dict[str, Any]]] = []
         self.closed = False
         self.response = _StubResponse(200, {"x-request-id": "req-77"}, b'{"ok": true}')
+        self.cookies = _StubCookies()
         _StubSyncClient.last_kwargs = kwargs
         _StubSyncClient.instances.append(self)
 
@@ -66,6 +90,7 @@ class _StubAsyncClient:
         self.sent: list[tuple[httpx.Request, dict[str, Any]]] = []
         self.closed = False
         self.response = _StubResponse(201, {"x-request-id": "req-88"}, b'{"id": 1}')
+        self.cookies = _StubCookies()
         _StubAsyncClient.last_kwargs = kwargs
         _StubAsyncClient.instances.append(self)
 
@@ -86,6 +111,7 @@ def test_httpx_sync_transport_is_pooled_and_hardened(monkeypatch: pytest.MonkeyP
     kwargs = _StubSyncClient.last_kwargs
     assert kwargs["verify"] is True
     assert kwargs["follow_redirects"] is False
+    assert kwargs["trust_env"] is False
     limits = kwargs["limits"]
     assert limits.max_connections == 7
     assert limits.max_keepalive_connections == 3
@@ -100,7 +126,8 @@ def test_httpx_sync_transport_is_pooled_and_hardened(monkeypatch: pytest.MonkeyP
     assert str(sent_request.url) == request.url
     assert sent_request.headers["accept"] == "application/json"
     assert sent_request.extensions["timeout"]["read"] == 9
-    assert send_kwargs == {"follow_redirects": False}
+    assert send_kwargs["follow_redirects"] is False
+    assert send_kwargs["stream"] is True
     assert raw == RawResponse(
         status_code=200,
         headers={"x-request-id": "req-77"},
@@ -131,7 +158,8 @@ async def test_httpx_async_transport_is_pooled_and_hardened(
     assert sent_request.method == "POST"
     assert sent_request.content == b"{}"
     assert sent_request.extensions["timeout"]["write"] == 7
-    assert send_kwargs == {"follow_redirects": False}
+    assert send_kwargs["follow_redirects"] is False
+    assert send_kwargs["stream"] is True
     assert raw.request_id == "req-88"
 
     await transport.aclose()

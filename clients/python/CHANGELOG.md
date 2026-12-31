@@ -9,6 +9,18 @@ major version tracks the Dossier public API path major (1.x is `/api/v1`).
 
 ### Changed
 
+- Adopted the exact-pinned runtime dependency `quoin-client==0.1.0` (PyPI, no
+  path/workspace source) and regenerated the client `uv.lock`. Generic transport
+  primitives (httpx wrappers with TLS verification on, redirects off,
+  `trust_env` off, cookies never replayed and bounded response reads),
+  retry-safe constants, shared testing fakes and redaction primitives now come
+  from `quoin-client`; Dossier keeps its own error taxonomy/messages, registry,
+  executor, pagination, plugin interfaces, URL/path policy, base-URL/auth
+  defaults, generated models, operations/resources, client facade and
+  codegen/contract/wheel scripts. Quoin `ConfigurationError` and
+  `ResponseTooLargeError` are mapped to Dossier's error taxonomy, and
+  secret-bearing values remain redacted from reprs/errors.
+
 - Development scripts now use the exact-pinned dev dependency
   `quoin-devtools==0.1.0` (PyPI, zero core runtime dependencies; `uv.lock`
   refreshed): `scripts/generate_models.py` delegates deterministic generator

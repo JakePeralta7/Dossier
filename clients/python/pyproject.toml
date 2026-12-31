@@ -15,6 +15,7 @@ classifiers = [
 dependencies = [
     "httpx>=0.28.1,<1",
     "pydantic>=2.14.4,<3",
+    "quoin-client==0.1.0",
 ]
 
 [project.urls]

@@ -32,15 +32,52 @@ def test_project_metadata() -> None:
     assert project["name"] == "dossier-client"
     assert project["version"] == "0.1.0"
     assert project["requires-python"] == ">=3.14"
-    dependencies = " ".join(project["dependencies"])
-    assert "httpx" in dependencies
-    assert "pydantic" in dependencies
+    dependencies = project["dependencies"]
+    joined = " ".join(dependencies)
+    assert "httpx" in joined
+    assert "pydantic" in joined
+    assert "quoin-client==0.1.0" in dependencies
+    assert dependencies.count("quoin-client==0.1.0") == 1
+    assert not any(
+        dep.startswith("quoin-client @") or "/quoin-client" in dep for dep in dependencies
+    )
+    assert not any("file://" in dep for dep in dependencies)
 
 
 def test_project_is_not_a_uv_workspace() -> None:
     assert "workspace" not in PYPROJECT.get("tool", {}).get("uv", {})
     assert PYPROJECT["build-system"]["build-backend"] == "uv_build"
     assert PYPROJECT["tool"]["uv"]["build-backend"]["module-name"] == "dossier_client"
+
+
+def test_quoin_client_adoption_is_exact_pinned_and_shared() -> None:
+    project = PYPROJECT["project"]
+    dependencies = project["dependencies"]
+    assert dependencies.count("quoin-client==0.1.0") == 1
+    assert not any(
+        dep.startswith("quoin-client @") or "/quoin-client" in dep for dep in dependencies
+    )
+
+    # Genuine shared usage: transport/testing primitives come from quoin-client.
+    from quoin_client.testing import FakeTransport as QuoinFakeTransport
+    from quoin_client.transport import HttpxAsyncTransport as QuoinHttpxAsyncTransport
+    from quoin_client.transport import HttpxSyncTransport as QuoinHttpxSyncTransport
+
+    from dossier_client.testing import FakeTransport
+    from dossier_client.transport import HttpxAsyncTransport, HttpxSyncTransport
+
+    assert FakeTransport is QuoinFakeTransport
+    assert issubclass(HttpxSyncTransport, QuoinHttpxSyncTransport)
+    assert issubclass(HttpxAsyncTransport, QuoinHttpxAsyncTransport)
+
+    # Redaction primitive is shared.
+    from quoin_client.redaction import Redactor
+
+    from dossier_client.plugins.builtin import RedactionPlugin
+
+    plugin = RedactionPlugin(secrets=["dos_secretvalue123"])
+    assert isinstance(plugin._redactor, Redactor)
+    assert "[REDACTED]" in plugin.redact("token dos_secretvalue123")
 
 
 def test_import_does_not_pull_in_the_server() -> None:
@@ -83,7 +120,11 @@ def metadata(
     name: str = "dossier-client",
     version: str = "0.1.0",
     python: str = ">=3.14",
-    dependencies: tuple[str, ...] = ("httpx>=0.28.1,<1", "pydantic>=2.14.4,<3"),
+    dependencies: tuple[str, ...] = (
+        "httpx>=0.28.1,<1",
+        "pydantic>=2.14.4,<3",
+        "quoin-client==0.1.0",
+    ),
 ) -> str:
     lines = [
         "Metadata-Version: 2.4",
@@ -191,7 +232,7 @@ def test_script_delegates_distribution_checks_to_shared_package() -> None:
     assert spec.version == "0.1.0"
     assert spec.package == "dossier_client"
     assert spec.expected_python == ">=3.14"
-    assert spec.required_dependencies == ("httpx", "pydantic")
+    assert spec.required_dependencies == ("httpx", "pydantic", "quoin-client")
     assert spec.require_py_typed is True
     assert spec.check_sdist is False
     entries = spec.wheel_entries()

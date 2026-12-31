@@ -124,6 +124,13 @@ def test_redaction_removes_configured_secrets_longest_first() -> None:
     assert plugin.redact("xxabcdefyy") == "xx[REDACTED]yy"
 
 
+def test_redaction_removes_bearer_key_shapes() -> None:
+    plugin = RedactionPlugin()
+    assert plugin.redact("bearer=abc123secret") == "bearer=[REDACTED]"
+    assert plugin.redact("BEARER: abc123secret") == "BEARER=[REDACTED]"
+    assert "abc123secret" not in plugin.redact("note bearer: abc123secret")
+
+
 def test_redaction_never_clears_the_error_and_sets_a_safe_message() -> None:
     ctx = ErrorContext(
         operation=OperationView(make_operation()),

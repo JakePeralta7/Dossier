@@ -14,50 +14,20 @@ import re
 from collections.abc import Iterable
 
 from pydantic import SecretStr
+from quoin_client.redaction import REDACTED as _REDACTED
+from quoin_client.redaction import Redactor
 
 from ..base import ErrorContext, Plugin, PluginSlot
 
 __all__ = ["REDACTED", "RedactionPlugin"]
 
-REDACTED = "[REDACTED]"
+REDACTED = _REDACTED
 
-_TOKEN_KEY_RE = (
-    r"access[_-]?token|api[_-]?key|bearer|password|passwd|refresh[_-]?token|secret|token"
-)
-
-_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    # URL userinfo (user:password@host) before any token-shape rule.
-    (
-        re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@]+)@"),
-        rf"\1{REDACTED}@",
-    ),
-    (
-        re.compile(r"(?i)\b(proxy-authorization|authorization)\s*[:=]\s*[^\r\n]+"),
-        rf"\1: {REDACTED}",
-    ),
-    (
-        re.compile(r"(?i)\b(set-cookie|cookie)\s*[:=]\s*[^\r\n]+"),
-        rf"\1: {REDACTED}",
-    ),
-    (
-        re.compile(r"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*"),
-        f"Bearer {REDACTED}",
-    ),
-    # Dossier API tokens: dos_ + urlsafe base64. Recognized even when they
-    # appear outside an Authorization header (a URL, a note, an exception).
-    (
-        re.compile(r"\bdos_[A-Za-z0-9_-]{8,}"),
-        REDACTED,
-    ),
-    (
-        re.compile(rf"(?i)\b({_TOKEN_KEY_RE})\s*[:=]\s*[^\s,;&]+"),
-        rf"\1={REDACTED}",
-    ),
-    (
-        re.compile(r"\b(?:gh[pousr]|glpat|xox[abprs]|sk|pk)_[A-Za-z0-9_\-]{16,}\b"),
-        REDACTED,
-    ),
-)
+# quoin-client redacts Authorization/Cookie headers and `Bearer <token>` scheme
+# values, but not the legacy `bearer=...` / `bearer: ...` key form Dossier
+# historically scrubbed. Keep that coverage here while delegating the rest.
+_BEARER_KEY_RE = re.compile(r"(?i)\b(bearer)\s*[:=]\s*[^\s,;&]+")
+_BEARER_KEY_REPL = rf"\1={REDACTED}"
 
 
 class RedactionPlugin(Plugin):
@@ -67,21 +37,12 @@ class RedactionPlugin(Plugin):
     slot = PluginSlot.OBSERVABILITY
 
     def __init__(self, secrets: Iterable[str | SecretStr] = ()) -> None:
-        values: set[str] = set()
-        for secret in secrets:
-            raw = secret.get_secret_value() if isinstance(secret, SecretStr) else str(secret)
-            if raw:
-                values.add(raw)
-        self._secrets = tuple(sorted(values, key=len, reverse=True))
+        self._redactor = Redactor(secrets)
 
     def redact(self, text: str) -> str:
         """Return ``text`` with configured secrets and token-like values removed."""
-        result = text
-        for secret in self._secrets:
-            result = result.replace(secret, REDACTED)
-        for pattern, replacement in _PATTERNS:
-            result = pattern.sub(replacement, result)
-        return result
+        result = self._redactor.redact(text)
+        return _BEARER_KEY_RE.sub(_BEARER_KEY_REPL, result)
 
     def on_error(self, ctx: ErrorContext) -> None:
         for name, value in ctx.details.items():

@@ -39,7 +39,7 @@ PROJECT_DIR = Path(__file__).resolve().parents[1]
 DIST_DIR = PROJECT_DIR / "dist"
 SRC_DIR = PROJECT_DIR / "src"
 PACKAGE = "dossier_client"
-REQUIRED_DEPENDENCIES = ("httpx", "pydantic")
+REQUIRED_DEPENDENCIES = ("httpx", "pydantic", "quoin-client")
 
 #: Dossier's publishable-wheel exclusions (path parts, exact names, suffixes).
 FORBIDDEN_WHEEL = re.compile(

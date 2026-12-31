@@ -184,6 +184,7 @@ source = { editable = "." }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
+    { name = "quoin-client" },
 ]
 
 [package.dev-dependencies]
@@ -201,6 +202,7 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.28.1,<1" },
     { name = "pydantic", specifier = ">=2.14.4,<3" },
+    { name = "quoin-client", specifier = "==0.1.0" },
 ]
 
 [package.metadata.requires-dev]
@@ -846,6 +848,19 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/eb/d7/b00074526c27e4fb2076a4d8e749c9647b8124ca21b2429f9bb8d67e6db1/pyyaml-6.0.5-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:ac872f477d3bc86414a25276fa040f2845e90436b9d1ab1615a59e67435b88df", size = 846283, upload-time = "2026-12-15T00:32:37.545Z" },
     { url = "https://files.pythonhosted.org/packages/26/16/4ac78656daf5b8882e19d779e85039bc70869a01ef8d855f9c7caf9d0319/pyyaml-6.0.5-cp315-cp315t-win_amd64.whl", hash = "sha256:0ca525bb8f626a083c253ec7ce5ab1df26e9452055511fab49b936b080a012fd", size = 163718, upload-time = "2026-12-15T00:32:38.68Z" },
     { url = "https://files.pythonhosted.org/packages/bb/39/75ea031221bd3a4529c1004e500591678965377152abb2c6fd6a6d8cbf26/pyyaml-6.0.5-cp315-cp315t-win_arm64.whl", hash = "sha256:36eb9133875df9c67a76d2896f6ca8bfd02202e7b1b133ded8986c585e7a02a3", size = 157506, upload-time = "2026-12-15T00:32:39.681Z" },
+]
+
+[[package]]
+name = "quoin-client"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "httpx" },
+    { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2d/9e/92c13f54e27b021d1913e7dc6d1307a79904ec352f9b548985124eed6baf/quoin_client-0.1.0.tar.gz", hash = "sha256:ede00705240d91dc41f59e2eae84455e3f0ba8110bcc2a64fd92da63e3186eae", size = 45793, upload-time = "2026-12-30T23:01:20.541Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d8/df/677df92e62f273032a2c62f692a14d9325d6ac42841361860cac83d59ec7/quoin_client-0.1.0-py3-none-any.whl", hash = "sha256:441e633c90b82b2aa3688a02fc657c2c72dd98265977a0491e311ea7fe1c088d", size = 53451, upload-time = "2026-12-30T23:01:19.267Z" },
 ]
 
 [[package]]

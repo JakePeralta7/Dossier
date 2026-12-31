@@ -600,3 +600,92 @@ async def test_async_executor_success_and_error() -> None:
     with pytest.raises(NotFoundError) as excinfo:
         await failing.execute("mic_get")
     assert excinfo.value.code == "NotFound"
+
+
+# -- quoin error mapping (review regression) -------------------------------
+
+
+def test_sync_executor_maps_quoin_response_too_large_to_protocol_error() -> None:
+    from quoin_client.errors import ResponseTooLargeError as QuoinResponseTooLargeError
+
+    transport = FakeTransport([QuoinResponseTooLargeError("body exceeded limit")])
+    executor = SyncExecutor(
+        transport,
+        registry=OperationRegistry((op(),)),
+        base_url=BASE,
+        chain=PluginChain(()),
+        retry=RetryPolicy(max_attempts=3),
+    )
+
+    with pytest.raises(ProtocolError) as excinfo:
+        executor.execute("mic_get")
+
+    error = excinfo.value
+    assert not isinstance(error, TransportError)
+    assert error.status is None
+    assert error.retryable is False
+    assert "size limit" in str(error)
+    assert len(transport.requests) == 1
+
+
+async def test_async_executor_maps_quoin_response_too_large_to_protocol_error() -> None:
+    from quoin_client.errors import ResponseTooLargeError as QuoinResponseTooLargeError
+
+    transport = AsyncFakeTransport([QuoinResponseTooLargeError("body exceeded limit")])
+    executor = AsyncExecutor(
+        transport,
+        registry=OperationRegistry((op(),)),
+        base_url=BASE,
+        chain=PluginChain(()),
+        retry=RetryPolicy(max_attempts=3),
+    )
+
+    with pytest.raises(ProtocolError) as excinfo:
+        await executor.execute("mic_get")
+
+    error = excinfo.value
+    assert not isinstance(error, TransportError)
+    assert error.status is None
+    assert error.retryable is False
+    assert "size limit" in str(error)
+    assert len(transport.requests) == 1
+
+
+def test_sync_executor_maps_quoin_configuration_error() -> None:
+    from quoin_client.errors import ConfigurationError as QuoinConfigurationError
+
+    transport = FakeTransport([QuoinConfigurationError("bad transport config")])
+    executor = SyncExecutor(
+        transport,
+        registry=OperationRegistry((op(),)),
+        base_url=BASE,
+        chain=PluginChain(()),
+    )
+
+    with pytest.raises(ConfigurationError) as excinfo:
+        executor.execute("mic_get")
+
+    error = excinfo.value
+    assert not isinstance(error, TransportError)
+    assert "bad transport config" in str(error)
+    assert len(transport.requests) == 1
+
+
+async def test_async_executor_maps_quoin_configuration_error() -> None:
+    from quoin_client.errors import ConfigurationError as QuoinConfigurationError
+
+    transport = AsyncFakeTransport([QuoinConfigurationError("bad transport config")])
+    executor = AsyncExecutor(
+        transport,
+        registry=OperationRegistry((op(),)),
+        base_url=BASE,
+        chain=PluginChain(()),
+    )
+
+    with pytest.raises(ConfigurationError) as excinfo:
+        await executor.execute("mic_get")
+
+    error = excinfo.value
+    assert not isinstance(error, TransportError)
+    assert "bad transport config" in str(error)
+    assert len(transport.requests) == 1

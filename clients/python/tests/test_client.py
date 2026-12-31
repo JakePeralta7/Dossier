@@ -9,7 +9,12 @@ from fakes import make_operation
 from pydantic import SecretStr
 
 from dossier_client.client import AsyncDossierClient, DossierClient
-from dossier_client.errors import ConfigurationError, PermissionDeniedError, TransportError
+from dossier_client.errors import (
+    ConfigurationError,
+    PermissionDeniedError,
+    ProtocolError,
+    TransportError,
+)
 from dossier_client.models import MicOut, PageShowOut, ShowDetailOut
 from dossier_client.plugins.builtin import AuthPlugin, CorrelationPlugin
 from dossier_client.registry import (
@@ -277,6 +282,40 @@ def test_raw_request_wraps_transport_failures() -> None:
     with pytest.raises(TransportError, match="RuntimeError: boom"):
         client.request_raw("GET", "/api/shows")
     client.close()
+
+
+def test_raw_request_maps_quoin_response_too_large_to_protocol_error() -> None:
+    from quoin_client.errors import ResponseTooLargeError as QuoinResponseTooLargeError
+
+    client, transport = sync_client([QuoinResponseTooLargeError("body exceeded limit")])
+    with pytest.raises(ProtocolError) as excinfo:
+        client.request_raw("GET", "/api/shows")
+    error = excinfo.value
+    assert not isinstance(error, TransportError)
+    assert error.status is None
+    assert "size limit" in str(error)
+    assert len(transport.requests) == 1
+    client.close()
+
+
+async def test_async_raw_request_maps_quoin_response_too_large_to_protocol_error() -> None:
+    from quoin_client.errors import ResponseTooLargeError as QuoinResponseTooLargeError
+
+    transport = AsyncFakeTransport([QuoinResponseTooLargeError("body exceeded limit")])
+    client = AsyncDossierClient(
+        BASE,
+        SecretStr(TOKEN),
+        transport=transport,
+        registry=OperationRegistry((operation(),)),
+    )
+    with pytest.raises(ProtocolError) as excinfo:
+        await client.request_raw("GET", "/api/shows")
+    error = excinfo.value
+    assert not isinstance(error, TransportError)
+    assert error.status is None
+    assert "size limit" in str(error)
+    assert len(transport.requests) == 1
+    await client.aclose()
 
 
 def test_raw_request_allows_the_legacy_session_probe() -> None:

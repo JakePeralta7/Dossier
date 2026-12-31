@@ -17,8 +17,10 @@ from types import TracebackType
 from urllib.parse import urlsplit
 
 from pydantic import SecretStr
+from quoin_client.errors import ConfigurationError as _QuoinConfigurationError
+from quoin_client.errors import ResponseTooLargeError as _QuoinResponseTooLargeError
 
-from .errors import ConfigurationError, PermissionDeniedError, TransportError
+from .errors import ConfigurationError, PermissionDeniedError, ProtocolError, TransportError
 from .executor import AsyncExecutor, OperationResult, SyncExecutor
 from .operations import default_registry
 from .paths import validate_relative_api_path
@@ -177,8 +179,19 @@ class _RawRequestSupport:
             timeout=timeout if timeout is not None else self._default_timeout,
         )
 
-    def _raw_transport_error(self, prepared: PreparedRequest, exc: Exception) -> TransportError:
-        """A secret-free TransportError for a raw request that got no response."""
+    def _raw_transport_error(
+        self, prepared: PreparedRequest, exc: Exception
+    ) -> TransportError | ProtocolError | ConfigurationError:
+        """A secret-free error for a raw request that got no usable response."""
+        if isinstance(exc, _QuoinResponseTooLargeError):
+            request_id = prepared.headers.get("X-Request-ID")
+            return ProtocolError(
+                "raw request returned a response that exceeded the size limit",
+                status=None,
+                request_id=self._redactor.redact(request_id) if request_id else None,
+            )
+        if isinstance(exc, _QuoinConfigurationError):
+            return ConfigurationError(self._redactor.redact(str(exc)))
         parts = urlsplit(prepared.url)
         # The query string can carry signed values; keep it out of the message
         # entirely. The URL guard already rejected userinfo.

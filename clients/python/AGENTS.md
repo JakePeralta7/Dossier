@@ -71,6 +71,10 @@ nothing imports the server (`app`) or the MCP package.
 
 - Never import the Dossier server (`app`) or `dossier_mcp`: the client talks
   to a URL, never to in-process server code.
+- Runtime generic transport/retry/testing/redaction primitives come from the
+  exact-pinned PyPI dependency `quoin-client==0.1.0`; keep Dossier-owned error
+  taxonomy/messages, registry/operation semantics, plugin policy/interfaces,
+  base-URL/path/auth rules, generated models, resources, facade and scripts.
 - No network and no sleeps in unit tests; use `tests/fakes.py` and
   `dossier_client.testing`.
 - TLS verification is always on and redirects are always off; do not add a

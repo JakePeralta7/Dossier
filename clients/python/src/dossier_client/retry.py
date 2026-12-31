@@ -12,20 +12,17 @@ import random
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .errors import RETRYABLE_STATUSES, ConfigurationError
+from quoin_client.retry import RETRY_SAFE_METHODS, RETRYABLE_STATUSES, SAFE_METHODS
+
+from .errors import ConfigurationError
 
 __all__ = [
     "RETRYABLE_STATUSES",
+    "RETRY_SAFE_METHODS",
     "SAFE_METHODS",
     "RetryDecision",
     "RetryPolicy",
 ]
-
-#: Methods that are safe to repeat without any extra contract.
-SAFE_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
-
-#: Methods that may be repeated only when the operation declares ``retry_safe``.
-RETRY_SAFE_METHODS: frozenset[str] = frozenset({"PUT", "DELETE"})
 
 
 @dataclass(frozen=True, slots=True)
