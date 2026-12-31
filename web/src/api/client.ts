@@ -1,11 +1,12 @@
 import {
   ApiError,
+  CSRF_HEADER_NAME,
+  CSRF_MUTATING_METHODS,
+  csrfRetry,
   DEFAULT_TIMEOUT_MS,
   type FetchJsonOptions,
   fetchJson,
   parseApiErrorBody,
-  type RetryContext,
-  type RetryDecision,
   TimeoutError,
 } from "@jakeperalta7/ui-components/lib/http";
 import type { ApiPath } from "@jakeperalta7/ui-components/lib/openapi";
@@ -73,11 +74,26 @@ import type {
 import {
   notifyUnauthorized,
   resetUnauthorizedHandler,
+  resetUnauthorizedSignal,
   setUnauthorizedHandler,
+  subscribeUnauthorized,
 } from "./unauthorized";
 import { uploadForm } from "./upload";
 
-export { ApiError, notifyUnauthorized, setUnauthorizedHandler, TimeoutError };
+export {
+  ApiError,
+  getCsrfToken,
+  notifyUnauthorized,
+  resetUnauthorizedHandler,
+  resetUnauthorizedSignal,
+  setCsrfToken,
+  setUnauthorizedHandler,
+  subscribeUnauthorized,
+  TimeoutError,
+};
+export function setCsrfRefreshHandler(handler: (() => Promise<string | null>) | null): void {
+  csrfRefreshHandler = handler;
+}
 
 /** Per-request fetch timeout: no central-client call may hang past this (estate default, cf. gateway/Dispatch). */
 export const API_FETCH_TIMEOUT_MS = DEFAULT_TIMEOUT_MS;
@@ -86,12 +102,13 @@ export const API_FETCH_TIMEOUT_MS = DEFAULT_TIMEOUT_MS;
 export const AUTH_SESSION_PATH = "/api/auth/session";
 
 /** Methods that carry the session CSRF token when one is present. */
-const CSRF_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const MUTATING_METHODS = new Set<string>(CSRF_MUTATING_METHODS);
 
 /** Clear session-derived client state (used by tests between cases). */
 export function resetApiClientState(): void {
   setCsrfToken(null);
   resetUnauthorizedHandler();
+  setCsrfRefreshHandler(null);
 }
 
 /**
@@ -144,14 +161,6 @@ export function pageQuery(
   return `${path}?${query.toString()}` as ApiPath<paths>;
 }
 
-const CSRF_INVALID_CODE = "csrf_invalid";
-
-/** True when a 403 is the server's CSRF rejection (code first, wording fallback). */
-function isCsrfRejection(error: ApiError): boolean {
-  if (error.code === CSRF_INVALID_CODE) return true;
-  return /csrf/i.test(error.detail ?? "") || /csrf/i.test(error.message);
-}
-
 /**
  * App error policy on top of the shared normalization: Dossier's operator
  * wording (validation fields first, jargon mapped) stays the message.
@@ -178,43 +187,47 @@ function parseError(response: Response, body: unknown): ApiError {
   });
 }
 
+let csrfRefreshHandler: (() => Promise<string | null>) | null = null;
+
 /**
- * One-shot CSRF recovery: the server rejected a mutating request with
- * `csrf_invalid`, so re-probe the session (the only source of the token) and
- * retry once with the refreshed `X-CSRF-Token`. `fetchJson` retries at most
- * once; a second rejection surfaces unchanged.
+ * Default CSRF refresh: re-probe the session (the only source of the token),
+ * store the refreshed token, and return it. Dossier's CSRF token is probe-issued
+ * (token store), not a cookie, so refresh means re-reading the session probe
+ * rather than reading `document.cookie`.
  */
-async function retryAfterCsrfRefresh(context: RetryContext): Promise<RetryDecision> {
-  const method = (context.init.method ?? "GET").toUpperCase();
-  if (!CSRF_METHODS.has(method)) return false;
-  if (context.error.status !== 403 || !isCsrfRejection(context.error)) return false;
+async function defaultCsrfRefresh(): Promise<string | null> {
   try {
     const session = await request<AuthSession>(AUTH_SESSION_PATH, { skipCsrfRetry: true });
     setCsrfToken(session.csrf_token);
   } catch {
-    return false;
+    return null;
   }
-  const token = getCsrfToken();
-  if (!token) return false;
-  const headers = new Headers(context.init.headers);
-  headers.set("X-CSRF-Token", token);
-  return { ...context.init, headers };
+  return getCsrfToken();
 }
 
-async function request<T>(path: ApiPath<paths>, init: ClientRequestInit = {}): Promise<T> {
+/**
+ * One-shot CSRF recovery: the server rejected a mutating request with a CSRF
+ * marker, so refresh the token and retry once. `fetchJson`/`csrfRetry` limit
+ * retries to a single attempt; a second rejection surfaces unchanged.
+ */
+const csrfRetryHook = csrfRetry({
+  getToken: async () => (csrfRefreshHandler ?? defaultCsrfRefresh)(),
+});
+
+export async function request<T>(path: ApiPath<paths>, init: ClientRequestInit = {}): Promise<T> {
   const { timeout = API_FETCH_TIMEOUT_MS, signal, skipCsrfRetry = false, ...rest } = init;
   const method = (rest.method ?? "GET").toUpperCase();
-  const csrfToken = CSRF_METHODS.has(method) ? getCsrfToken() : null;
+  const csrfToken = MUTATING_METHODS.has(method) ? getCsrfToken() : null;
   const headers = new Headers(rest.headers);
   headers.set("Accept", "application/problem+json, application/json");
-  if (csrfToken) headers.set("X-CSRF-Token", csrfToken);
+  if (csrfToken) headers.set(CSRF_HEADER_NAME, csrfToken);
   const options: FetchJsonOptions = {
     timeoutMs: timeout,
     parseError,
-    ...(skipCsrfRetry ? {} : { retry: retryAfterCsrfRefresh }),
+    ...(skipCsrfRetry ? {} : { retry: csrfRetryHook }),
   };
   try {
-    const body = await fetchJson<T>(
+    return (await fetchJson<T>(
       path,
       {
         ...rest,
@@ -224,11 +237,10 @@ async function request<T>(path: ApiPath<paths>, init: ClientRequestInit = {}): P
         // ambient credentials are sent cross-origin.
         credentials: "same-origin",
         headers,
-        signal,
+        ...(signal ? { signal } : {}),
       },
       options,
-    );
-    return body as T;
+    )) as T;
   } catch (error) {
     if (error instanceof ApiError && error.status === 401 && path !== AUTH_SESSION_PATH) {
       notifyUnauthorized();
@@ -350,10 +362,6 @@ function setupRequest<T>(
   });
 }
 
-/**
- * Job kinds enqueueable from the UI, derived from the registry enqueueFrom
- * flags (single source: core/jobKinds).
- */
 export type { AnalysisJobKind };
 
 // Read (GET) methods thread an optional caller signal through to fetch;

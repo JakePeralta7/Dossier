@@ -264,4 +264,42 @@ describe("auth-enabled mode", () => {
     await waitFor(() => expect(sessionCalls).toBeGreaterThanOrEqual(2));
     expect(screen.queryByRole("heading", { name: "Shows" })).not.toBeInTheDocument();
   });
+
+  it("re-probes again after an authenticated recovery following a 401", async () => {
+    let sessionCalls = 0;
+    server.use(
+      http.get("/api/auth/session", () => {
+        sessionCalls += 1;
+        // 1: mount 1 authenticated, 2: post-401 probe -> unauthenticated,
+        // 3: mount 2 recovered (re-login) -> authenticated, 4: post-401 probe -> unauthenticated
+        if (sessionCalls === 1 || sessionCalls === 3) {
+          return HttpResponse.json({
+            auth_enabled: true,
+            authenticated: true,
+            user: { name: "Ada Lovelace", preferred_username: "ada", email: null },
+            csrf_token: "csrf-123",
+          });
+        }
+        return HttpResponse.json(AUTH_ON_UNAUTHENTICATED);
+      }),
+      http.get("/api/shows", () =>
+        HttpResponse.json(
+          { code: "auth_required", detail: "authentication required" },
+          { status: 401 },
+        ),
+      ),
+    );
+
+    const first = renderAt("/shows");
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeVisible();
+    await waitFor(() => expect(sessionCalls).toBeGreaterThanOrEqual(2));
+    first.unmount();
+
+    // Fresh mount simulates a new navigation after re-login: session is
+    // authenticated again, then a 401 must trigger another re-probe (latch
+    // was reset on authenticated recovery, not stuck from mount 1).
+    renderAt("/shows");
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeVisible();
+    await waitFor(() => expect(sessionCalls).toBeGreaterThanOrEqual(4));
+  });
 });

@@ -1,4 +1,8 @@
-import { ApiError, parseApiErrorBody } from "@jakeperalta7/ui-components/lib/http";
+import {
+  ApiError,
+  CSRF_HEADER_NAME,
+  parseApiErrorBody,
+} from "@jakeperalta7/ui-components/lib/http";
 import type { ApiPath } from "@jakeperalta7/ui-components/lib/openapi";
 import { getCsrfToken } from "./csrf";
 import { errorMessage } from "./errors";
@@ -65,7 +69,7 @@ export function uploadForm<T>({
     xhr.setRequestHeader("Accept", "application/problem+json, application/json");
     const csrfToken = getCsrfToken();
     if (csrfToken) {
-      xhr.setRequestHeader("X-CSRF-Token", csrfToken);
+      xhr.setRequestHeader(CSRF_HEADER_NAME, csrfToken);
     }
     if (xhr.upload && onProgress) {
       xhr.upload.onprogress = (event) => {

@@ -19,7 +19,7 @@ import {
   useParams,
 } from "react-router-dom";
 import { AppShell } from "./AppShell";
-import { api, setUnauthorizedHandler } from "./api/client";
+import { api, resetUnauthorizedSignal, setUnauthorizedHandler } from "./api/client";
 import { QUERY_KEYS } from "./api/query-keys";
 import type { AuthSession } from "./api/types";
 import { episodeTrail } from "./components/breadcrumbs";
@@ -225,6 +225,16 @@ function AuthGuard() {
     });
     return () => setUnauthorizedHandler(null);
   }, [queryClient]);
+
+  // Clear the single-flight 401 latch only after the session is authenticated
+  // again (initial load or post-login recovery) so a later expiry can trigger a
+  // new re-probe, while concurrent 401 storms within one authenticated flight
+  // remain single-flight.
+  useEffect(() => {
+    if (session?.authenticated) {
+      resetUnauthorizedSignal();
+    }
+  }, [session?.authenticated]);
 
   if (sessionQuery.isPending) {
     return (

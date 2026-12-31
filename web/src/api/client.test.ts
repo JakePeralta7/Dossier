@@ -9,7 +9,11 @@ import {
   pageQuery,
   parseApiErrorDetail,
   parseEditRevision,
+  resetApiClientState,
+  resetUnauthorizedSignal,
+  setCsrfRefreshHandler,
   setUnauthorizedHandler,
+  subscribeUnauthorized,
   TimeoutError,
 } from "./client";
 import { getCsrfToken, setCsrfToken } from "./csrf";
@@ -644,6 +648,34 @@ describe("api client auth/CSRF handling", () => {
     await expect(api.session()).rejects.toBeInstanceOf(ApiError);
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
+
+  it("notifies unauthorized once for concurrent 401 storm, then again after recovery reset", async () => {
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+    server.use(
+      http.get("/api/episodes/:id", () =>
+        HttpResponse.json(
+          { code: "auth_required", detail: "authentication required" },
+          { status: 401 },
+        ),
+      ),
+      http.get("/api/shows", () =>
+        HttpResponse.json(
+          { code: "auth_required", detail: "authentication required" },
+          { status: 401 },
+        ),
+      ),
+    );
+
+    await Promise.allSettled([api.getEpisode(EPISODE_ID), api.listShows()]);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+    // Recovery (router resets latch after authenticated session) allows a later
+    // 401 flight to notify again.
+    resetUnauthorizedSignal();
+    await expect(api.getEpisode(EPISODE_ID)).rejects.toBeInstanceOf(ApiError);
+    expect(onUnauthorized).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("api client CSRF refresh-and-retry", () => {
@@ -709,5 +741,87 @@ describe("api client CSRF refresh-and-retry", () => {
 
     await expect(api.createShow("Denied")).rejects.toBeInstanceOf(ApiError);
     expect(attempts).toBe(1);
+  });
+});
+
+describe("unauthorized signal adapters", () => {
+  it("unsubscribe clears handler only when it is still active", async () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const unsubscribeFirst = subscribeUnauthorized(first);
+    const unsubscribeSecond = subscribeUnauthorized(second);
+
+    // stale unsubscribe must not clear the newer handler
+    unsubscribeFirst();
+
+    server.use(
+      http.get("/api/episodes/:id", () =>
+        HttpResponse.json(
+          { code: "auth_required", detail: "authentication required" },
+          { status: 401 },
+        ),
+      ),
+    );
+    await expect(api.getEpisode(EPISODE_ID)).rejects.toBeInstanceOf(ApiError);
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(first).not.toHaveBeenCalled();
+
+    unsubscribeSecond();
+  });
+});
+
+describe("resetApiClientState", () => {
+  it("clears token, unauthorized handler/latch, and CSRF refresh override", async () => {
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+    setCsrfToken("stale");
+    setCsrfRefreshHandler(async () => "injected");
+
+    resetApiClientState();
+
+    expect(getCsrfToken()).toBeNull();
+    // The injected refresh override is gone, so a CSRF 403 falls back to the
+    // default session-probe refresh path (observable via the probe request).
+    setCsrfToken("stale-csrf");
+    let sessionProbes = 0;
+    let attempts = 0;
+    server.use(
+      http.get("/api/auth/session", () => {
+        sessionProbes += 1;
+        return HttpResponse.json({
+          auth_enabled: true,
+          authenticated: true,
+          user: { email: "a@b.test", name: "A", preferred_username: "a" },
+          csrf_token: "fresh",
+        });
+      }),
+      http.post("/api/shows", () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return HttpResponse.json(
+            { code: "csrf_invalid", detail: "CSRF token missing or invalid" },
+            { status: 403 },
+          );
+        }
+        return HttpResponse.json({ id: "show-1" });
+      }),
+    );
+
+    await expect(api.createShow("Retry me")).resolves.toEqual({ id: "show-1" });
+    expect(sessionProbes).toBe(1);
+    expect(attempts).toBe(2);
+    expect(getCsrfToken()).toBe("fresh");
+
+    // Unauthorized handler was cleared too.
+    server.use(
+      http.get("/api/episodes/:id", () =>
+        HttpResponse.json(
+          { code: "auth_required", detail: "authentication required" },
+          { status: 401 },
+        ),
+      ),
+    );
+    await expect(api.getEpisode(EPISODE_ID)).rejects.toBeInstanceOf(ApiError);
+    expect(onUnauthorized).not.toHaveBeenCalled();
   });
 });
