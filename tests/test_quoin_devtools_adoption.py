@@ -5,10 +5,13 @@ dependencies). Deterministic OpenAPI JSON rendering/freshness, path selection,
 unreferenced-schema pruning and operation-ID/security validation come from
 ``quoin_devtools.openapi``; the test harness delegates test-database URL
 normalization and the fail-closed destructive-name guard to
-``quoin_devtools.pytest_helpers``. Dossier keeps its app import bootstrap,
-public allowlist/path-family/JSON-media policy, runtime security decoration,
-job-kind catalog projection, test fixtures, migration seed and savepoint
-isolation. The committed artifacts must stay byte-identical.
+``quoin_devtools.pytest_helpers``. The independent ``clients/python`` project
+exact-pins the same package for generic model-codegen, contract-check and
+wheel-check mechanics via ``quoin_devtools.client``/``openapi``. Dossier keeps
+its app import bootstrap, public allowlist/path-family/JSON-media policy,
+runtime security decoration, job-kind catalog projection, client generator
+options/registry/contract/wheel policies, test fixtures, migration seed and
+savepoint isolation. The committed artifacts must stay byte-identical.
 """
 
 from __future__ import annotations
@@ -33,6 +36,15 @@ ROOT = Path(__file__).resolve().parents[1]
 PYPROJECT_PATH = ROOT / "pyproject.toml"
 CONFTEST_PATH = ROOT / "tests" / "conftest.py"
 MIGRATIONS_TEST_PATH = ROOT / "tests" / "test_migrations.py"
+CLIENT_DIR = ROOT / "clients" / "python"
+CLIENT_PYPROJECT = CLIENT_DIR / "pyproject.toml"
+CLIENT_LOCK = CLIENT_DIR / "uv.lock"
+GENERATE_MODELS_SCRIPT = CLIENT_DIR / "scripts" / "generate_models.py"
+CONTRACT_SCRIPT = CLIENT_DIR / "scripts" / "check_openapi_contract.py"
+WHEEL_SCRIPT = CLIENT_DIR / "scripts" / "check_wheel.py"
+QUOIN_DEVTOOLS_WHEEL_HASH = (
+    "sha256:2475df95a42c1e2f793225ce7522ed4ff9b7e78955f7f11a63e53da558aa5e44"
+)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -437,3 +449,133 @@ def test_conftest_guard_rejects_non_postgres_urls_without_echoing_credentials(
         assert message in combined
         assert "super-secret-password" not in combined
         assert "guard:" not in combined
+
+
+def test_client_project_exact_pins_quoin_devtools_from_pypi() -> None:
+    project = tomllib.loads(CLIENT_PYPROJECT.read_text(encoding="utf-8"))
+    runtime = [str(item) for item in project["project"]["dependencies"]]
+    assert all(_dependency_name(item) != "quoin-devtools" for item in runtime)
+    dev = project["dependency-groups"]["dev"]
+    matching = [str(item) for item in dev if _dependency_name(str(item)) == "quoin-devtools"]
+    assert matching == ["quoin-devtools==0.1.0"]
+    assert "quoin-devtools" not in project.get("tool", {}).get("uv", {}).get("sources", {})
+
+    lock = tomllib.loads(CLIENT_LOCK.read_text(encoding="utf-8"))
+    packages = [entry for entry in lock["package"] if entry["name"] == "quoin-devtools"]
+    assert len(packages) == 1
+    package = packages[0]
+    assert package["version"] == "0.1.0"
+    assert package["source"] == {"registry": "https://pypi.org/simple"}
+    assert package.get("dependencies", []) == []
+    artifacts = [package["sdist"], *package["wheels"]]
+    assert artifacts
+    assert all(
+        artifact["url"].startswith("https://files.pythonhosted.org/") for artifact in artifacts
+    )
+    assert package["wheels"][0]["hash"] == QUOIN_DEVTOOLS_WHEEL_HASH
+
+    client = next(entry for entry in lock["package"] if entry["name"] == "dossier-client")
+    assert {"name": "quoin-devtools"} in client["dev-dependencies"]["dev"]
+    assert [
+        requirement
+        for requirement in client["metadata"]["requires-dev"]["dev"]
+        if requirement["name"] == "quoin-devtools"
+    ] == [{"name": "quoin-devtools", "specifier": "==0.1.0"}]
+
+
+def test_generate_models_script_delegates_generic_codegen_to_package() -> None:
+    source = GENERATE_MODELS_SCRIPT.read_text(encoding="utf-8")
+    assert "from quoin_devtools.client import" in source
+    for symbol in (
+        "CodegenConfig",
+        "build_generator_command",
+        "codegen_main",
+        "render_generated",
+    ):
+        assert symbol in source, symbol
+    for duplicate in (
+        "def _ruff",
+        "def _append_all",
+        "def _model_names",
+        "import argparse",
+        "import ast",
+        "import subprocess",
+        "import tempfile",
+        "datamodel_code_generator",
+    ):
+        assert duplicate not in source, duplicate
+    assert "ROOT = Path(__file__).resolve().parents[3]" in source
+    assert 'OPENAPI_PATH = ROOT / "contracts" / "openapi-v1.json"' in source
+    assert "GENERATOR_OPTIONS = (" in source
+    assert '"--allow-extra-fields"' in source
+    assert "CODEGEN_CONFIG = CodegenConfig(" in source
+    assert 'ruff_ignore=("E501",)' in source
+
+
+def test_contract_script_delegates_generic_checks_to_package() -> None:
+    source = CONTRACT_SCRIPT.read_text(encoding="utf-8")
+    assert "from quoin_devtools.client import" in source
+    for symbol in (
+        "ContractReport",
+        "check_generated_model",
+        "check_operation_path_parameters",
+        "normalize_schema_name",
+        "request_schema",
+        "resolve_ref",
+        "schema_index",
+        "success_schema",
+    ):
+        assert symbol in source, symbol
+    assert "from quoin_devtools.openapi import iter_operations" in source
+    for duplicate in (
+        "def _check_path_parameters",
+        "def _declared_path_parameters",
+        "def _resolve_ref",
+        "def _request_schema(",
+        "def _success_schema",
+        "def _normalize",
+        "def _schema_index",
+        "HTTP_METHODS =",
+        "from pydantic import RootModel",
+        "import re",
+    ):
+        assert duplicate not in source, duplicate
+    assert "ROOT = Path(__file__).resolve().parents[3]" in source
+    assert 'OPENAPI_PATH = ROOT / "contracts" / "openapi-v1.json"' in source
+    assert "default_registry()" in source
+    assert "registry.validate()" in source
+    assert "def format_report(report: ContractReport) -> str:" in source
+    assert '"--openapi"' in source
+
+
+def test_check_wheel_script_delegates_distribution_checks_to_package() -> None:
+    source = WHEEL_SCRIPT.read_text(encoding="utf-8")
+    assert "from quoin_devtools.client import" in source
+    for symbol in (
+        "DistributionSpec",
+        "check_wheel",
+        "normalize_distribution_name",
+        "spec_from_pyproject",
+    ):
+        assert symbol in source, symbol
+    for duplicate in (
+        "def _check_metadata",
+        "def project_version",
+        "import tomllib",
+        "import gzip",
+        "import tarfile",
+        "import zlib",
+        "FORBIDDEN_PARTS =",
+    ):
+        assert duplicate not in source, duplicate
+    assert "PROJECT_DIR = Path(__file__).resolve().parents[1]" in source
+    assert 'DIST_DIR = PROJECT_DIR / "dist"' in source
+    assert 'PACKAGE = "dossier_client"' in source
+    assert "REQUIRED_FILES = _source_files()" in source
+    assert "FORBIDDEN_WHEEL = re.compile(" in source
+    assert "def distribution_spec() -> DistributionSpec:" in source
+    assert "wheel has unexpected package files" in source
+    assert "wheel contains duplicate entries" in source
+    assert "wheel has no RECORD" in source
+    assert "def main(argv: list[str] | None = None) -> int:" in source
+    assert "no wheel found in" in source

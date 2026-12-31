@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The independent `clients/python` (`dossier-client`) project now exact-pins
+  `quoin-devtools==0.1.0` in its dev dependency group (PyPI, zero core runtime
+  dependencies; `clients/python/uv.lock` refreshed and
+  `mcp/dossier-mcp/uv.lock` path-dependency metadata refreshed).
+  `scripts/generate_models.py`
+  delegates deterministic generator invocation, isolated ruff formatting,
+  freshness checking and the `--output`/`--check` CLI to
+  `quoin_devtools.client` while preserving Dossier's paths,
+  `--allow-extra-fields` option policy, no `__all__` append and committed
+  generated models (zero diff); `--check` now uses the shared wording
+  (`<path> is current.` on stdout, stale/missing message on stderr).
+  `scripts/check_openapi_contract.py` uses the shared `ContractReport` base,
+  operation iteration, schema normalization/indexing, ref resolution,
+  path-parameter and generated-model checks while keeping Dossier's registry,
+  exclusions, method/query/response/request policies and exact report layout;
+  path-item-level parameter declarations are accepted and delegated
+  diagnostics use "contract" wording. `scripts/check_wheel.py` delegates the
+  pyproject-derived distribution spec and generic wheel name/metadata/
+  forbidden-entry/required-entry checks to `quoin_devtools.client` while
+  keeping Dossier's exact `py3-none-any` name, duplicate-entry, exact
+  source-tree contents, single-METADATA, RECORD and CLI behavior (still
+  wheel-only). The CI `client` job and `publish-dossier-client.yml` already
+  install the locked `clients/python` dev environment before invoking the
+  scripts/build; tests now pin that ordering and project-environment usage.
 - Root dev tooling adds the exact-pinned `quoin-devtools==0.1.0` dev dependency
   (PyPI, zero core dependencies, dev-only so the `--no-dev` runtime images stay
   unchanged). `tools/export_openapi.py`, `tools/export_public_api.py` and

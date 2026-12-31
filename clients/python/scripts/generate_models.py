@@ -6,18 +6,25 @@ writes ``src/dossier_client/models/_generated.py`` with the pinned
 header, explicit isolated ruff formatting), so ``--check`` can regenerate into
 a temporary file and diff it against the committed one.
 
-Requires the project's dev dependencies (``datamodel-code-generator`` and
-``ruff``).
+Generic generator invocation, isolated ruff formatting/cleanup, freshness
+checking and the ``--output``/``--check`` CLI come from the exact-pinned
+``quoin_devtools.client`` package; this script keeps Dossier's paths,
+generator options (including extra-field tolerance) and export policy. Requires
+the project's dev dependencies (``datamodel-code-generator``, ``ruff`` and
+``quoin-devtools``).
 """
 
 from __future__ import annotations
 
-import argparse
-import subprocess
-import sys
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+
+from quoin_devtools.client import (
+    CodegenConfig,
+    build_generator_command,
+    codegen_main,
+    render_generated,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 OPENAPI_PATH = ROOT / "contracts" / "openapi-v1.json"
@@ -46,85 +53,30 @@ GENERATOR_OPTIONS = (
 RUFF_LINE_LENGTH = "100"
 RUFF_SELECT = "E,W,F,I,UP,B,C4"
 
+CODEGEN_CONFIG = CodegenConfig(
+    root=ROOT,
+    input_path=OPENAPI_PATH.relative_to(ROOT),
+    output_path=DEFAULT_OUTPUT,
+    generator_options=GENERATOR_OPTIONS,
+    ruff_line_length=int(RUFF_LINE_LENGTH),
+    ruff_select=RUFF_SELECT,
+    ruff_ignore=("E501",),
+)
+
 
 def build_command(output: Path) -> list[str]:
     """The exact generator command, independent of where it is run from."""
-    return [
-        sys.executable,
-        "-m",
-        "datamodel_code_generator",
-        "--input",
-        OPENAPI_PATH.relative_to(ROOT).as_posix(),
-        *GENERATOR_OPTIONS,
-        "--output",
-        str(output),
-    ]
+    return build_generator_command(CODEGEN_CONFIG, output)
 
 
 def render(output: Path) -> None:
-    """Regenerate ``output`` from the public contract.
-
-    Formatting and lint fixes run with an explicit, isolated ruff
-    configuration so the result does not depend on where ``output`` lives.
-    """
-    if not OPENAPI_PATH.is_file():
-        raise FileNotFoundError(f"public OpenAPI contract not found: {OPENAPI_PATH}")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(build_command(output), cwd=ROOT, check=True)
-    _ruff("format", "--isolated", "--line-length", RUFF_LINE_LENGTH, str(output))
-    _ruff(
-        "check",
-        "--isolated",
-        "--fix",
-        "--line-length",
-        RUFF_LINE_LENGTH,
-        "--select",
-        RUFF_SELECT,
-        # Generated descriptions are the contract's own prose; wrapping them
-        # would make the file depend on ruff's formatter heuristics.
-        "--ignore",
-        "E501",
-        str(output),
-    )
-    _ruff("format", "--isolated", "--line-length", RUFF_LINE_LENGTH, str(output))
-
-
-def _ruff(*args: str) -> None:
-    subprocess.run([sys.executable, "-m", "ruff", *args], cwd=ROOT, check=True)
+    """Regenerate ``output`` from the public contract."""
+    render_generated(CODEGEN_CONFIG, output)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--output",
-        type=Path,
-        default=DEFAULT_OUTPUT,
-        help="destination file (default: src/dossier_client/models/_generated.py)",
-    )
-    parser.add_argument(
-        "--check",
-        action="store_true",
-        help="fail if the committed models are not exactly what regeneration produces",
-    )
-    args = parser.parse_args(argv)
-    if args.check:
-        if not args.output.is_file():
-            print(f"{args.output} does not exist", file=sys.stderr)
-            return 1
-        with tempfile.TemporaryDirectory() as tmp:
-            fresh = Path(tmp) / args.output.name
-            render(fresh)
-            if fresh.read_bytes() != args.output.read_bytes():
-                print(
-                    f"{args.output} is stale; run uv run python scripts/generate_models.py",
-                    file=sys.stderr,
-                )
-                return 1
-        print(f"{args.output} is up to date")
-        return 0
-    render(args.output)
-    print(f"generated {args.output}")
-    return 0
+    """Generate the wire models or verify the committed file with ``--check``."""
+    return codegen_main(CODEGEN_CONFIG, argv)
 
 
 if __name__ == "__main__":

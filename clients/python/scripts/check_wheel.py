@@ -6,6 +6,12 @@ lockfile or scripts. The metadata must name ``dossier-client`` at the version
 in ``pyproject.toml``, require Python >= 3.14 and depend only on httpx and
 pydantic.
 
+Generic wheel name/metadata/forbidden-entry/required-entry inspection and the
+pyproject-derived distribution spec come from the exact-pinned
+``quoin_devtools.client`` package; this script keeps Dossier's exact wheel
+filename, duplicate-entry, source-tree exact contents, RECORD and CLI
+policies (still wheel-only; the sdist is not inspected here).
+
     uv build --no-sources
     uv run python scripts/check_wheel.py            # newest dist/*.whl
     uv run python scripts/check_wheel.py path.whl
@@ -14,15 +20,33 @@ pydantic.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
-import tomllib
 import zipfile
+from dataclasses import replace
 from pathlib import Path
+
+from quoin_devtools.client import (
+    DistributionSpec,
+    normalize_distribution_name,
+    spec_from_pyproject,
+)
+from quoin_devtools.client import (
+    check_wheel as shared_check_wheel,
+)
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 DIST_DIR = PROJECT_DIR / "dist"
 SRC_DIR = PROJECT_DIR / "src"
 PACKAGE = "dossier_client"
+REQUIRED_DEPENDENCIES = ("httpx", "pydantic")
+
+#: Dossier's publishable-wheel exclusions (path parts, exact names, suffixes).
+FORBIDDEN_WHEEL = re.compile(
+    r"(^|/)(tests|__pycache__|[.]venv|[.]env|scripts|dist|[.]git|[.]mypy_cache)(/|$)"
+    r"|^(uv[.]lock|pyproject[.]toml)$"
+    r"|[.](pyc|pyo|env)$"
+)
 
 
 def _source_files() -> frozenset[str]:
@@ -45,80 +69,46 @@ def _source_files() -> frozenset[str]:
 #: Files the wheel must carry (derived from the source tree above).
 REQUIRED_FILES = _source_files()
 
-#: Path fragments that must never reach PyPI.
-FORBIDDEN_PARTS = frozenset(
-    {"tests", "__pycache__", ".venv", ".env", "scripts", "dist", ".git", ".mypy_cache"}
-)
-FORBIDDEN_NAMES = frozenset({"uv.lock", "pyproject.toml"})
-FORBIDDEN_SUFFIXES = (".pyc", ".pyo", ".env")
 
-
-def project_version() -> str:
-    """The single version source: pyproject.toml."""
-    data = tomllib.loads((PROJECT_DIR / "pyproject.toml").read_text(encoding="utf-8"))
-    return str(data["project"]["version"])
+def distribution_spec() -> DistributionSpec:
+    """The publishable dossier-client wheel policy from ``pyproject.toml``."""
+    spec = spec_from_pyproject(
+        PROJECT_DIR,
+        package=PACKAGE,
+        required_wheel_entries=tuple(sorted(REQUIRED_FILES)),
+        required_dependencies=REQUIRED_DEPENDENCIES,
+        check_sdist=False,
+    )
+    return replace(spec, forbidden_wheel=FORBIDDEN_WHEEL)
 
 
 def check_wheel(path: Path) -> list[str]:
     """Return every problem found in ``path``; an empty list means it is clean."""
-    problems: list[str] = []
-    expected_name = f"dossier_client-{project_version()}-py3-none-any.whl"
-    if path.name != expected_name:
+    spec = distribution_spec()
+    problems = list(shared_check_wheel(path, spec))
+    prefix = f"{normalize_distribution_name(spec.distribution)}-{spec.version}-"
+    expected_name = f"{prefix}py3-none-any.whl"
+    if path.name.startswith(prefix) and path.name != expected_name:
         problems.append(f"wheel name {path.name!r} != {expected_name!r}")
     try:
-        archive = zipfile.ZipFile(path)
-    except (OSError, zipfile.BadZipFile) as exc:
-        return [f"not a readable wheel: {exc}"]
-    with archive:
-        names = archive.namelist()
-        if len(names) != len(set(names)):
-            problems.append("wheel contains duplicate entries")
-        for name in names:
-            parts = set(name.split("/"))
-            forbidden = sorted((parts & FORBIDDEN_PARTS) | ({name} & FORBIDDEN_NAMES))
-            if forbidden:
-                problems.append(f"forbidden wheel entry {name!r} ({forbidden})")
-            if name.endswith(FORBIDDEN_SUFFIXES):
-                problems.append(f"forbidden wheel entry {name!r} (suffix)")
-        missing = sorted(REQUIRED_FILES - set(names))
-        if missing:
-            problems.append(f"wheel is missing required files: {missing}")
-        package_entries = {
-            name for name in names if name.startswith(f"{PACKAGE}/") and not name.endswith("/")
-        }
-        unexpected = sorted(package_entries - REQUIRED_FILES)
-        if unexpected:
-            problems.append(f"wheel has unexpected package files: {unexpected}")
-        metadata_names = [name for name in names if name.endswith(".dist-info/METADATA")]
-        if len(metadata_names) != 1:
-            problems.append(f"expected one METADATA file, found {len(metadata_names)}")
-        else:
-            metadata = archive.read(metadata_names[0]).decode("utf-8")
-            problems.extend(_check_metadata(metadata))
-        record_names = [name for name in names if name.endswith(".dist-info/RECORD")]
-        if not record_names:
-            problems.append("wheel has no RECORD")
-    return problems
-
-
-def _check_metadata(metadata: str) -> list[str]:
-    problems: list[str] = []
-    fields: dict[str, list[str]] = {}
-    for line in metadata.splitlines():
-        if not line or line.startswith(" "):
-            continue
-        key, _, value = line.partition(": ")
-        fields.setdefault(key, []).append(value)
-    if fields.get("Name") != ["dossier-client"]:
-        problems.append(f"metadata Name != dossier-client: {fields.get('Name')}")
-    if fields.get("Version") != [project_version()]:
-        problems.append(f"metadata Version != {project_version()}: {fields.get('Version')}")
-    if fields.get("Requires-Python") != [">=3.14"]:
-        problems.append(f"metadata Requires-Python != >=3.14: {fields.get('Requires-Python')}")
-    requires = " ".join(fields.get("Requires-Dist", []))
-    for dependency in ("httpx", "pydantic"):
-        if dependency not in requires:
-            problems.append(f"metadata does not require {dependency}")
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+    except OSError, zipfile.BadZipFile:
+        return problems
+    if len(names) != len(set(names)):
+        problems.append("wheel contains duplicate entries")
+    package_entries = {
+        name for name in names if name.startswith(f"{PACKAGE}/") and not name.endswith("/")
+    }
+    unexpected = sorted(package_entries - REQUIRED_FILES)
+    if unexpected:
+        problems.append(f"wheel has unexpected package files: {unexpected}")
+    metadata_names = [name for name in names if name.endswith(".dist-info/METADATA")]
+    if len(metadata_names) > 1:
+        problems.append(f"expected one METADATA file, found {len(metadata_names)}")
+    record_names = [name for name in names if name.endswith(".dist-info/RECORD")]
+    if not record_names:
+        problems.append("wheel has no RECORD")
     return problems
 
 

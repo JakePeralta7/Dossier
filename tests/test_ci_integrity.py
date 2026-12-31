@@ -32,6 +32,10 @@ def _ci() -> dict:
     return yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text())
 
 
+def _workflow(name: str) -> dict:
+    return yaml.safe_load((REPO_ROOT / ".github" / "workflows" / name).read_text())
+
+
 def _ci_text() -> str:
     return (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
@@ -107,6 +111,71 @@ def test_ci_scanner_actions_are_pinned():
 def test_ci_dependency_review_runs_on_pull_requests_only():
     job = _ci()["jobs"]["dependency-review"]
     assert job["if"] == "github.event_name == 'pull_request'"
+
+
+def test_ci_client_job_installs_locked_dev_environment_before_scripts():
+    job = _ci()["jobs"]["client"]
+    names = [step.get("name", "") for step in job["steps"]]
+    assert names.index("Lockfile is current") < names.index("Install (locked)")
+    install = job["steps"][names.index("Install (locked)")]
+    assert install["run"] == "uv sync --frozen --group dev"
+    assert job["defaults"]["run"]["working-directory"] == "clients/python"
+    for script in ("generate_models.py", "check_openapi_contract.py", "check_wheel.py"):
+        script_index = next(
+            index for index, step in enumerate(job["steps"]) if script in step.get("run", "")
+        )
+        assert names.index("Install (locked)") < script_index
+
+
+def test_workflow_client_script_invocations_use_project_environment():
+    client_scripts = (
+        "scripts/check_openapi_contract.py",
+        "scripts/generate_models.py",
+        "scripts/check_wheel.py",
+    )
+    for path in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for job_name, job in (workflow.get("jobs") or {}).items():
+            if not isinstance(job, dict):
+                continue
+            defaults = job.get("defaults") or {}
+            run_defaults = defaults.get("run") or {}
+            default_cwd = run_defaults.get("working-directory")
+            for step in job.get("steps", []):
+                run = step.get("run", "")
+                if not isinstance(run, str) or not any(script in run for script in client_scripts):
+                    continue
+                cwd = step.get("working-directory", default_cwd)
+                assert cwd == "clients/python", (
+                    f"{path.name}:{job_name} invokes a client script outside clients/python"
+                )
+                invocations = [
+                    line.strip()
+                    for line in run.splitlines()
+                    if any(script in line for script in client_scripts)
+                ]
+                assert invocations
+                for line in invocations:
+                    assert line.startswith("uv run"), (
+                        f"{path.name}:{job_name} must invoke client scripts through the "
+                        f"locked uv project env, got: {line}"
+                    )
+
+
+def test_publish_dossier_client_installs_dev_env_before_scripts_and_build():
+    workflow = _workflow("publish-dossier-client.yml")
+    job = workflow["jobs"]["verify"]
+    assert job["defaults"]["run"]["working-directory"] == "clients/python"
+    names = [step.get("name", "") for step in job["steps"]]
+    sync_index = names.index("Install (locked)")
+    assert job["steps"][sync_index]["run"] == "uv sync --frozen --group dev"
+    assert sync_index < names.index("Generated models freshness")
+    assert sync_index < names.index("Build (no local sources)")
+    assert names.index("Build (no local sources)") < names.index("Inspect the wheel")
+    assert (
+        "uv run python scripts/check_wheel.py"
+        in job["steps"][names.index("Inspect the wheel")]["run"]
+    )
 
 
 OASDIFF_IMAGE = (

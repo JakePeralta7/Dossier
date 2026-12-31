@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from pydantic import BaseModel, ValidationError
+from quoin_devtools import client as shared_client
 
 from dossier_client import models
 from dossier_client.models import _generated
@@ -76,3 +77,65 @@ def test_models_reject_missing_required_fields() -> None:
 def test_committed_models_are_fresh() -> None:
     generator = load_script("generate_models")
     assert generator.main(["--check"]) == 0
+
+
+def test_codegen_config_keeps_dossier_generator_and_formatter_policy() -> None:
+    generator = load_script("generate_models")
+    config = generator.CODEGEN_CONFIG
+    assert isinstance(config, shared_client.CodegenConfig)
+    assert config.root == generator.ROOT
+    assert config.input_path == Path("contracts") / "openapi-v1.json"
+    assert config.output_path == generator.DEFAULT_OUTPUT
+    assert config.generator_options == generator.GENERATOR_OPTIONS
+    assert "--allow-extra-fields" in config.generator_options
+    assert config.ruff_line_length == 100
+    assert config.ruff_select == "E,W,F,I,UP,B,C4"
+    assert config.ruff_ignore == ("E501",)
+    assert config.ruff_target_version is None
+    assert config.ruff_unsafe_fixes is False
+    assert config.append_all is False
+    assert generator.build_generator_command is shared_client.build_generator_command
+    assert generator.codegen_main is shared_client.codegen_main
+    assert generator.render_generated is shared_client.render_generated
+
+
+def test_script_delegates_codegen_mechanics_to_shared_package() -> None:
+    source = (PROJECT_DIR / "scripts" / "generate_models.py").read_text(encoding="utf-8")
+    assert "from quoin_devtools.client import" in source
+    for duplicate in (
+        "def _ruff",
+        "def _append_all",
+        "def _model_names",
+        "import argparse",
+        "import ast",
+        "import subprocess",
+        "import tempfile",
+        "datamodel_code_generator",
+    ):
+        assert duplicate not in source, duplicate
+
+
+def test_main_forwards_output_and_check_to_shared_cli(monkeypatch) -> None:  # noqa: ANN001
+    generator = load_script("generate_models")
+    calls: list[tuple[object, list[str]]] = []
+
+    def fake_main(config: object, argv: list[str]) -> int:
+        calls.append((config, argv))
+        return 7
+
+    monkeypatch.setattr(generator, "codegen_main", fake_main)
+    assert generator.main(["--output", "models.py", "--check"]) == 7
+    assert calls == [(generator.CODEGEN_CONFIG, ["--output", "models.py", "--check"])]
+
+
+def test_render_wrapper_uses_configured_generator(tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    generator = load_script("generate_models")
+    calls: list[tuple[object, Path]] = []
+    monkeypatch.setattr(
+        generator,
+        "render_generated",
+        lambda config, output: calls.append((config, output)),
+    )
+    target = tmp_path / "models.py"
+    generator.render(target)
+    assert calls == [(generator.CODEGEN_CONFIG, target)]

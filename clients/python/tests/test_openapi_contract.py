@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
 import sys
 from dataclasses import replace
 from pathlib import Path
+
+from quoin_devtools import client as shared_client
+from quoin_devtools import openapi as shared_openapi
 
 from dossier_client.operations import default_registry
 from dossier_client.registry import OperationRegistry, ResponseKind
@@ -101,7 +105,19 @@ def test_path_parameter_drift_fails() -> None:
         replace(op, path_params=()) if op.id == "shows_get" else op for op in default_registry()
     ]
     report = contract_check.check_contract(OperationRegistry(operations), SNAPSHOT)
-    assert any("path parameters" in failure for failure in report.failures)
+    assert any(
+        "shows_get" in failure and "contract path parameter 'show_id'" in failure
+        for failure in report.failures
+    )
+
+
+def test_path_item_level_parameter_declaration_is_accepted() -> None:
+    snapshot = copy.deepcopy(SNAPSHOT)
+    path_item = snapshot["paths"]["/api/v1/shows/{show_id}"]
+    parameter = path_item["get"].pop("parameters")[0]
+    path_item["parameters"] = [parameter]
+    report = contract_check.check_contract(default_registry(), snapshot)
+    assert report.ok, report.failures
 
 
 def test_scope_drift_fails() -> None:
@@ -158,3 +174,32 @@ def test_format_report_lists_counts_and_failures() -> None:
 def test_cli_returns_zero_for_the_committed_contract(capsys) -> None:  # noqa: ANN001
     assert contract_check.main(["--openapi", str(CONTRACT_PATH)]) == 0
     assert "0 failure(s)" in capsys.readouterr().out
+
+
+def test_script_delegates_generic_contract_helpers_to_shared_package() -> None:
+    source = (PROJECT_DIR / "scripts" / "check_openapi_contract.py").read_text(encoding="utf-8")
+    assert issubclass(contract_check.ContractReport, shared_client.ContractReport)
+    for symbol in (
+        "check_generated_model",
+        "check_operation_path_parameters",
+        "normalize_schema_name",
+        "request_schema",
+        "resolve_ref",
+        "schema_index",
+        "success_schema",
+    ):
+        assert getattr(contract_check, symbol) is getattr(shared_client, symbol), symbol
+    assert contract_check.iter_operations is shared_openapi.iter_operations
+    for duplicate in (
+        "def _check_path_parameters",
+        "def _declared_path_parameters",
+        "def _resolve_ref",
+        "def _request_schema(",
+        "def _success_schema",
+        "def _normalize",
+        "def _schema_index",
+        "HTTP_METHODS =",
+        "from pydantic import RootModel",
+        "import re",
+    ):
+        assert duplicate not in source, duplicate

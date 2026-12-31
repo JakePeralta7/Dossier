@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from quoin_devtools import client as shared_client
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = PROJECT_DIR.parents[1]
@@ -143,7 +144,7 @@ def test_forbidden_entries_are_reported(tmp_path: Path) -> None:
 def test_missing_files_are_reported(tmp_path: Path, missing: str) -> None:
     checker = load_script("check_wheel")
     problems = checker.check_wheel(build_wheel(tmp_path, missing=(missing,)))
-    assert any("missing required files" in problem for problem in problems)
+    assert any("missing wheel entries" in problem for problem in problems)
 
 
 def test_unexpected_package_files_are_reported(tmp_path: Path) -> None:
@@ -178,6 +179,34 @@ def test_cli_without_a_wheel_fails(tmp_path: Path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(checker, "DIST_DIR", tmp_path)
     assert checker.main([]) == 1
     assert "no wheel found" in capsys.readouterr().err
+
+
+def test_script_delegates_distribution_checks_to_shared_package() -> None:
+    checker = load_script("check_wheel")
+    source = (PROJECT_DIR / "scripts" / "check_wheel.py").read_text(encoding="utf-8")
+    assert checker.shared_check_wheel is shared_client.check_wheel
+    assert checker.spec_from_pyproject is shared_client.spec_from_pyproject
+    spec = checker.distribution_spec()
+    assert spec.distribution == "dossier-client"
+    assert spec.version == "0.1.0"
+    assert spec.package == "dossier_client"
+    assert spec.expected_python == ">=3.14"
+    assert spec.required_dependencies == ("httpx", "pydantic")
+    assert spec.require_py_typed is True
+    assert spec.check_sdist is False
+    entries = spec.wheel_entries()
+    assert "dossier_client/__init__.py" in entries
+    assert "dossier_client/py.typed" in entries
+    assert "dossier_client/resources/catalog.py" in entries
+    for duplicate in (
+        "def _check_metadata",
+        "def project_version",
+        "tomllib",
+        "FORBIDDEN_PARTS =",
+        "FORBIDDEN_NAMES =",
+        "FORBIDDEN_SUFFIXES =",
+    ):
+        assert duplicate not in source, duplicate
 
 
 # -- publish workflow -------------------------------------------------------

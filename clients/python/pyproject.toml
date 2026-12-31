@@ -30,6 +30,10 @@ dev = [
     "mypy>=2.4,<3",
     "import-linter>=2.17,<3",
     "datamodel-code-generator",
+    # Shared dev-only codegen/contract/wheel helpers; exact-pinned from PyPI
+    # (zero core runtime dependencies). Dossier keeps its paths, generator
+    # options, registry/contract policies and wheel CLI.
+    "quoin-devtools==0.1.0",
 ]
 
 [build-system]

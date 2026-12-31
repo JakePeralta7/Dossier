@@ -52,11 +52,15 @@ add `[tool.uv.workspace]` anywhere, and run uv commands from this directory.
 - `src/dossier_client/client.py` -- `DossierClient` / `AsyncDossierClient`,
   including the guarded `request_raw` download escape hatch.
 - `src/dossier_client/testing.py` -- fake transports for consumers' tests.
-- `scripts/generate_models.py` -- reads
-  `../../contracts/openapi-v1.json`, writes `models/_generated.py`.
+- `scripts/generate_models.py` -- thin adapter over `quoin_devtools.client`
+  codegen/freshness helpers; reads `../../contracts/openapi-v1.json`, writes
+  `models/_generated.py`.
 - `scripts/check_openapi_contract.py` -- registry vs public contract
-  coverage, exclusions, path/query parameters and model checks.
-- `scripts/check_wheel.py` -- the wheel shape/metadata gate.
+  coverage, exclusions, path/query parameters and model checks, delegating
+  generic report/OpenAPI/model helpers to `quoin_devtools.client`/`openapi`.
+- `scripts/check_wheel.py` -- thin adapter over `quoin_devtools.client`
+  distribution inspection plus Dossier's exact source-tree contents, duplicate
+  entry, RECORD and wheel CLI policies.
 
 Layering (enforced by import-linter): models at the bottom, then errors,
 transport, registry/plugins/pagination, executor, resources, client. `models`

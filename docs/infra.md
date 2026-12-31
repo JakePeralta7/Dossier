@@ -902,4 +902,8 @@ change, while `check:api` is the offline one. `--check` (JSON freshness) needs n
 Deterministic OpenAPI JSON rendering/freshness, path selection, schema pruning and
 operation-ID/security validation come from the exact-pinned dev dependency
 `quoin-devtools` (`quoin_devtools.openapi`); the app bootstrap, public contract policy,
-runtime security decoration and TypeScript codegen stay host-owned.
+runtime security decoration and TypeScript codegen stay host-owned. The independent
+`clients/python` project pins the same package in its dev group: its model codegen,
+contract checks and wheel inspection delegate generic helpers to
+`quoin_devtools.client`/`openapi` while keeping Dossier's generator options, operation
+registry, contract policies and wheel CLI.
