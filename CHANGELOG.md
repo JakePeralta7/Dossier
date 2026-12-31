@@ -42,7 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bootstrap, public allowlist/path/JSON-media policy, runtime security
   decoration (`app/api/openapi.py`) and the job-kind catalog projection remain
   local. Committed OpenAPI, public-contract and job-kind artifacts are
-  unchanged; migrating remaining verify/codegen helpers is future work.
+  unchanged; host-specific `--check-types` TypeScript verification and local
+  test fixtures remain Dossier-owned.
 - `tests/conftest.py` now delegates disposable test-database URL normalization
   and the fail-closed `_test`/destructive-name guard to exact-pinned
   `quoin_devtools.pytest_helpers.require_destructive_database_url` (with the
