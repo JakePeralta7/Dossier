@@ -501,6 +501,7 @@ _SETTINGS_IMPORT_ALLOWLIST = frozenset(
         "app/services/edit_build.py",
         "app/services/edit_exports.py",
         "app/services/edit_projects.py",
+        "app/services/edit_runtime.py",
         "app/services/edit_sessions.py",
         "app/services/edit_translation.py",
         "app/services/episodes.py",
