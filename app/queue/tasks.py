@@ -198,6 +198,35 @@ async def _chain_failure(
         logger.warning("chain failure hook failed for %s; pump will repair", kind, exc_info=True)
 
 
+async def _run_chain_stage(
+    ctx: dict[str, Any],
+    *,
+    kind: str,
+    chain_job_id: str | None,
+    cancelled_result: dict[str, object],
+    work: Callable[[], Awaitable[dict[str, object]]],
+    start_message: str | None = None,
+) -> dict[str, object]:
+    """Run a chain-stage task with the shared abort/progress/failure/advance envelope.
+
+    Preserves existing semantics: terminal roots abort before work, optional
+    start progress is reported before the body, failures invoke the chain
+    failure hook and then re-raise, and success advances the chain.
+    """
+
+    if await _chain_terminal_abort(ctx, chain_job_id, kind):
+        return cancelled_result
+    if start_message is not None:
+        await report_progress(ctx, 0.01, start_message)
+    try:
+        result = await work()
+    except Exception as exc:
+        await _chain_failure(ctx, chain_job_id, kind, exc)
+        raise
+    await _chain_advance(ctx, chain_job_id, kind)
+    return result
+
+
 @register_task("detect_faces", queue="cpu", timeout_s=3600, max_tries=1)
 async def detect_faces(
     ctx: dict[str, Any],
@@ -207,14 +236,7 @@ async def detect_faces(
 ) -> dict[str, object]:
     """Sample the angles, cluster faces and write thumbnails (CPU only)."""
 
-    if await _chain_terminal_abort(ctx, chain_job_id, "detect_faces"):
-        return {
-            "episode_id": str(episode_id),
-            "track_count": 0,
-            "chain_cancelled": True,
-        }
-    await report_progress(ctx, 0.01, "face detection started")
-    try:
+    async def _work() -> dict[str, object]:
         async with open_uow() as uow:
             service = TrackService(uow)
             tracks = await service.detect_faces(
@@ -223,54 +245,56 @@ async def detect_faces(
                 progress=_reporter(ctx),
             )
             await service.refresh_speaker_resolution(UUID(str(episode_id)))
-            result: dict[str, object] = {
+            return {
                 "episode_id": str(episode_id),
                 "track_count": len(tracks),
             }
-    except Exception as exc:
-        await _chain_failure(ctx, chain_job_id, "detect_faces", exc)
-        raise
-    await _chain_advance(ctx, chain_job_id, "detect_faces")
-    return result
+
+    return await _run_chain_stage(
+        ctx,
+        kind="detect_faces",
+        chain_job_id=chain_job_id,
+        cancelled_result={
+            "episode_id": str(episode_id),
+            "track_count": 0,
+            "chain_cancelled": True,
+        },
+        start_message="face detection started",
+        work=_work,
+    )
 
 
 @register_task("diarize_episode", queue="cpu", timeout_s=3600, max_tries=1)
 async def diarize_episode(
     ctx: dict[str, Any], episode_id: str, chain_job_id: str | None = None
 ) -> dict[str, object]:
-    if await _chain_terminal_abort(ctx, chain_job_id, "diarize_episode"):
-        return {
-            "episode_id": str(episode_id),
-            "turn_count": 0,
-            "chain_cancelled": True,
-        }
-    await report_progress(ctx, 0.01, "diarization started")
-    try:
+    async def _work() -> dict[str, object]:
         async with open_uow() as uow:
             turns = await TrackService(uow).diarize(UUID(str(episode_id)), progress=_reporter(ctx))
-            result: dict[str, object] = {
+            return {
                 "episode_id": str(episode_id),
                 "turn_count": len(turns),
             }
-    except Exception as exc:
-        await _chain_failure(ctx, chain_job_id, "diarize_episode", exc)
-        raise
-    await _chain_advance(ctx, chain_job_id, "diarize_episode")
-    return result
+
+    return await _run_chain_stage(
+        ctx,
+        kind="diarize_episode",
+        chain_job_id=chain_job_id,
+        cancelled_result={
+            "episode_id": str(episode_id),
+            "turn_count": 0,
+            "chain_cancelled": True,
+        },
+        start_message="diarization started",
+        work=_work,
+    )
 
 
 @register_task("embed_voices", queue="cpu", timeout_s=3600, max_tries=1)
 async def embed_voices(
     ctx: dict[str, Any], episode_id: str, chain_job_id: str | None = None
 ) -> dict[str, object]:
-    if await _chain_terminal_abort(ctx, chain_job_id, "embed_voices"):
-        return {
-            "episode_id": str(episode_id),
-            "cluster_count": 0,
-            "chain_cancelled": True,
-        }
-    await report_progress(ctx, 0.01, "voice embedding started")
-    try:
+    async def _work() -> dict[str, object]:
         async with open_uow() as uow:
             service = TrackService(uow)
             entries = await service.embed_voices(UUID(str(episode_id)), progress=_reporter(ctx))
@@ -278,15 +302,23 @@ async def embed_voices(
             # embed_voices stage task, so publication always precedes the
             # ASD stages - the chain epilogue below cannot run before it.
             await service.refresh_speaker_resolution(UUID(str(episode_id)))
-            result: dict[str, object] = {
+            return {
                 "episode_id": str(episode_id),
                 "cluster_count": len(entries),
             }
-    except Exception as exc:
-        await _chain_failure(ctx, chain_job_id, "embed_voices", exc)
-        raise
-    await _chain_advance(ctx, chain_job_id, "embed_voices")
-    return result
+
+    return await _run_chain_stage(
+        ctx,
+        kind="embed_voices",
+        chain_job_id=chain_job_id,
+        cancelled_result={
+            "episode_id": str(episode_id),
+            "cluster_count": 0,
+            "chain_cancelled": True,
+        },
+        start_message="voice embedding started",
+        work=_work,
+    )
 
 
 @register_task("detect_asd", queue="gpu:0", timeout_s=6 * 3600, max_tries=1)
@@ -303,19 +335,20 @@ async def detect_asd(
     a chain stage, so chain hooks no-op for it.
     """
 
-    if await _chain_terminal_abort(ctx, chain_job_id, "detect_asd"):
-        return {
+    async def _work() -> dict[str, object]:
+        return await _asd_task_body(ctx, episode_id, scope="all", refresh=True)
+
+    return await _run_chain_stage(
+        ctx,
+        kind="detect_asd",
+        chain_job_id=chain_job_id,
+        cancelled_result={
             "episode_id": str(episode_id),
             "scored_count": 0,
             "chain_cancelled": True,
-        }
-    try:
-        result = await _asd_task_body(ctx, episode_id, scope="all", refresh=True)
-    except Exception as exc:
-        await _chain_failure(ctx, chain_job_id, "detect_asd", exc)
-        raise
-    await _chain_advance(ctx, chain_job_id, "detect_asd")
-    return result
+        },
+        work=_work,
+    )
 
 
 @register_task("detect_asd_program", queue="gpu:0", timeout_s=2 * 3600, max_tries=1)
@@ -334,19 +367,20 @@ async def detect_asd_program(
     it never records a second ASD failure.
     """
 
-    if await _chain_terminal_abort(ctx, chain_job_id, "detect_asd_program"):
-        return {
+    async def _work() -> dict[str, object]:
+        return await _asd_task_body(ctx, episode_id, scope="program", refresh=True)
+
+    return await _run_chain_stage(
+        ctx,
+        kind="detect_asd_program",
+        chain_job_id=chain_job_id,
+        cancelled_result={
             "episode_id": str(episode_id),
             "scored_count": 0,
             "chain_cancelled": True,
-        }
-    try:
-        result = await _asd_task_body(ctx, episode_id, scope="program", refresh=True)
-    except Exception as exc:
-        await _chain_failure(ctx, chain_job_id, "detect_asd_program", exc)
-        raise
-    await _chain_advance(ctx, chain_job_id, "detect_asd_program")
-    return result
+        },
+        work=_work,
+    )
 
 
 @register_task("detect_asd_others", queue="gpu:0", timeout_s=4 * 3600, max_tries=1)
@@ -362,19 +396,20 @@ async def detect_asd_others(
     is FATAL: the failure hook fails the root rather than advancing.
     """
 
-    if await _chain_terminal_abort(ctx, chain_job_id, "detect_asd_others"):
-        return {
+    async def _work() -> dict[str, object]:
+        return await _asd_task_body(ctx, episode_id, scope="others", refresh=False)
+
+    return await _run_chain_stage(
+        ctx,
+        kind="detect_asd_others",
+        chain_job_id=chain_job_id,
+        cancelled_result={
             "episode_id": str(episode_id),
             "scored_count": 0,
             "chain_cancelled": True,
-        }
-    try:
-        result = await _asd_task_body(ctx, episode_id, scope="others", refresh=False)
-    except Exception as exc:
-        await _chain_failure(ctx, chain_job_id, "detect_asd_others", exc)
-        raise
-    await _chain_advance(ctx, chain_job_id, "detect_asd_others")
-    return result
+        },
+        work=_work,
+    )
 
 
 def _asd_uses_gpu() -> bool:
@@ -435,29 +470,30 @@ async def backfill_asd_tracks(ctx: dict[str, Any], episode_id: str) -> dict[str,
 async def embed_faces(
     ctx: dict[str, Any], episode_id: str, chain_job_id: str | None = None
 ) -> dict[str, object]:
-    if await _chain_terminal_abort(ctx, chain_job_id, "embed_faces"):
-        return {
-            "episode_id": str(episode_id),
-            "embedded_count": 0,
-            "chain_cancelled": True,
-        }
-    await report_progress(ctx, 0.01, "face embedding started")
-    try:
+    async def _work() -> dict[str, object]:
         async with open_uow() as uow:
             updated = await TrackService(uow).embed_faces(
                 UUID(str(episode_id)), progress=_reporter(ctx)
             )
-            result: dict[str, object] = {
+            return {
                 "episode_id": str(episode_id),
                 "embedded_count": len(updated),
             }
-    except Exception as exc:
-        # In-chain this is best-effort (the hook advances and the failure is
-        # re-raised so the stage row records it); standalone stays fail-fast.
-        await _chain_failure(ctx, chain_job_id, "embed_faces", exc)
-        raise
-    await _chain_advance(ctx, chain_job_id, "embed_faces")
-    return result
+
+    # In-chain this is best-effort (the hook advances and the failure is
+    # re-raised so the stage row records it); standalone stays fail-fast.
+    return await _run_chain_stage(
+        ctx,
+        kind="embed_faces",
+        chain_job_id=chain_job_id,
+        cancelled_result={
+            "episode_id": str(episode_id),
+            "embedded_count": 0,
+            "chain_cancelled": True,
+        },
+        start_message="face embedding started",
+        work=_work,
+    )
 
 
 @register_task("analyze_episode", queue="gpu:0", timeout_s=6 * 3600, max_tries=1)
