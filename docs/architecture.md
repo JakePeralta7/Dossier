@@ -361,15 +361,22 @@ for the train worker - each mirrors its own `pyproject.toml`), and
 `message`. `request_id` is present only while a request id is bound
 (the DT3 `X-Request-ID` contextvar in the API; workers and startup lines
 omit it), `exception`/`stack` appear only with traceback/stack info, and
-uvicorn access records additionally carry `status_code`. Example:
+uvicorn access records additionally carry `status_code`; redacted caller
+custom fields are included too. The formatter, redaction policy/filter and
+request-id primitives come from `quoin-web`; Dossier keeps only its host
+policy (lowercase `?token=`, `dos_` tokens, scoped setup-token exemption) and
+installation wrappers. Example:
 
     {"timestamp": "2026-12-15T12:00:00.123Z", "level": "INFO", "logger": "dossier.api", "service": "dossier", "version": "0.1.0", "message": "dossier 0.1.0 starting (env=prod)"}
 
-Editor session tokens stay out of the logs: the existing
-`TokenRedactionFilter` still rewrites `?token=...` query values on
-uvicorn access records, and the JSON formatter redacts them again as a
-second line of defense. There is no plain-text opt-out: no log-format knob
-existed before DT8 and none was added - JSON is always on.
+Editor session tokens stay out of the logs: Dossier's `RedactionFilter`
+(legacy alias `TokenRedactionFilter`) rewrites `?token=...` query values on
+uvicorn access records (preserving the quoted request line on the
+filter/stock `AccessFormatter` path), and the JSON formatter redacts them
+again as a second line of defense; that shared second pass collapses a
+long token-bearing quoted request line to `[REDACTED]` rather than emitting
+the quote. There is no plain-text opt-out: no log-format knob existed before
+DT8 and none was added - JSON is always on.
 
 Wiring per long-lived entry point (`install_json_logging()` in
 `app/core/logging.py` - idempotent, and re-run per request by

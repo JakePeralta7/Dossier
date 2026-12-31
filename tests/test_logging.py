@@ -207,12 +207,32 @@ def test_json_request_id_present_only_when_bound() -> None:
     assert "request_id" not in _payload(_record())
 
 
-def test_json_request_id_stamped_empty_is_omitted() -> None:
+def test_json_request_id_comes_only_from_the_bound_context() -> None:
+    # Shared quoin-web formatter: an unbound/stamped attribute (even empty)
+    # is ignored so a caller cannot spoof request_id; only the bound context
+    # emits it.
     record = _record()
     record.request_id = ""
     assert "request_id" not in _payload(record)
     record.request_id = "corr-stamped"
-    assert _payload(record)["request_id"] == "corr-stamped"
+    assert "request_id" not in _payload(record)
+    token = request_id_var.set("corr-bound")
+    try:
+        assert _payload(record)["request_id"] == "corr-bound"
+    finally:
+        request_id_var.reset(token)
+    assert "request_id" not in _payload(record)
+
+
+def test_json_formatter_keeps_access_status_code_and_custom_fields() -> None:
+    record = _record("hello")
+    record.status_code = 201
+    record.job_id = "job-123"
+    record.api_key = "secret-value"
+    payload = _payload(record)
+    assert payload["status_code"] == 201
+    assert payload["job_id"] == "job-123"
+    assert payload["api_key"] == "[REDACTED]"
 
 
 def test_json_formatter_redacts_token_in_message() -> None:
@@ -246,6 +266,28 @@ def test_json_formatter_keeps_access_status_code() -> None:
     assert payload["logger"] == ACCESS_LOGGER
     assert payload["status_code"] == 200
     assert TOKEN not in payload["message"]
+
+
+def test_json_formatter_second_pass_collapses_long_token_bearing_access_line() -> None:
+    # The filter/stock AccessFormatter path preserves the quoted request line;
+    # the JSON formatter's shared second-pass redaction collapses a long quoted
+    # literal (here the token-bearing access request line) to [REDACTED].
+    record = _record(
+        '%s - "%s %s HTTP/%s" %d',
+        (
+            "127.0.0.1:1234",
+            "GET",
+            "/api/episodes/e/edit/media/name.mp4?token=" + TOKEN,
+            "1.1",
+            206,
+        ),
+        logger=ACCESS_LOGGER,
+    )
+    record.status_code = 206
+    payload = _payload(record)
+    assert payload["message"] == "127.0.0.1:1234 - [REDACTED] 206"
+    assert TOKEN not in payload["message"]
+    assert payload["status_code"] == 206
 
 
 def test_install_json_logging_is_idempotent_and_owns_the_root_handler() -> None:

@@ -1,9 +1,9 @@
 """Golden fixtures and ownership ratchets for the log-redaction policy.
 
-Dossier's part of the fleet redaction reference (XAPP-05): the policy itself
-lives in :mod:`app.core.log_redaction`; this suite pins its golden outputs,
-its sole ownership, its stdlib-only purity and the `app.core.logging`
-re-exports.
+Dossier's policy extension over the shared fleet redaction reference
+(XAPP-05) lives in :mod:`app.core.log_redaction`; this suite pins its golden
+outputs, its host-policy ownership, its no-`app`-import purity and the
+`app.core.logging` re-exports.
 """
 
 from __future__ import annotations
@@ -35,22 +35,34 @@ TOKEN = "ZXBpc29kZQ.1735689600.1a2b3c"
 
 OWNED_NAMES = frozenset(
     {
-        "_TOKEN_QUERY",
-        "_SENSITIVE_KEY",
-        "_SENSITIVE_VALUE",
-        "_URL_USERINFO",
-        "_BEARER",
+        "_TOKEN_QUERY_VALUE",
         "_API_TOKEN",
-        "_QUOTED",
-        "_QUOTED_SECRET",
+        "_TOKEN_QUERY_RULE",
+        "_API_TOKEN_RULE",
+        "_SETUP_EXEMPTION",
         "REDACTED",
+        "SECRET",
+        "SECRET_POLICY",
+        "REDACTION_POLICY",
         "redact_token",
         "redact_secrets",
         "redact_text",
         "redact_value",
-        "_redact_quoted",
         "is_setup_token_emission",
         "RedactionFilter",
+    }
+)
+
+#: Shared quoin-web redaction rules must not be reimplemented locally.
+SHARED_RULE_NAMES = frozenset(
+    {
+        "_URL_USERINFO",
+        "_BEARER",
+        "_SENSITIVE_KEY",
+        "_SENSITIVE_VALUE",
+        "_QUOTED",
+        "_QUOTED_SECRET",
+        "_redact_quoted",
     }
 )
 
@@ -111,6 +123,17 @@ def test_log_redaction_imports_nothing_from_app() -> None:
             assert not (node.module or "").startswith("app"), node.module
 
 
+def test_shared_credential_rules_are_not_reimplemented_locally() -> None:
+    for path in sorted(APP_ROOT.rglob("*.py")):
+        assert not (_defined_names(path) & SHARED_RULE_NAMES), path
+
+    source = LOG_REDACTION_PATH.read_text(encoding="utf-8")
+    assert "from quoin_web.redaction import" in source
+    assert "RedactionPolicy(" in source
+    assert "LogExemption(" in source
+    assert "RedactionRule(" in source
+
+
 def test_logging_reexports_keep_identity() -> None:
     assert logging_module.REDACTED is log_redaction.REDACTED
     assert logging_module.redact_token is log_redaction.redact_token
@@ -130,7 +153,9 @@ def test_logging_reexports_keep_identity() -> None:
         ),
         ("Bearer sk-live-abc.DEF_123", "Bearer [REDACTED]"),
         ("password=hunter2 user=alice", "password=[REDACTED] user=alice"),
-        ("api_key: abc123", "api_key=[REDACTED]"),
+        # quoin-web preserves the original key/value separator.
+        ("api_key: abc123", "api_key: [REDACTED]"),
+        ("api_key=abc123", "api_key=[REDACTED]"),
         ('value "my token is hunter2" end', "value [REDACTED] end"),
         ("short 'identifier' stays", "short 'identifier' stays"),
         ("processed 12 items in 1.5s", "processed 12 items in 1.5s"),
@@ -255,10 +280,16 @@ def test_formatter_redacts_exception_text() -> None:
     assert "api_key=[REDACTED]" in str(payload["exception"])
 
 
-def test_formatter_still_emits_bound_request_id() -> None:
+def test_formatter_emits_bound_request_id_and_ignores_stamped_attribute() -> None:
     record = _record("hello")
     record.request_id = "corr-bound"
-    assert _payload(record)["request_id"] == "corr-bound"
+    assert "request_id" not in _payload(record)
+    token = logging_module.request_id_var.set("corr-bound")
+    try:
+        assert _payload(record)["request_id"] == "corr-bound"
+    finally:
+        logging_module.request_id_var.reset(token)
+    assert "request_id" not in _payload(record)
 
 
 # ------------------------------------------------- setup-token exemption
@@ -273,8 +304,25 @@ def test_setup_token_emission_is_left_readable() -> None:
     )
     assert is_setup_token_emission(record) is True
     assert RedactionFilter().filter(record) is True
-    assert record.msg == "setup_token=%s"
-    assert record.args == (SETUP_TOKEN,)
+    # Shared LogExemption renders and marks the protected message (args are
+    # collapsed so later formatting cannot re-expose the template value).
+    assert record.args is None
+    assert record.getMessage() == f"setup_token={SETUP_TOKEN}"
+    assert _payload(record)["message"] == f"setup_token={SETUP_TOKEN}"
+    # Re-filtering the marked record stays readable.
+    assert RedactionFilter().filter(record) is True
+    assert _payload(record)["message"] == f"setup_token={SETUP_TOKEN}"
+
+
+def test_setup_token_exemption_still_redacts_extras_and_exceptions() -> None:
+    record = _record(
+        "setup_token=%s", (SETUP_TOKEN,), level=logging.WARNING, logger="dossier.setup"
+    )
+    record.api_key = "extra-secret"
+    record.exc_text = "trace password=exc-secret"
+    assert RedactionFilter().filter(record) is True
+    assert record.api_key == "[REDACTED]"
+    assert record.exc_text == "trace password=[REDACTED]"
     assert _payload(record)["message"] == f"setup_token={SETUP_TOKEN}"
 
 

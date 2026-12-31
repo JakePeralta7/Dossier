@@ -116,9 +116,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   non-identifier location segments (including map keys and hyphenated/header
   aliases such as `If-Match`) become `<key>` and extra-forbidden keys
   `<extra>`, and the non-object-body field fallback stays `request`; tests
-  cover the safe policy, request-id isolation and the exact package pin. JSON
-  logging, log redaction and request-id plumbing remain host-owned for a later
-  rollout.
+  cover the safe policy, request-id isolation and the exact package pin.
+
+- Logging, log redaction and request-id plumbing now build on the
+  exact-pinned `quoin-web[fastapi]==0.1.0` package: the JSON formatter,
+  redaction policy/filter/exemption, request-id contextvar/filter/middleware
+  and request-id validation/generation helpers are shared, while Dossier keeps
+  thin host subclasses/wrappers for its policy and installation. The fleet log
+  field set keeps uvicorn access `status_code`, the readable one-shot
+  `dossier.setup` setup-token line (with extras/exceptions still redacted),
+  `?token=` lowercase redaction, `dos_` token redaction, multi-entrypoint
+  API/arq worker installation and the preserved request-id
+  echo/generate/reset/header/500 house-envelope contract (Dossier still injects
+  its stricter pattern that rejects `:`, and keeps the stock-access-formatter
+  patch and per-request handler refresh because quoin-web does not own them).
+  Intentional observable differences are pinned by tests: the shared formatter
+  now includes redacted caller `extra=` fields (previously dropped), the
+  shared policy preserves a credential's original separator
+  (`api_key: [REDACTED]`), the shared filter renders/marks the exempt setup
+  message and collapses its raw args, and the formatter emits `request_id`
+  only from the bound shared context (ignoring an unbound stamped attribute).
+  On the filter/stock AccessFormatter path the access logger retains its
+  quoted request line while still scrubbing arguments/extras/exceptions
+  through the shared policy; on the JSON formatter path the shared second-pass
+  redaction collapses a token-bearing quoted request line (longer than the
+  quoted-literal threshold) to `[REDACTED]`. The separate training worker
+  keeps its mirror formatter because its Python >=3.11 environment and image
+  do not install `quoin-web` (requires >=3.14).
 - Backend: the SPA CSP `connect-src` Host predicate now comes from the
   exact-pinned `quoin-net==0.1.0` package (`host_header_is_safe`) instead
   of a local regex; the emitted policy is unchanged.

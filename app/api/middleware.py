@@ -50,13 +50,22 @@ strings - secret-free by construction.
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import json
 import logging
 import re
-import uuid
 from typing import Any
+
+from quoin_web import ProblemResponse
+from quoin_web.request_id import (
+    MAX_REQUEST_ID_LENGTH,
+    ASGIApp,
+    ASGIReceive,
+    ASGIScope,
+    ASGISend,
+    normalize_request_id,
+)
+from quoin_web.request_id import RequestIdMiddleware as SharedRequestIdMiddleware
 
 from app.api.deps import get_uow
 from app.api.errors import PROBLEM_MEDIA_TYPE, problem_payload
@@ -69,7 +78,7 @@ from app.core.auth_tokens import (
     is_token_forbidden_path,
     scope_allows,
 )
-from app.core.logging import install_json_logging, request_id_var
+from app.core.logging import install_json_logging
 from app.core.settings_errors import SettingsValidationError
 from app.core.settings_runtime import (
     PersistedSnapshot,
@@ -103,42 +112,21 @@ _AUTH_PUBLIC_PATHS = frozenset(
 )
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
-#: Inbound ``X-Request-ID`` acceptance bound. The gateway echoes any
-#: non-blank inbound id; DT3 deliberately tightens that: only ids of at
-#: most 128 chars matching ``[A-Za-z0-9][A-Za-z0-9\-._]*`` are echoed
-#: (UUIDs, ULIDs, hex and hyphenated correlation ids all qualify).
-#: Anything else — oversized, embedded spaces, control characters,
-#: non-ASCII, leading punctuation — is never reflected; a generated
-#: UUID replaces it. Surrounding whitespace is stripped first (the
-#: gateway's ``strip()``), so quoted padding does not invalidate an id.
-MAX_REQUEST_ID_LENGTH = 128
+#: Inbound ``X-Request-ID`` acceptance pattern. quoin-web supplies the bounded
+#: validation/generation helper; Dossier injects its historical pattern
+#: (which deliberately rejects ``:`` unlike quoin-web's looser default) and
+#: maximum length so the echo contract stays byte-identical.
 _REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-._]{0,127}")
 
 
 def _resolve_request_id(raw: str | None) -> str:
-    """Echo ``raw`` when it is a valid inbound id, else generate a UUID.
+    """Echo ``raw`` when it is a valid inbound id, else generate a UUID."""
 
-    Generation mirrors the gateway's request-id precedent:
-    ``str(uuid.uuid4())`` (canonical hyphenated form).
-    """
-
-    candidate = (raw or "").strip()
-    if (
-        candidate
-        and len(candidate) <= MAX_REQUEST_ID_LENGTH
-        and _REQUEST_ID_PATTERN.fullmatch(candidate)
-    ):
-        return candidate
-    return str(uuid.uuid4())
-
-
-def _request_id_from_scope(scope: dict[str, Any]) -> str | None:
-    """First ``X-Request-ID`` header value (latin-1 decoded), if present."""
-
-    for name, value in scope.get("headers") or []:
-        if bytes(name).lower() == b"x-request-id":
-            return bytes(value).decode("latin-1")
-    return None
+    return normalize_request_id(
+        raw,
+        max_length=MAX_REQUEST_ID_LENGTH,
+        pattern=_REQUEST_ID_PATTERN,
+    )
 
 
 def _is_setup_path(path: str) -> bool:
@@ -737,99 +725,67 @@ class AuthGateMiddleware:
         await self.app(scope, receive, send)
 
 
-class RequestIdMiddleware:
-    """Echo-or-generate ``X-Request-ID`` on every HTTP response.
+async def _dossier_error_responder(
+    scope: ASGIScope, request_id: str, exc: BaseException
+) -> ProblemResponse:
+    """House 500 problem response for the shared middleware's hook.
 
-    Pure ASGI (not ``BaseHTTPMiddleware``) so the contextvar is visible to
-    the whole downstream handling and responses are not buffered, mirroring
-    the gateway trace middleware. Registered last in ``app.main`` so it
-    stays outermost: responses produced by the trusted-host/setup gates,
-    the security-headers middleware, error handlers and the health
-    endpoints all carry the header. The header is stamped by rewriting
-    ``http.response.start`` (any downstream ``x-request-id`` is replaced,
-    never duplicated); body/streaming messages pass through untouched.
-
-    An unhandled exception downstream has no response yet: a plain 500 in
-    the house envelope is sent here (Starlette's outer
-    ``ServerErrorMiddleware`` sees the response has started and does not
-    send a second one) and the exception still propagates. Cancellation
-    is never synthesized into a response. The contextvar is reset in
-    ``finally`` either way, so ids never leak across requests.
-
-    WebSocket scopes bind the contextvar/state but stamp no header (no
-    ``http.response.start`` exists to stamp, and no 500 is synthesized);
-    lifespan and other scopes pass through untouched.
+    Preserves Dossier's envelope (``InternalError`` code, lowercase detail,
+    request path as ``instance``) and the server-side exception log; the bound
+    contextvar already carries ``request_id`` into ``problem_payload``.
     """
 
-    def __init__(self, app: Any) -> None:
-        self.app = app
+    logger.exception(
+        "unhandled exception during request handling method=%s path=%s",
+        scope.get("method", ""),
+        scope.get("path", ""),
+        exc_info=exc,
+    )
+    body = json.dumps(
+        problem_payload(
+            status=500,
+            code="InternalError",
+            detail="internal server error",
+            instance=str(scope.get("path") or "/"),
+        )
+    ).encode("utf-8")
+    return ProblemResponse(
+        status=500,
+        body=body,
+        headers=(
+            (b"content-type", PROBLEM_MEDIA_TYPE.encode("ascii")),
+            (b"content-length", str(len(body)).encode("ascii")),
+        ),
+    )
 
-    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
-        scope_type = scope.get("type")
-        if scope_type not in {"http", "websocket"}:
-            await self.app(scope, receive, send)
-            return
 
-        request_id = _resolve_request_id(_request_id_from_scope(scope))
-        state = scope.get("state")
-        if not isinstance(state, dict):
-            state = {}
-            scope["state"] = state
-        state["request_id"] = request_id
+class RequestIdMiddleware(SharedRequestIdMiddleware):
+    """Echo-or-generate ``X-Request-ID`` on every HTTP response.
 
-        # Installs the RequestIdFilter and (re)routes every managed
-        # handler through the JSON formatter (DT8), picking up handlers
-        # configured after app import.
-        install_json_logging()
-        token = request_id_var.set(request_id)
-        response_started = False
+    Thin host subclass of ``quoin_web.request_id.RequestIdMiddleware``: the
+    shared raw-ASGI middleware owns bounded validation/normalization, the
+    contextvar/state binding, duplicate-header replacement, websocket/lifespan
+    handling, cancellation propagation and the reset-in-``finally``; Dossier
+    keeps its stricter request-id pattern, the house 500 responder/logging and
+    the per-request :func:`install_json_logging` refresh that picks up handlers
+    configured after import (DT8).
+    """
 
-        async def send_with_request_id(message: Any) -> None:
-            nonlocal response_started
-            if scope_type == "http" and message.get("type") == "http.response.start":
-                response_started = True
-                headers = [
-                    (name, value)
-                    for name, value in message.get("headers") or []
-                    if bytes(name).lower() != b"x-request-id"
-                ]
-                headers.append((b"x-request-id", request_id.encode("latin-1")))
-                message = {**message, "headers": headers}
-            await send(message)
+    def __init__(self, app: ASGIApp) -> None:
+        super().__init__(
+            app,
+            max_length=MAX_REQUEST_ID_LENGTH,
+            pattern=_REQUEST_ID_PATTERN,
+            error_responder=_dossier_error_responder,
+        )
 
-        try:
-            await self.app(scope, receive, send_with_request_id)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            if scope_type == "http" and not response_started:
-                logger.exception(
-                    "unhandled exception during request handling method=%s path=%s",
-                    scope.get("method", ""),
-                    scope.get("path", ""),
-                )
-                body = json.dumps(
-                    problem_payload(
-                        status=500,
-                        code="InternalError",
-                        detail="internal server error",
-                        instance=str(scope.get("path") or "/"),
-                    )
-                ).encode("utf-8")
-                await send_with_request_id(
-                    {
-                        "type": "http.response.start",
-                        "status": 500,
-                        "headers": [
-                            (b"content-type", PROBLEM_MEDIA_TYPE.encode("ascii")),
-                            (b"content-length", str(len(body)).encode("ascii")),
-                        ],
-                    }
-                )
-                await send_with_request_id({"type": "http.response.body", "body": body})
-            raise
-        finally:
-            request_id_var.reset(token)
+    async def __call__(self, scope: ASGIScope, receive: ASGIReceive, send: ASGISend) -> None:
+        if scope.get("type") in ("http", "websocket"):
+            # Installs the RequestIdFilter and (re)routes every managed
+            # handler through the JSON formatter (DT8), picking up handlers
+            # configured after app import.
+            install_json_logging()
+        await super().__call__(scope, receive, send)
 
 
 __all__ = [

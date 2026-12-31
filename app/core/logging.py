@@ -1,12 +1,11 @@
 """Format and install Dossier's logs; correlate requests.
 
-The redaction policy itself lives in :mod:`app.core.log_redaction` (the
-fleet reference for XAPP-05): the capability-token query rule, credential
-shapes, the record filter and the scoped setup-token exemption. This module
-owns the JSON formatter, the handlers and the uvicorn installation, and
-re-exports the public redaction names (``REDACTED``, ``redact_token``,
-``redact_text``, ``RedactionFilter`` and its legacy ``TokenRedactionFilter``
-alias) for existing callers.
+The shared JSON formatter, redaction policy/filter, request-id contextvar and
+filter come from ``quoin-web``; this module keeps only Dossier's host policy
+and thin compatibility wrappers plus the installation wiring. Dossier's policy
+extension (lowercase capability-token query rule, ``dos_`` token shape and the
+scoped ``dossier.setup`` setup-token exemption) lives in
+:mod:`app.core.log_redaction`.
 
 The browser plays session media through ``<video>``/``<img>`` URLs, which cannot
 send a custom request header, so the session token also travels in the ``token``
@@ -16,42 +15,50 @@ lifetime. :class:`RedactionFilter` rewrites the ``token`` value before the
 record is formatted; it is installed on the ``uvicorn.access`` logger when the
 application module loads (uvicorn configures logging before importing the app).
 
-Request correlation (DT3, mirroring the gateway trace middleware):
-`request_id_var` carries the current request's `X-Request-ID` for the
-duration of one request. :class:`RequestIdFilter` stamps it onto every log
-record it sees as `record.request_id` (`""` outside a request, so a
-percent-style formatter referencing the field can never KeyError). The filter
-is installed on the root logger/handlers (for application records) and on
-`uvicorn.access`. A stock uvicorn access handler that was never JSONified
-still gains a trailing `request_id=%(request_id)s` field (see
-:func:`install_request_id_filter`); once :func:`install_json_logging` has
-run, the JSON formatter supersedes that patch.
+Request correlation (DT3, mirroring the gateway trace middleware): the shared
+``request_id_var`` carries the current request's ``X-Request-ID`` for the
+duration of one request. The host :class:`RequestIdFilter` keeps the historical
+empty-string stamp outside a request so a stock uvicorn access formatter
+patched with ``request_id=%(request_id)s`` can never raise ``KeyError``; the
+shared JSON formatter emits ``request_id`` only while one is bound. A stock
+uvicorn access handler that was never JSONified still gains a trailing
+``request_id=%(request_id)s`` field (see :func:`install_request_id_filter`);
+once :func:`install_json_logging` has run, the JSON formatter supersedes that
+patch.
 
-JSON logs (DT8): :class:`JsonFormatter` emits one JSON object per line with
-the shared fleet field set (`timestamp` RFC 3339 UTC, `level`,
-`logger`, `service`, `version`, `message`, plus `request_id` only
-while a request id is bound, `exception`/`stack` when present, and
-`status_code` on uvicorn access records). :func:`install_json_logging`
-puts that formatter (and the redaction/correlation filters) on the root
-handler it creates on stdout plus every existing handler of the managed
-loggers the long-lived entry points configure (root, `uvicorn`,
-`uvicorn.access`, `arq`); it is idempotent and also re-run per request
-by `RequestIdMiddleware` so handlers configured after import are picked
-up. Entry points: the API (`app.main` import), the arq workers
-(`app.queue.settings` import and `on_startup`, after arq's own CLI
-`dictConfig` has run), and - in its own module, because the training
-environment never imports `app/` - `dossier_training.worker`.
+JSON logs (DT8): the host :class:`JsonFormatter` subclasses the shared
+``quoin_web`` formatter with Dossier's service/version defaults and policy. It
+emits one JSON object per line with the shared fleet field set (`timestamp` RFC
+3339 UTC, `level`, `logger`, `service`, `version`, `message`, plus
+`request_id` only while a request id is bound, `exception`/`stack` when
+present, and uvicorn access `status_code`/caller extras).
+:func:`install_json_logging` puts that formatter (and the redaction/correlation
+filters) on the root handler it creates on stdout plus every existing handler
+of the managed loggers the long-lived entry points configure (root, `uvicorn`,
+`uvicorn.access`, `arq`); it is idempotent and also re-run per request by
+`RequestIdMiddleware` so handlers configured after import are picked up. The
+shared ``configure_logging`` helper only owns the handler it creates, so the
+host keeps this routing orchestrator (and the stock-access formatter patch)
+until the package grows that seam. Entry points: the API (`app.main` import),
+the arq workers (`app.queue.settings` import and `on_startup`, after arq's own
+CLI `dictConfig` has run), and - in its own module, because the training
+environment never imports `app/` and runs Python >= 3.11 without quoin-web -
+`dossier_training.worker`.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import sys
-from contextvars import ContextVar
-from datetime import UTC, datetime
 from typing import Any
 
+from quoin_web.logging_config import JsonFormatter as SharedJsonFormatter
+from quoin_web.redaction import RedactionPolicy
+from quoin_web.request_id import (
+    RequestIdFilter as SharedRequestIdFilter,
+)
+from quoin_web.request_id import current_request_id
+from quoin_web.request_id import request_id_var as request_id_var
 from uvicorn.logging import AccessFormatter
 
 from app import __version__
@@ -59,9 +66,12 @@ from app.core.log_redaction import (
     REDACTED as REDACTED,
 )
 from app.core.log_redaction import (
+    REDACTION_POLICY,
     RedactionFilter,
-    is_setup_token_emission,
-    redact_text,
+)
+from app.core.log_redaction import is_setup_token_emission as is_setup_token_emission
+from app.core.log_redaction import (
+    redact_text as redact_text,
 )
 from app.core.log_redaction import (
     redact_token as redact_token,
@@ -73,21 +83,34 @@ ACCESS_LOGGER = "uvicorn.access"
 #: collector can route Dossier lines without parsing logger names.
 SERVICE_NAME = "dossier"
 
-#: Request id bound to the current context while a request is handled;
-#: ``None`` outside a request (set/reset by ``RequestIdMiddleware``).
-request_id_var: ContextVar[str | None] = ContextVar("dossier_request_id", default=None)
-
-
-def get_current_request_id() -> str:
-    """Request id bound to the current context, or ``"`` outside a request."""
-
-    return request_id_var.get() or ""
-
-
 #: Legacy alias: the token filter grew into the credential redactor.
 TokenRedactionFilter = RedactionFilter
 
 _REDACTION_FILTER = RedactionFilter()
+
+
+def get_current_request_id() -> str:
+    """Request id bound to the current context, or ``""`` outside a request."""
+
+    return current_request_id() or ""
+
+
+class RequestIdFilter(SharedRequestIdFilter):
+    """Stamp log records with the current request's id (``""`` outside one).
+
+    Always sets ``record.request_id`` — including the empty string outside a
+    request — so a percent-style formatter field referencing it (the patched
+    uvicorn access formatter) can never raise ``KeyError``; the shared JSON
+    formatter ignores the attribute and emits the field only while a request
+    id is bound. Thin host subclass of the shared filter.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = get_current_request_id()
+        return True
+
+
+_REQUEST_ID_FILTER = RequestIdFilter()
 
 
 def install_access_log_redaction() -> None:
@@ -98,80 +121,24 @@ def install_access_log_redaction() -> None:
         logger.addFilter(_REDACTION_FILTER)
 
 
-class RequestIdFilter(logging.Filter):
-    """Stamp log records with the current request's id (``"`` outside one).
+class JsonFormatter(SharedJsonFormatter):
+    """Dossier's shared JSON formatter with host defaults and policy."""
 
-    Always sets ``record.request_id`` — including the empty string outside a
-    request — so a percent-style formatter field referencing it (the patched
-    uvicorn access formatter) can never raise ``KeyError``; the JSON
-    formatter treats ``"`` as omitted. Mirrors the gateway filter,
-    whose ``trace_id`` is likewise always stamped.
-    """
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        record.request_id = request_id_var.get() or ""
-        return True
-
-
-_REQUEST_ID_FILTER = RequestIdFilter()
-
-
-def _rfc3339_utc(epoch_seconds: float) -> str:
-    """RFC 3339 UTC timestamp for a log record's creation time.
-
-    Built from the explicit UTC tz (never local time), so the rendered
-    value is independent of the host timezone.
-    """
-    return (
-        datetime.fromtimestamp(epoch_seconds, tz=UTC)
-        .isoformat(timespec="milliseconds")
-        .replace("+00:00", "Z")
-    )
-
-
-class JsonFormatter(logging.Formatter):
-    """One JSON object per line, shared fleet field set (DT8).
-
-    `timestamp`/`level`/`logger`/`service`/`version`/`message`
-    are always present; `request_id` only while bound (the record attr
-    stamped by `RequestIdFilter`, else the DT3 contextvar),
-    `exception`/`stack` only with exc/stack info, and
-    `status_code` only on records carrying one (uvicorn access).
-    Credentials are redacted from the message and exception text here as
-    well as by `RedactionFilter`, so a handler using this formatter
-    standalone can never leak a session token or secret. The one
-    `dossier.setup` setup-token emission stays readable for the operator.
-    """
-
-    def __init__(self, *, service: str = SERVICE_NAME, version: str | None = None) -> None:
-        super().__init__()
-        self._service = service
-        self._version = __version__ if version is None else version
-
-    def format(self, record: logging.LogRecord) -> str:
-        payload: dict[str, Any] = {
-            "timestamp": _rfc3339_utc(record.created),
-            "level": record.levelname,
-            "logger": record.name,
-            "service": self._service,
-            "version": self._version,
-            "message": (
-                record.getMessage()
-                if is_setup_token_emission(record)
-                else redact_text(record.getMessage())
-            ),
-        }
-        request_id = getattr(record, "request_id", "") or request_id_var.get() or ""
-        if request_id:
-            payload["request_id"] = str(request_id)
-        status_code = getattr(record, "status_code", None)
-        if status_code is not None:
-            payload["status_code"] = status_code
-        if record.exc_info is not None and record.exc_info[0] is not None:
-            payload["exception"] = redact_text(self.formatException(record.exc_info))
-        if record.stack_info:
-            payload["stack"] = redact_text(record.stack_info)
-        return json.dumps(payload, ensure_ascii=False, default=str)
+    def __init__(
+        self,
+        *args: Any,
+        service: str = SERVICE_NAME,
+        version: str | None = None,
+        policy: RedactionPolicy = REDACTION_POLICY,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(
+            *args,
+            service=service,
+            version=__version__ if version is None else version,
+            policy=policy,
+            **kwargs,
+        )
 
 
 _JSON_FORMATTER = JsonFormatter()

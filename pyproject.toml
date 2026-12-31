@@ -47,9 +47,10 @@ dependencies = [
   # per the shared-package rule (ADR 0019).
   "quoin-net==0.1.0",
   # Shared RFC 9457 problem envelope/validation flattening and FastAPI response
-  # helper; exact pin per the shared-package rule (ADR 0030). Dossier keeps its
-  # host error codes/OpenAPI schemas, request-id carrier, safe 500/logging and
-  # logging/redaction/request-id migration boundary.
+  # helper, JSON logging/redaction and request-id primitives; exact pin per the
+  # shared-package rule (ADR 0030). Dossier keeps its host error codes/OpenAPI
+  # schemas, request-id carrier, safe 500 behavior, redaction policy
+  # (token/dos_/setup exemption) and logging/request-id install wrappers.
   "quoin-web[fastapi]==0.1.0",
 ]
 

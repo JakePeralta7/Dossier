@@ -1,16 +1,19 @@
-"""Adoption contract for shared ``quoin-web`` problem helpers and FastAPI adapter.
+"""Adoption contract for shared ``quoin-web`` logging, redaction and errors.
 
 Dossier keeps its host wire contract (the OpenAPI ``ErrorOut``/``FieldErrorOut``
 models and ``errors(...)`` builder, error codes/statuses, ``HTTPError``
 normalization, request-id carrier, validation fallbacks, safe 500 and local
-logging/redaction/request-id boundary). The RFC 9457 envelope, validation
-flattening and FastAPI response helper come from the exact-pinned package.
+redaction policy/installation wiring). The RFC 9457 envelope, validation
+flattening, FastAPI response helper, JSON formatter, redaction policy/filter,
+request-id contextvar/filter/middleware and raw-ASGI helpers come from the
+exact-pinned package.
 """
 
 from __future__ import annotations
 
 import inspect
 import json
+import logging
 import re
 import tomllib
 from pathlib import Path
@@ -24,16 +27,25 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 from pydantic import Field, field_validator
 from quoin_web.fastapi import ProblemDetail, ProblemFieldError
+from quoin_web.logging_config import JsonFormatter as SharedJsonFormatter
+from quoin_web.redaction import (
+    LogExemption,
+    RedactionPolicy,
+)
+from quoin_web.redaction import RedactionFilter as SharedRedactionFilter
+from quoin_web.request_id import RequestIdFilter as SharedRequestIdFilter
+from quoin_web.request_id import RequestIdMiddleware as SharedRequestIdMiddleware
 from quoin_web.request_id import request_id_var as shared_request_id_var
 
 from app.api import errors as api_errors
+from app.api import middleware as api_middleware
 from app.api.schemas import errors as error_schemas
 from app.api.schemas.common import APIModel
 from app.api.schemas.errors import ErrorOut, FieldErrorOut
 from app.core import log_redaction
 from app.core import logging as host_logging
 from app.core.exceptions import ConflictError
-from app.core.logging import request_id_var
+from app.core.logging import RequestIdFilter, request_id_var
 from app.core.registry import UnknownRegistration
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,19 +146,58 @@ def test_host_openapi_error_schema_is_preserved() -> None:
     assert schemas["ErrorOut"]["additionalProperties"] is False
 
 
-def test_logging_redaction_and_request_id_remain_host_owned_for_now() -> None:
+def test_logging_redaction_and_request_id_use_shared_helpers_with_thin_wrappers() -> None:
+    # The shared package owns the formatter, filter, contextvar and middleware
+    # implementations; host modules keep only thin policy/interface wrappers.
+    assert issubclass(host_logging.JsonFormatter, SharedJsonFormatter)
+    assert issubclass(log_redaction.RedactionFilter, SharedRedactionFilter)
+    assert issubclass(host_logging.RequestIdFilter, SharedRequestIdFilter)
+    assert issubclass(api_middleware.RequestIdMiddleware, SharedRequestIdMiddleware)
+    assert request_id_var is shared_request_id_var
+
+    logging_source = inspect.getsource(host_logging)
+    assert "from quoin_web.logging_config import" in logging_source
+    assert "from quoin_web.redaction import" in logging_source
+    assert "from quoin_web.request_id import" in logging_source
+    assert "def _rfc3339_utc" not in logging_source
+    assert "ContextVar(" not in logging_source
+    assert "class JsonFormatter(logging.Formatter)" not in logging_source
+    assert "request_id_var = " not in logging_source
+
+    redaction_source = inspect.getsource(log_redaction)
+    assert "from quoin_web.redaction import" in redaction_source
+    assert "RedactionPolicy(" in redaction_source
+    assert "LogExemption(" in redaction_source
+    assert "RedactionRule(" in redaction_source
+    for shared_rule in (
+        "_URL_USERINFO",
+        "_SENSITIVE_KEY",
+        "_SENSITIVE_VALUE",
+        "_QUOTED",
+        "_redact_quoted",
+    ):
+        assert shared_rule not in redaction_source
+
+    middleware_source = inspect.getsource(api_middleware)
+    assert "from quoin_web.request_id import" in middleware_source
+    assert "class RequestIdMiddleware:" not in middleware_source
+    assert "normalize_request_id(" in middleware_source
+    # Errors still resolve the id through the host helper (reading quoin-web).
     errors_source = inspect.getsource(api_errors)
     assert "from app.core.logging import get_current_request_id" in errors_source
-    assert "quoin_web.logging_config" not in errors_source
-    assert "quoin_web.redaction" not in errors_source
-    assert "quoin_web.request_id" not in errors_source
-    assert "quoin_web" not in inspect.getsource(host_logging)
-    assert "quoin_web" not in inspect.getsource(log_redaction)
+
+    # Host policy extends the shared policy with Dossier's token shape/query
+    # rule and its one exact setup-token exemption.
+    assert isinstance(log_redaction.REDACTION_POLICY, RedactionPolicy)
+    assert log_redaction.REDACTION_POLICY.exemptions == (
+        LogExemption(logger_name="dossier.setup", message_template="setup_token=%s"),
+    )
+    assert len(log_redaction.REDACTION_POLICY.extra_rules) == 2
 
 
-def test_request_id_comes_from_dossier_contextvar_not_shared_package() -> None:
-    dossier_token = request_id_var.set("corr-dossier")
-    shared_token = shared_request_id_var.set("corr-shared")
+def test_request_id_context_comes_from_shared_quoin_web_contextvar() -> None:
+    assert request_id_var is shared_request_id_var
+    token = shared_request_id_var.set("corr-shared")
     try:
         payload = api_errors.problem_payload(
             status=404,
@@ -154,20 +205,19 @@ def test_request_id_comes_from_dossier_contextvar_not_shared_package() -> None:
             detail="missing",
             instance="/api/shows/1",
         )
-        assert payload["request_id"] == "corr-dossier"
-    finally:
-        request_id_var.reset(dossier_token)
-        shared_request_id_var.reset(shared_token)
-
-    shared_only = shared_request_id_var.set("corr-shared-only")
-    try:
-        payload = api_errors.problem_payload(
-            status=404,
-            code="NotFoundError",
-            detail="missing",
-            instance="/api/shows/1",
+        assert payload["request_id"] == "corr-shared"
+        assert host_logging.get_current_request_id() == "corr-shared"
+        record = logging.LogRecord(
+            "dossier.test",
+            logging.INFO,
+            __file__,
+            1,
+            "hello",
+            (),
+            None,
         )
-        assert "request_id" not in payload
+        assert RequestIdFilter().filter(record) is True
+        assert record.request_id == "corr-shared"  # type: ignore[attr-defined]
         request = Request(
             {
                 "type": "http",
@@ -185,16 +235,43 @@ def test_request_id_comes_from_dossier_contextvar_not_shared_package() -> None:
             code="NotFoundError",
             detail="missing",
         )
-        response_body = json.loads(response.body)
-        assert response_body["instance"] == "/api/shows/1"
-        assert "request_id" not in response_body
+        assert json.loads(response.body)["request_id"] == "corr-shared"
     finally:
-        shared_request_id_var.reset(shared_only)
+        shared_request_id_var.reset(token)
+
+    assert host_logging.get_current_request_id() == ""
+    payload = api_errors.problem_payload(
+        status=404,
+        code="NotFoundError",
+        detail="missing",
+        instance="/api/shows/1",
+    )
+    assert "request_id" not in payload
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/shows/1",
+            "headers": [],
+            "query_string": b"",
+            "scheme": "http",
+            "server": ("testserver", 80),
+        }
+    )
+    response = api_errors.problem_response(
+        request,
+        status=404,
+        code="NotFoundError",
+        detail="missing",
+    )
+    response_body = json.loads(response.body)
+    assert response_body["instance"] == "/api/shows/1"
+    assert "request_id" not in response_body
 
 
 def test_problem_payload_and_response_match_host_wire_contract() -> None:
     errors = [{"field": "name", "code": "missing", "detail": "Field required"}]
-    token = request_id_var.set("corr-wire")
+    token = shared_request_id_var.set("corr-wire")
     try:
         payload = api_errors.problem_payload(
             status=422,
@@ -222,7 +299,7 @@ def test_problem_payload_and_response_match_host_wire_contract() -> None:
             errors=errors,
         )
     finally:
-        request_id_var.reset(token)
+        shared_request_id_var.reset(token)
 
     expected = {
         "type": "about:blank",
