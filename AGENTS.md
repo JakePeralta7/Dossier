@@ -75,6 +75,15 @@ Always pass `-p dossier-test` (`compose.yaml` pins `name: dossier`; rationale: [
 
 Frontend checks (from `web/`, identical to CI frontend job): `pnpm run typecheck`, `pnpm run lint`, `pnpm run check:tokens`, `pnpm run check:contrast`, `pnpm run check:icons`, `pnpm run test`, `pnpm run build`, `pnpm run check:bundle`.
 
+Real-backend E2E gate (CI `e2e` job; requires a disposable Postgres, a reachable Valkey through `DOSSIER_VALKEY_URL`, `pnpm run build` and `pnpm exec playwright install chromium` in `web/`):
+
+```bash
+export DOSSIER_TEST_DATABASE_URL='postgresql+psycopg://dossier:devpassword@127.0.0.1:55433/dossier_test'
+export DOSSIER_VALKEY_URL='redis://127.0.0.1:6379/0'
+uv run --no-sync python tools/e2e/run_real_journey.py
+cd web && pnpm run test:e2e:320   # mocked responsive checks
+```
+
 CI-only jobs (no pinned local equivalent): `osv` (SHA-pinned `osv-scanner-action`) and `dependency-review` (PR only). Local-only (never CI gates): dev servers and `gen:api`/`check:api` (CI proves freshness via `export_openapi.py --check-types`). CI installs with `uv sync --frozen --extra dev` after `uv lock --check`.
 
 ## Conventions

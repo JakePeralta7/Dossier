@@ -84,6 +84,28 @@ def test_ci_web_bundle_budget_gate_is_present_and_after_build():
     assert bundle_step["working-directory"] == "web"
 
 
+def test_ci_e2e_job_runs_real_backend_journey_on_postgres():
+    job = _ci()["jobs"]["e2e"]
+    assert "postgres" in job["services"]
+    assert "valkey" in job["services"]
+    names = [step.get("name", "") for step in job["steps"]]
+    assert names.index("Install Playwright Chromium") < names.index("Real-backend critical journey")
+    real_step = next(
+        step for step in job["steps"] if step.get("name") == "Real-backend critical journey"
+    )
+    assert "tools/e2e/run_real_journey.py" in real_step["run"]
+    assert real_step["env"]["DOSSIER_TEST_DATABASE_URL"].endswith("/dossier_test")
+    assert "Mocked responsive checks (320px)" in names
+
+
+def test_real_e2e_spec_is_unmocked_and_uses_no_fixed_sleeps():
+    spec = (REPO_ROOT / "web" / "e2e-real" / "critical-journey.spec.ts").read_text(encoding="utf-8")
+    assert "page.route(" not in spec
+    assert "waitForTimeout(" not in spec
+    for locator in ("Sign in", "New show", "New season"):
+        assert locator in spec
+
+
 def test_ci_training_mypy_gate_is_present():
     assert "mypy training/dossier_training" in _ci_text()
 
