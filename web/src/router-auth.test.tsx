@@ -67,6 +67,19 @@ describe("login next-path validation", () => {
       "/api/auth/oidc/login?next=%2Fshows%2Fabc%3Ftab%3Dpeople",
     );
   });
+
+  it("prefixes the SPA base path so the callback lands on a served route", () => {
+    vi.stubEnv("BASE_URL", "/ui/");
+    try {
+      expect(loginHrefFor("/shows/abc?tab=people")).toBe(
+        "/api/auth/oidc/login?next=%2Fui%2Fshows%2Fabc%3Ftab%3Dpeople",
+      );
+      expect(loginHrefFor("/")).toBe("/api/auth/oidc/login?next=%2Fui%2F");
+      expect(loginHrefFor("//evil.example/path")).toBe("/api/auth/oidc/login?next=%2Fui%2F");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("session display name", () => {

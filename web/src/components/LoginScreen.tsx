@@ -21,9 +21,17 @@ export function validateNextPath(raw: string): string {
   return raw;
 }
 
-/** Full-page login link preserving the current local path and query as next. */
+/**
+ * Full-page login link preserving the current local path and query as next.
+ * The backend redirects straight to `next` after the callback, so the router
+ * path must carry the SPA's base prefix (`/ui/`) to land on a served route.
+ */
 export function loginHrefFor(next: string): string {
-  return `/api/auth/oidc/login?next=${encodeURIComponent(validateNextPath(next))}`;
+  const validated = validateNextPath(next);
+  const base = (import.meta.env.BASE_URL ?? "/").replace(/\/+$/, "");
+  const target =
+    !base || base === "/" ? validated : validated === "/" ? `${base}/` : `${base}${validated}`;
+  return `/api/auth/oidc/login?next=${encodeURIComponent(target)}`;
 }
 
 export interface LoginScreenProps {

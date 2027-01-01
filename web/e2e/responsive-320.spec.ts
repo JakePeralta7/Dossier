@@ -477,7 +477,7 @@ test("login: auth-enabled sign-in screen fits 320 and meets touch target", async
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   const link = page.getByRole("link", { name: "Continue with single sign-on" });
   await expect(link).toBeVisible();
-  await expect(link).toHaveAttribute("href", "/api/auth/oidc/login?next=%2Fshows");
+  await expect(link).toHaveAttribute("href", "/api/auth/oidc/login?next=%2Fui%2Fshows");
   await expectMinTouchTarget(link, { label: "Continue with single sign-on" });
   await expectNoHorizontalScroll(page);
   if (testInfo.project.name === "chromium-mobile-320") {
