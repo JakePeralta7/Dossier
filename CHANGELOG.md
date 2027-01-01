@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Analysis-chain stage order, best-effort flags, segment ends and gates now live in
+  dependency-free `app/core/task_descriptors.py` (`ChainStageDescriptor` plus
+  `select_chain_stage_kinds`); `app/services/jobs_validation.py` derives
+  `ANALYSIS_STAGES`/`_ANALYSIS_STAGE_MAP` from those descriptors and
+  `JobsChain._resolve_chain_stages` delegates to the selector, preserving all
+  persisted stage keys, chain ordering and gating behavior.
 - The independent `clients/python` (`dossier-client`) project now exact-pins
   `quoin-devtools==0.1.0` in its dev dependency group (PyPI, zero core runtime
   dependencies; `clients/python/uv.lock` refreshed and

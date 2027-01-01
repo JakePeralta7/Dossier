@@ -81,7 +81,12 @@ live task/provider entry and constructs providers, VAD backends and task handler
 snapshot; queue wrappers and the task catalog port resolve through the composed task catalog).
 `app/checks.py` derives its startup backend validation from `PROVIDER_FAMILIES` (which includes
 the VAD family) rather than a parallel list, and the read-only `GET /api/catalog` route projects
-the composed task/provider specs without secrets. The SPA's
+the composed task/provider specs without secrets. The dependency-free
+`app/core/task_descriptors.py` owns the declarative analysis-chain stage table
+(`ChainStageDescriptor`: key, order, best-effort flag, segment end, gates) and its selector;
+`app/services/jobs_validation.py` derives `ANALYSIS_STAGES`/`_ANALYSIS_STAGE_MAP` from it and
+`JobsChain._resolve_chain_stages` delegates to the selector, so chain order and gating stay in
+one place without changing persisted job keys or params. The SPA's
 `web/src/core/jobKinds.generated.ts` is generated from the task catalog by
 `tools/export_job_kinds.py` and its freshness is enforced by
 `tests/test_catalog_unification.py`; presentation labels/icons stay in `jobKinds.tsx`.

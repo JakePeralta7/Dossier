@@ -16,6 +16,7 @@ from uuid import UUID
 from app.config import settings
 from app.core.enums import SourceKind
 from app.core.exceptions import ConflictError, InvalidOperationError
+from app.core.task_descriptors import select_chain_stage_kinds
 from app.models.job import Job
 from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.job import JobRepository
@@ -81,26 +82,15 @@ class JobsChain:
     def _resolve_chain_stages(
         *, has_angles: bool, face_identity: bool, asd_enabled: bool
     ) -> list[str]:
-        """Ordered stage kinds for one chain, mirroring the old analyze() gate.
+        """Ordered stage kinds for one chain via the chain-stage descriptors."""
 
-        Face stages need angles; embed_faces additionally needs a configured
-        face-identity backend + artifact (the old gate also required detected
-        tracks, unknowable at creation; embed_faces over zero tracks is a
-        no-op). ASD stages need the resolved include_asd and angles; the old
-        gate also required turns, which a fresh episode does not have until
-        diarize runs, so gating on existing turns would drop ASD forever -
-        the program pass over zero turns publishes and fuses harmlessly.
-        """
-
-        stages: list[str] = []
-        if has_angles:
-            stages.append("detect_faces")
-            if face_identity:
-                stages.append("embed_faces")
-        stages.extend(("diarize_episode", "embed_voices"))
-        if asd_enabled and has_angles:
-            stages.extend(("detect_asd_program", "detect_asd_others"))
-        return stages
+        return list(
+            select_chain_stage_kinds(
+                has_angles=has_angles,
+                face_identity=face_identity,
+                asd_enabled=asd_enabled,
+            )
+        )
 
     async def create_analysis_chain(
         self,

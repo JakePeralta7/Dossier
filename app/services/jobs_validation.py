@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Union, get_args, get_origin, get_type_hin
 from uuid import UUID
 
 from app.core.exceptions import InvalidOperationError
+from app.core.task_descriptors import CHAIN_STAGE_DESCRIPTORS
 from app.models.job import Job
 from app.services.task_catalog import TaskSpecView
 
@@ -74,6 +75,8 @@ _DEVICE_KINDS: dict[str, str] = {
 _UNCONDITIONAL_DEVICE_KINDS = frozenset({"detect_asd", "detect_asd_program", "detect_asd_others"})
 # ---------------------------------------------------------------------------
 # Analysis chain spec (R1/R4): ordered stages, best-effort flags, segment ends.
+# Stage order/best-effort/segment-end/gates are owned by app/core/task_descriptors.py;
+# ANALYSIS_STAGES is a derived compatibility view.
 #
 # The root analyze_episode row is a durable Postgres row only: it is NEVER
 # enqueued to arq. Each stage row carries params.chain_job_id = root id, and
@@ -93,13 +96,9 @@ _UNCONDITIONAL_DEVICE_KINDS = frozenset({"detect_asd", "detect_asd_program", "de
 # the tail merge, and a chain that cannot merge has not finished. Every other
 # stage is fatal in-chain too. Standalone stage jobs (no chain_job_id) stay
 # fail-fast exactly as before.
-ANALYSIS_STAGES: tuple[tuple[str, bool, float], ...] = (
-    ("detect_faces", False, 0.25),
-    ("embed_faces", True, 0.40),
-    ("diarize_episode", False, 0.62),
-    ("embed_voices", False, 0.95),
-    ("detect_asd_program", True, 0.9633),
-    ("detect_asd_others", False, 0.99),
+ANALYSIS_STAGES: tuple[tuple[str, bool, float], ...] = tuple(
+    (stage.key, stage.best_effort, stage.segment_end)
+    for stage in sorted(CHAIN_STAGE_DESCRIPTORS, key=lambda descriptor: descriptor.order)
 )
 _ANALYSIS_STAGE_MAP: dict[str, tuple[bool, float]] = {
     kind: (best_effort, segment_end) for kind, best_effort, segment_end in ANALYSIS_STAGES
