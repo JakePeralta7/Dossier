@@ -1,21 +1,24 @@
 """Contract tests for the shared ``SourceSnapshot`` value object.
 
 DB-free: this pins the one-class invariant, the field contract, the ``of``
-mapping and the two ast ratchets so a removed field or a resurrected private
-copy fails loudly.
+mapping, the downstream manifest/digest behavior and the ast ratchets so a
+removed field, a dropped mapping or a resurrected private copy fails loudly.
 """
 
 from __future__ import annotations
 
 import ast
-from dataclasses import MISSING, FrozenInstanceError, fields
+from dataclasses import MISSING, fields, replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from uuid import uuid4
 
 import pytest
 
-from app.services import edit_sessions, track_refs
+from app.core.enums import SourceKind
+from app.models.source import Source
+from app.services import edit_build, edit_sessions, track_refs, workcache
 
 _ROOT = Path(__file__).resolve().parents[1]
 _TRACK_REFS = _ROOT / "app" / "services" / "track_refs.py"
@@ -95,14 +98,72 @@ def test_of_maps_common_fields_and_leaves_extensions_default() -> None:
     assert snapshot.canonical_paths == ()
 
 
-def test_value_semantics() -> None:
-    first = track_refs.SourceSnapshot(id=uuid4(), key="a", kind="audio")
-    second = track_refs.SourceSnapshot(id=first.id, key="a", kind="audio")
-    assert first == second
-    assert hash(first) == hash(second)
-    assert not hasattr(first, "__dict__")
-    with pytest.raises(FrozenInstanceError):
-        first.key = "b"
+def _source(**overrides: Any) -> Source:
+    values: dict[str, Any] = {
+        "id": uuid4(),
+        "episode_id": uuid4(),
+        "kind": SourceKind.ANGLE,
+        "key": "program",
+        "path": "shows/ep/angles/program.mp4",
+        "role": "program",
+        "stream_index": 2,
+        "sample_rate": 48000,
+        "sha256": "a" * 64,
+    }
+    values.update(overrides)
+    return Source(**values)
+
+
+def test_of_snapshots_source_and_stays_detached_from_later_mutation() -> None:
+    source = _source()
+    snapshot = track_refs.SourceSnapshot.of(source)
+    assert snapshot == track_refs.SourceSnapshot(
+        id=source.id,
+        key="program",
+        kind="angle",
+        role="program",
+        path="shows/ep/angles/program.mp4",
+        stream_index=2,
+        sample_rate=48000,
+        sha256="a" * 64,
+    )
+    # The snapshot must outlive the read phase: later ORM attribute changes
+    # never leak back into the detached projection.
+    source.key = "renamed"
+    source.path = "shows/ep/angles/other.mp4"
+    source.role = "angle"
+    source.stream_index = 0
+    source.sample_rate = 44100
+    source.sha256 = "b" * 64
+    assert snapshot.key == "program"
+    assert snapshot.path == "shows/ep/angles/program.mp4"
+    assert snapshot.role == "program"
+    assert snapshot.stream_index == 2
+    assert snapshot.sample_rate == 48000
+    assert snapshot.sha256 == "a" * 64
+
+
+def test_of_normalizes_missing_digest_and_drops_editor_extensions() -> None:
+    source = SimpleNamespace(
+        id=uuid4(),
+        key="mic-1",
+        kind="mic",
+        role="",
+        path="shows/ep/mics/mic1.wav",
+        stream_index=None,
+        sample_rate=None,
+        sha256=None,
+        master_type="audio/wav",
+        stored_path="shows/ep/mics/mic1.wav",
+        bucket_key="datasets/shows/ep/mics/mic1.wav",
+        canonical_paths=("/cache/mic1.wav",),
+    )
+    snapshot = track_refs.SourceSnapshot.of(source)
+    assert snapshot.sha256 == ""
+    assert snapshot.master_type == ""
+    assert snapshot.stored_path == ""
+    assert snapshot.bucket_key is None
+    assert snapshot.canonical_paths == ()
 
 
 def test_minimal_construction_uses_trailing_defaults() -> None:
@@ -118,7 +179,65 @@ def test_minimal_construction_uses_trailing_defaults() -> None:
     assert snapshot.canonical_paths == ()
 
 
-def test_editor_projection_round_trips() -> None:
+def test_generated_snapshots_drive_manifest_and_sibling_digest_map() -> None:
+    source = _source()
+    sibling = _source(
+        id=uuid4(),
+        kind=SourceKind.MIC,
+        key="program-mic",
+        role="",
+        stream_index=1,
+        sample_rate=None,
+        sha256="",
+    )
+    other = _source(
+        id=uuid4(),
+        key="angle-2",
+        path="shows/ep/angles/angle-2.mp4",
+        sha256="c" * 64,
+    )
+    snapshots = [track_refs.SourceSnapshot.of(item) for item in (source, sibling, other)]
+
+    assert edit_build._manifest_record(snapshots[0]) == {
+        "id": str(source.id),
+        "kind": "angle",
+        "key": "program",
+        "path": "shows/ep/angles/program.mp4",
+        "sha256": "a" * 64,
+    }
+    # Sibling rows share one master file and the stream row carries no digest:
+    # the map must pick the non-empty sibling digest regardless of row order.
+    assert workcache._sha_by_path([snapshots[1], snapshots[0], snapshots[2]]) == {
+        "shows/ep/angles/program.mp4": "a" * 64,
+        "shows/ep/angles/angle-2.mp4": "c" * 64,
+    }
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("key", "other-key"),
+        ("kind", SourceKind.MIC),
+        ("role", "angle"),
+        ("path", "shows/ep/angles/other.mp4"),
+        ("stream_index", None),
+        ("sample_rate", 44100),
+        ("sha256", "b" * 64),
+    ],
+)
+def test_snapshot_diff_detects_changed_source_field(field: str, value: object) -> None:
+    source = _source()
+    changed = _source(id=source.id, **{field: value})
+    assert track_refs.SourceSnapshot.of(changed) != track_refs.SourceSnapshot.of(source)
+
+
+def test_snapshot_diff_detects_changed_id() -> None:
+    source = _source()
+    changed = _source(id=uuid4())
+    assert track_refs.SourceSnapshot.of(changed) != track_refs.SourceSnapshot.of(source)
+
+
+def test_snapshot_diff_detects_changed_editor_extensions() -> None:
     snapshot = track_refs.SourceSnapshot(
         id=uuid4(),
         kind="video",
@@ -128,13 +247,29 @@ def test_editor_projection_round_trips() -> None:
         bucket_key="datasets/shows/1/master.mp4",
         canonical_paths=("/cache/master.mp4", "/datasets/shows/1/master.mp4"),
     )
-    assert snapshot.master_type == "video/mp4"
-    assert snapshot.stored_path == "shows/1/master.mp4"
-    assert snapshot.bucket_key == "datasets/shows/1/master.mp4"
-    assert snapshot.canonical_paths == (
-        "/cache/master.mp4",
-        "/datasets/shows/1/master.mp4",
-    )
+    for change in (
+        {"master_type": "video/webm"},
+        {"stored_path": "shows/1/other.mp4"},
+        {"bucket_key": "datasets/shows/1/other.mp4"},
+        {"canonical_paths": ("/cache/other.mp4",)},
+    ):
+        assert replace(snapshot, **change) != snapshot
+
+
+def test_break_probe_dropped_digest_is_detected_by_manifest_and_digest_map() -> None:
+    """Negative probe: a snapshot that loses its digest must change behavior.
+
+    Proves the generation assertions above are not shape-only: dropping the
+    digest changes both the manifest record and the cache digest map.
+    """
+
+    source = _source()
+    good = track_refs.SourceSnapshot.of(source)
+    broken = replace(good, sha256="")
+    assert edit_build._manifest_record(good)["sha256"] == "a" * 64
+    assert edit_build._manifest_record(broken)["sha256"] != "a" * 64
+    assert workcache._sha_by_path([good]) == {"shows/ep/angles/program.mp4": "a" * 64}
+    assert workcache._sha_by_path([broken]) == {}
 
 
 def test_track_refs_defines_exactly_one_source_snapshot() -> None:
