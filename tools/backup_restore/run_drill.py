@@ -33,10 +33,12 @@ Fail-closed configuration:
   ``DOSSIER_DRILL_S3_ACCESS_KEY`` / ``DOSSIER_DRILL_S3_SECRET_KEY`` are read
   from the environment only (never argv) and the bucket is uniquely named and
   deleted at the end.
-- ``pg_dump``/``pg_restore`` come from ``PATH``/``--pg-bin-dir`` or, when not
-  installed, from ``--pg-docker-image``/``DOSSIER_DRILL_PG_DOCKER_IMAGE`` via
-  ``docker run --rm --network host``. Missing prerequisites are a config error
-  (exit 2); there is no silent skip.
+- ``pg_dump``/``pg_restore`` come from ``PATH``/``--pg-bin-dir`` or from
+  ``--pg-docker-image``/``DOSSIER_DRILL_PG_DOCKER_IMAGE`` via ``docker run --rm
+  --network host``. The explicit docker image takes precedence over host
+  binaries so CI deterministically uses the pinned client; the chosen client's
+  major version is checked against the server's before dumping. Missing
+  prerequisites are a config error (exit 2); there is no silent skip.
 
 Unsupported storage paths (documented in ``docs/infra.md``): raw ``pgdata``
 volume snapshots, ``workcache`` scratch, Valkey queue state, provider-native
@@ -287,15 +289,14 @@ def resolve_pg_runner(
             return None
         return shutil.which(name)
 
-    dump_bin = find("pg_dump")
-    restore_bin = find("pg_restore")
-    if dump_bin and restore_bin:
-        return PgRunner(mode="direct", pg_dump=dump_bin, pg_restore=restore_bin)
     if pg_docker_image and pg_docker_image.strip():
+        # An explicit container image is an operator choice for a pinned client
+        # (CI passes the matching pg19 image even though the hosted runner has
+        # an older host pg_dump on PATH). It always wins over host binaries.
         if shutil.which("docker") is None:
             raise DrillConfigError(
-                "pg_dump/pg_restore are unavailable and docker is not on PATH for the configured "
-                "pg docker image"
+                "docker is not on PATH for the configured --pg-docker-image / "
+                f"{PG_DOCKER_IMAGE_ENV}"
             )
         return PgRunner(
             mode="docker",
@@ -303,6 +304,10 @@ def resolve_pg_runner(
             pg_restore="pg_restore",
             docker_image=pg_docker_image.strip(),
         )
+    dump_bin = find("pg_dump")
+    restore_bin = find("pg_restore")
+    if dump_bin and restore_bin:
+        return PgRunner(mode="direct", pg_dump=dump_bin, pg_restore=restore_bin)
     raise DrillConfigError(
         "pg_dump and pg_restore were not found on PATH"
         + (f" or in {pg_bin_dir}" if pg_bin_dir else "")
@@ -312,6 +317,68 @@ def resolve_pg_runner(
 
 
 # ------------------------------------------------------------- database engine
+
+
+def parse_pg_client_major(version_output: str) -> int:
+    match = re.search(r"pg_(?:dump|restore)\s+\(PostgreSQL\)\s+(\d+)", version_output)
+    if match is None:
+        raise DrillFailure("could not parse the PostgreSQL client version from pg_dump --version")
+    return int(match.group(1))
+
+
+def pg_client_major(runner: PgRunner) -> int:
+    if runner.mode == "direct":
+        command = [runner.pg_dump, "--version"]
+        env = _minimal_env(("PATH", "HOME", "LANG", "LD_LIBRARY_PATH"))
+    elif runner.mode == "docker":
+        assert runner.docker_image is not None
+        command = [
+            "docker",  # noqa: S607 - docker resolved via PATH on purpose
+            "run",
+            "--rm",
+            runner.docker_image,
+            "pg_dump",
+            "--version",
+        ]
+        env = _minimal_env(
+            ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT", "XDG_RUNTIME_DIR")
+        )
+    else:  # pragma: no cover - guarded by resolve_pg_runner
+        raise DrillConfigError(f"unsupported pg runner mode {runner.mode!r}")
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=_COMMAND_TIMEOUT_S,
+            check=False,
+        )
+    except OSError as exc:
+        raise DrillFailure(f"could not check pg_dump version: {type(exc).__name__}") from None
+    except subprocess.TimeoutExpired:
+        raise DrillFailure("timed out checking pg_dump version") from None
+    if result.returncode != 0:
+        raise DrillFailure(f"could not check pg_dump version (exit code {result.returncode})")
+    return parse_pg_client_major(result.stdout + result.stderr)
+
+
+def server_major(target: DbTarget) -> int:
+    with _connect(target) as connection:
+        row = connection.execute("SELECT current_setting('server_version_num')").fetchone()
+    if row is None or not str(row[0]).isdigit():
+        raise DrillFailure("could not read the PostgreSQL server major version")
+    return int(str(row[0])) // 10000
+
+
+def require_matching_pg_major(client_major: int, server_major_value: int) -> None:
+    if client_major == server_major_value:
+        return
+    raise DrillFailure(
+        f"PostgreSQL client major {client_major} does not match server major "
+        f"{server_major_value}; pass --pg-docker-image / {PG_DOCKER_IMAGE_ENV} with a "
+        "matching PostgreSQL client image"
+    )
 
 
 def _pg_query_env(target: DbTarget) -> dict[str, str]:
@@ -1292,6 +1359,17 @@ def run_drill(
         create_bucket(client, s3_config.bucket)
         passed("scratch_object_bucket_created")
 
+        stage = "verify-pg-client-version"
+        checked_server_major = server_major(base_target)
+        checked_client_major = pg_client_major(pg_runner)
+        require_matching_pg_major(checked_client_major, checked_server_major)
+        report["pg_client"] = {
+            "runner": pg_runner.mode,
+            "client_major": checked_client_major,
+            "server_major": checked_server_major,
+        }
+        passed("pg_client_matches_server_major")
+
         stage = "migrate-source-database"
         _configure_app_environment(source_url, source_config, settings_key)
         create_scratch_database(base_target, source_name)
@@ -1483,7 +1561,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--pg-docker-image",
         default=os.environ.get(PG_DOCKER_IMAGE_ENV),
-        help="pg_dump/pg_restore source container image when client binaries are absent",
+        help=(
+            "container image whose pg_dump/pg_restore are used (takes precedence "
+            "over host binaries)"
+        ),
     )
     parser.add_argument(
         "--pg-bin-dir",

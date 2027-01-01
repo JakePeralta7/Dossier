@@ -28,6 +28,7 @@ def drill() -> ModuleType:
     spec = importlib.util.spec_from_file_location("backup_restore_drill", DRILL)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -166,6 +167,48 @@ def test_pg_runner_uses_docker_when_binaries_are_absent(
     runner = drill.resolve_pg_runner(pg_docker_image="postgres:19-alpine", pg_bin_dir=None)
     assert runner.mode == "docker"
     assert runner.docker_image == "postgres:19-alpine"
+
+
+def test_pg_docker_image_takes_precedence_over_host_binaries(
+    drill: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def which(name: str) -> str | None:
+        if name in {"pg_dump", "pg_restore"}:
+            return f"/usr/bin/{name}"
+        if name == "docker":
+            return "/usr/bin/docker"
+        return None
+
+    monkeypatch.setattr(drill.shutil, "which", which)
+    runner = drill.resolve_pg_runner(pg_docker_image="postgres:19-alpine", pg_bin_dir=None)
+    assert runner.mode == "docker"
+    assert runner.docker_image == "postgres:19-alpine"
+
+
+def test_pg_runner_uses_host_binaries_without_explicit_docker_image(
+    drill: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        drill.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name in {"pg_dump", "pg_restore"} else None,
+    )
+    runner = drill.resolve_pg_runner(pg_docker_image=None, pg_bin_dir=None)
+    assert runner.mode == "direct"
+    assert runner.pg_dump == "/usr/bin/pg_dump"
+    assert runner.pg_restore == "/usr/bin/pg_restore"
+
+
+def test_pg_client_major_is_parsed_and_must_match_server_major(drill: ModuleType) -> None:
+    assert drill.parse_pg_client_major("pg_dump (PostgreSQL) 19.0\n") == 19
+    assert drill.parse_pg_client_major("pg_dump (PostgreSQL) 18.7 (Ubuntu 18.7-1)\n") == 18
+    assert drill.require_matching_pg_major(19, 19) is None
+    with pytest.raises(drill.DrillFailure) as caught:
+        drill.require_matching_pg_major(18, 19)
+    message = str(caught.value)
+    assert "client major 18" in message
+    assert "server major 19" in message
+    assert "--pg-docker-image" in message
 
 
 def test_pg_command_args_never_include_password_and_use_env(drill: ModuleType) -> None:

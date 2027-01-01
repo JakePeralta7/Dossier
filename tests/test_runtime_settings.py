@@ -539,6 +539,7 @@ _SETTINGS_IMPORT_ALLOWLIST = frozenset(
         "app/services/transcribe.py",
         "app/services/workcache.py",
         "alembic/env.py",
+        "tools/backup_restore/run_drill.py",
         "tools/eval_episode.py",
         "tools/fetch_models.py",
     }
