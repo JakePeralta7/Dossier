@@ -6,7 +6,7 @@ or fixtures are involved.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -218,7 +218,7 @@ def test_minimal_export_keeps_only_sorted_scopes() -> None:
         "scopes": ["pensieve", "labels"],
         "evidence": {"signature": "SECRET"},
         "granted_at": "2026-01-01T00:00:00Z",
-        "expires_at": "2027-01-01T00:00:00Z",
+        "expires_at": (datetime.now(UTC) + timedelta(days=3650)).isoformat(),
         "unknown": "never exported",
     }
     exported = minimal_consent(raw)
