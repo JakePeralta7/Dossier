@@ -231,6 +231,7 @@ jobs:
         run: uv run --no-sync python tools/e2e/run_real_journey.py
         env:
           DOSSIER_TEST_DATABASE_URL: postgresql+psycopg://dossier:ci-test-only-password@127.0.0.1:5432/dossier_test
+          DOSSIER_VALKEY_URL: redis://127.0.0.1:6379/0
           E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
       - name: Mocked responsive checks (320px)
         run: pnpm run test:e2e:320

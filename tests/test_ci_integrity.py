@@ -95,6 +95,7 @@ def test_ci_e2e_job_runs_real_backend_journey_on_postgres():
     )
     assert "tools/e2e/run_real_journey.py" in real_step["run"]
     assert real_step["env"]["DOSSIER_TEST_DATABASE_URL"].endswith("/dossier_test")
+    assert real_step["env"]["DOSSIER_VALKEY_URL"] == "redis://127.0.0.1:6379/0"
     assert "Mocked responsive checks (320px)" in names
 
 

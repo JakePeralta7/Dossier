@@ -29,11 +29,40 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import pytest
+from quoin_devtools.pytest_helpers import require_destructive_database_url
+
 ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / "web"
 DEFAULT_DATABASE_URL = "postgresql+psycopg://dossier:devpassword@127.0.0.1:55433/dossier_test"
 E2E_SETTINGS_KEY = "e2e-test-settings-key-0123456789abcdef0123456789"
 CLIENT_ID = "dossier-e2e"
+DATABASE_URL_ENV = "DOSSIER_TEST_DATABASE_URL"
+DESTRUCTIVE_OVERRIDE_ENV = "DOSSIER_TEST_ALLOW_DESTRUCTIVE"
+
+
+def require_e2e_database_url(database_url: str) -> str:
+    """Fail closed unless the URL targets a disposable ``*_test*`` database."""
+
+    try:
+        return require_destructive_database_url(
+            DATABASE_URL_ENV,
+            override_env=DESTRUCTIVE_OVERRIDE_ENV,
+            match="contains",
+            environ={
+                DATABASE_URL_ENV: database_url,
+                DESTRUCTIVE_OVERRIDE_ENV: os.environ.get(DESTRUCTIVE_OVERRIDE_ENV, ""),
+            },
+            missing_message=(
+                "Cannot run the real-backend E2E journey: DOSSIER_TEST_DATABASE_URL is not set. "
+                "Point it at a disposable PostgreSQL database whose name contains _test."
+            ),
+            error_context=(
+                "the E2E runner seeds Alembic migrations and overwrites persisted settings"
+            ),
+        )
+    except pytest.UsageError as exc:
+        raise ValueError(str(exc)) from None
 
 
 def _free_port() -> int:
@@ -94,6 +123,11 @@ def main(argv: list[str] | None = None) -> int:
         default=os.environ.get("DOSSIER_TEST_DATABASE_URL", DEFAULT_DATABASE_URL),
     )
     args = parser.parse_args(argv)
+    try:
+        database_url = require_e2e_database_url(args.database_url)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
 
     if not (WEB / "dist" / "index.html").is_file():
         print(
@@ -124,8 +158,8 @@ def main(argv: list[str] | None = None) -> int:
     env = os.environ.copy()
     env.update(
         {
-            "DOSSIER_DATABASE_URL": args.database_url,
-            "DOSSIER_MIGRATION_DATABASE_URL": args.database_url,
+            "DOSSIER_DATABASE_URL": database_url,
+            "DOSSIER_MIGRATION_DATABASE_URL": database_url,
             "DOSSIER_CONFIG_DIR": str(config_dir),
             "DOSSIER_SETTINGS_KEY": env.get("DOSSIER_SETTINGS_KEY", E2E_SETTINGS_KEY),
             "DOSSIER_UI_DIR": str(WEB / "dist"),
@@ -147,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
                 sys.executable,
                 str(ROOT / "tools" / "e2e" / "seed.py"),
                 "--database-url",
-                args.database_url,
+                database_url,
                 "--issuer",
                 issuer,
                 "--client-id",
