@@ -842,10 +842,35 @@ settings key makes the encrypted secrets unreadable (re-enter the S3 keys and OI
 secret in the UI); losing `oidc_state.key` only invalidates in-flight 5-minute login state
 cookies. The `workcache` volume is derived/ephemeral scratch and is never backed up.
 
-The `pg_dump`/`pg_restore` procedure above was re-proved end to end by the DT9
-scratch restore drill (throwaway containers, boot + `/readyz` + spot queries
-against the restored database; see `docs/architecture.md` §Restore drill).
-Automated backups (pgBackRest, restic) are deferred; do not assume a scheduler exists.
+The procedure is exercised automatically by `tools/backup_restore/run_drill.py`
+in the CI `backup-restore` job (local invocation in the Verification section of
+`AGENTS.md`). Against disposable real services it migrates and seeds PostgreSQL,
+backs up `pg_dump -Fc`, the config directory and every bucket object, simulates
+loss by dropping the database, deleting the bucket and removing the config
+directory, then restores all three and verifies the Alembic revision, per-table
+row counts/checksums, constraints/extensions, config and bucket digests,
+encrypted-secret decryption (plus wrong-key failure), boots the API and checks
+`/health`, `/readyz` and restored API/resource reads. It requires a disposable
+`*_test*` database URL and a loopback S3 endpoint (the drill deletes and
+recreates its uniquely named scratch bucket), creates and drops uniquely named
+scratch databases and verifies cleanup. Missing prerequisites fail closed with
+exit code 2 (never a silent skip); `--report` writes a sanitized JSON report
+carrying the script hash and git revision. The earlier DT9 scratch drill
+re-proved the same manual procedure with Postgres containers only (see
+`docs/architecture.md` §Restore drill).
+
+Unsupported storage paths in the automated drill: raw `pgdata` volume snapshots
+(the procedure uses logical `pg_dump`/`pg_restore`), the derived `workcache`
+volume, Valkey queue/lock state (durable jobs live in PostgreSQL), provider-native
+bucket snapshots/versioning/object-lock features (the drill backs up and restores
+object bytes through the S3 API, so operators still need a provider-consistent
+bucket backup/snapshot mechanism), and bootstrap secrets not derived from
+`DOSSIER_SETTINGS_KEY` (for example the PostgreSQL password and
+`DOSSIER_EDITOR_TOKEN_SECRET`; back up `DOSSIER_SETTINGS_KEY` separately, while
+the OIDC state-cookie key travels in the config directory). Local upload staging
+is ephemeral and never backed up; legacy `/config` archive files are copied
+verbatim but not re-imported once `legacy_imported_at` is set. Automated backup
+scheduling (pgBackRest, restic) is deferred; do not assume a scheduler exists.
 
 HNSW indexes are built after bulk loads when possible. `maintenance_work_mem` and
 `max_parallel_maintenance_workers` are operator knobs, not application settings.

@@ -99,6 +99,55 @@ def test_ci_e2e_job_runs_real_backend_journey_on_postgres():
     assert "Mocked responsive checks (320px)" in names
 
 
+PGVECTOR_IMAGE = (
+    "pgvector/pgvector:1.0.0-pg19@"
+    "sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837"
+)
+RUSTFS_IMAGE = (
+    "rustfs/rustfs:latest@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620"
+)
+
+
+def test_ci_backup_restore_job_runs_real_round_trip_with_fail_closed_setup():
+    # DOS-3: the backup/restore drill is a visible CI job against real
+    # PostgreSQL, Valkey and a digest-pinned S3-compatible server. Missing
+    # prerequisites must fail the job, so no skip/allow-missing flag is allowed.
+    job = _ci()["jobs"]["backup-restore"]
+    assert "timeout-minutes" in job
+    assert "postgres" in job["services"]
+    assert "valkey" in job["services"]
+    names = [step.get("name", "") for step in job["steps"]]
+    assert names.index("Start scratch object storage") < names.index(
+        "Real backup/restore round trip"
+    )
+    start = next(
+        step for step in job["steps"] if step.get("name") == "Start scratch object storage"
+    )
+    assert RUSTFS_IMAGE in start["run"]
+    assert "RUSTFS_ACCESS_KEY" in start["run"]
+    assert "RUSTFS_SECRET_KEY" in start["run"]
+    assert "GITHUB_ENV" in start["run"]
+    drill_step = next(
+        step for step in job["steps"] if step.get("name") == "Real backup/restore round trip"
+    )
+    assert "tools/backup_restore/run_drill.py" in drill_step["run"]
+    assert "--pg-docker-image" in drill_step["run"]
+    assert PGVECTOR_IMAGE in drill_step["run"]
+    assert "--report" in drill_step["run"]
+    assert "skip" not in drill_step["run"].lower()
+    env = drill_step["env"]
+    assert env["DOSSIER_TEST_DATABASE_URL"].endswith("/dossier_test")
+    assert env["DOSSIER_VALKEY_URL"] == "redis://127.0.0.1:6379/0"
+    assert env["DOSSIER_DRILL_S3_ENDPOINT_URL"] == "http://127.0.0.1:9000"
+
+
+def test_agents_verification_block_names_the_backup_restore_drill():
+    agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "tools/backup_restore/run_drill.py" in agents
+    assert "DOSSIER_DRILL_S3_ENDPOINT_URL" in agents
+    assert "backup-restore" in agents
+
+
 def test_real_e2e_spec_is_unmocked_and_uses_no_fixed_sleeps():
     spec = (REPO_ROOT / "web" / "e2e-real" / "critical-journey.spec.ts").read_text(encoding="utf-8")
     assert "page.route(" not in spec

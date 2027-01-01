@@ -233,12 +233,16 @@ and the bucket together, consistently, plus `DOSSIER_SETTINGS_KEY` (it
 decrypts the secrets stored in `pgdata`). Dumps and
 volumes carry the same secrets custody as the database itself
 (`docs/data-governance.md`); encryption at rest is the operator's.
-A DT9 scratch drill (throwaway Postgres containers only) re-proved the
-procedure end to end: migrate to head, seed FK-linked rows, `pg_dump -Fc`,
+A DT9 scratch drill (throwaway Postgres containers only) originally re-proved
+the procedure end to end: migrate to head, seed FK-linked rows, `pg_dump -Fc`,
 `pg_restore` into a second fresh database, boot the app against it
 (lifespan schema checks + `/readyz` + `/health`) and spot-check counts,
-FK integrity and row equality. The drill is re-runnable from those
-commands; its transcript is filed with the DT9 report.
+FK integrity and row equality. That round trip is now automated by
+`tools/backup_restore/run_drill.py` in the visible CI `backup-restore` job,
+covering real PostgreSQL, config-directory copy and a real S3-compatible
+bucket backup/restore, with failed-state simulation, checksum/secret/schema
+verification, restored-API reads, verified cleanup and fail-closed
+configuration; unsupported storage paths are listed in `docs/infra.md`.
 
 ## Transactions
 

@@ -78,6 +78,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Automated backup/restore round-trip drill: `tools/backup_restore/run_drill.py`
+  runs real `pg_dump -Fc`/`pg_restore --clean --if-exists`, config-directory copy
+  and S3-compatible bucket object backup/restore against disposable services,
+  simulates loss, verifies Alembic revision/table row checksums/constraints/
+  extensions/encrypted-secret decryption (and wrong-key failure) and boots the
+  restored API (`/health`, `/readyz`, restored resource read). Fail-closed guards
+  cover the `_test` database name, loopback-only object storage endpoint, missing
+  prerequisites and verified cleanup, with a sanitized JSON report. CI runs it in
+  the visible `backup-restore` job against pgvector Postgres, Valkey and
+  digest-pinned RustFS; unsupported storage paths are documented in
+  `docs/infra.md`.
+
 - Standalone `dossier-mcp` stdio MCP server (`mcp/dossier-mcp`, its own uv
   project and CI job) over `dossier-client`: read-only by default,
   registry-derived tool annotations, destructive tools gated by

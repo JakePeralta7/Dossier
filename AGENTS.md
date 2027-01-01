@@ -84,6 +84,18 @@ uv run --no-sync python tools/e2e/run_real_journey.py
 cd web && pnpm run test:e2e:320   # mocked responsive checks
 ```
 
+Real backup/restore round-trip drill (CI `backup-restore` job; requires a disposable Postgres, a reachable Valkey through `DOSSIER_VALKEY_URL`, a loopback S3-compatible object store and `pg_dump`/`pg_restore` on PATH or a Postgres client image):
+
+```bash
+export DOSSIER_TEST_DATABASE_URL='postgresql+psycopg://dossier:devpassword@127.0.0.1:55433/dossier_test'
+export DOSSIER_VALKEY_URL='redis://127.0.0.1:6379/0'
+export DOSSIER_DRILL_S3_ENDPOINT_URL='http://127.0.0.1:9000'   # loopback only
+export DOSSIER_DRILL_S3_ACCESS_KEY='<drill-access-key>'        # env only, never argv
+export DOSSIER_DRILL_S3_SECRET_KEY='<drill-secret-key>'
+uv run --no-sync python tools/backup_restore/run_drill.py \
+  --pg-docker-image 'pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837'
+```
+
 CI-only jobs (no pinned local equivalent): `osv` (SHA-pinned `osv-scanner-action`) and `dependency-review` (PR only). Local-only (never CI gates): dev servers and `gen:api`/`check:api` (CI proves freshness via `export_openapi.py --check-types`). CI installs with `uv sync --frozen --extra dev` after `uv lock --check`.
 
 ## Conventions

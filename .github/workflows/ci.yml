@@ -237,6 +237,82 @@ jobs:
         run: pnpm run test:e2e:320
         working-directory: web
 
+  backup-restore:
+    name: Backup restore drill
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        # Same pinned image/credentials as the backend/E2E jobs: the drill
+        # creates and drops uniquely named scratch databases on this server.
+        image: pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+        env:
+          POSTGRES_USER: dossier
+          # Ephemeral CI-only credential; never use this value in a deployment.
+          POSTGRES_PASSWORD: ci-test-only-password
+          POSTGRES_DB: dossier_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      valkey:
+        # Same pinned image/digest as compose.yaml: the restored API /readyz
+        # probes Valkey after boot.
+        image: valkey/valkey:9-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Lockfile is current
+        run: uv lock --check
+      - name: Install (locked)
+        run: uv sync --frozen --extra dev
+      - name: Start scratch object storage
+        # Digest-pinned RustFS: a real S3-compatible server for the bucket
+        # backup/restore half of the round trip. Credentials are generated per
+        # run and never printed.
+        run: |
+          set -euo pipefail
+          access_key="drill-access-${RANDOM}${RANDOM}"
+          secret_key="drill-secret-${RANDOM}${RANDOM}"
+          echo "::add-mask::${secret_key}"
+          echo "DOSSIER_DRILL_S3_ACCESS_KEY=${access_key}" >> "$GITHUB_ENV"
+          echo "DOSSIER_DRILL_S3_SECRET_KEY=${secret_key}" >> "$GITHUB_ENV"
+          docker run -d --name dossier-backup-restore-rustfs \
+            -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_ACCESS_KEY="${access_key}" \
+            -e RUSTFS_SECRET_KEY="${secret_key}" \
+            -e RUSTFS_CONSOLE_ENABLE=false \
+            rustfs/rustfs:latest@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+      - name: Real backup/restore round trip
+        # Runs Alembic, seeds FK-linked rows + encrypted settings + a real
+        # resource blob, pg_dump/pg_restore, config/bucket backup+restore,
+        # verifies checksums/secrets, boots the API against the restored state
+        # and checks /health, /readyz and a restored resource read. Missing
+        # prerequisites fail closed (no skip).
+        run: >-
+          uv run --no-sync python tools/backup_restore/run_drill.py
+          --pg-docker-image "pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837"
+          --report "$RUNNER_TEMP/backup-restore-report.json"
+        env:
+          DOSSIER_TEST_DATABASE_URL: postgresql+psycopg://dossier:ci-test-only-password@127.0.0.1:5432/dossier_test
+          DOSSIER_VALKEY_URL: redis://127.0.0.1:6379/0
+          DOSSIER_DRILL_S3_ENDPOINT_URL: http://127.0.0.1:9000
+
   client:
     name: Python client
     runs-on: ubuntu-latest
