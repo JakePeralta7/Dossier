@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from pathlib import Path
 from uuid import uuid4
 
@@ -265,7 +266,8 @@ async def test_roster_export_bundle_absolute_legacy_row_still_resolves_locally(
     """
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
-    host_file = tmp_path / "host" / "voice.onnx"
+    models_dir = tmp_path / "models"
+    host_file = models_dir / "legacy" / "voice.onnx"
     host_file.parent.mkdir(parents=True)
     host_file.write_bytes(b"host-weight-bytes")
     await _model(uow, "voice", name=f"host-voice-{uuid4().hex[:8]}", path=str(host_file))
@@ -273,7 +275,7 @@ async def test_roster_export_bundle_absolute_legacy_row_still_resolves_locally(
     service = RosterExportBundleService(
         uow,
         exports_dir=tmp_path / "exports",
-        models_dir=tmp_path / "models",
+        models_dir=models_dir,
         exports_store=store,
         models_store=store,
     )
@@ -283,3 +285,149 @@ async def test_roster_export_bundle_absolute_legacy_row_still_resolves_locally(
     slug = export_directory(tmp_path / "exports", show.name).name
     weight_key = roster_bundle_file_key(slug, manifest.generation, "weights/voice.onnx")
     assert store.objects[weight_key] == b"host-weight-bytes"
+
+
+async def test_roster_export_bundle_rejects_absolute_path_outside_models_dir(
+    uow: UnitOfWork, tmp_path: Path, store: FakeObjectStore
+) -> None:
+    """Absolute DB paths outside the configured models root must not be copied."""
+    show = await _show(uow)
+    await _person(uow, show.id, "Dana", consent={"granted": True})
+    outside = tmp_path / "host" / "voice.onnx"
+    outside.parent.mkdir(parents=True)
+    outside.write_bytes(b"host-weight-bytes")
+    await _model(uow, "voice", name=f"host-voice-{uuid4().hex[:8]}", path=str(outside))
+
+    service = RosterExportBundleService(
+        uow,
+        exports_dir=tmp_path / "exports",
+        models_dir=tmp_path / "models",
+        exports_store=store,
+        models_store=store,
+    )
+    manifest = await service.export(show.id)
+
+    assert manifest.weights == ()
+    assert any("was not written" in w for w in manifest.warnings)
+    assert manifest.generation is not None
+    slug = export_directory(tmp_path / "exports", show.name).name
+    weight_key = roster_bundle_file_key(slug, manifest.generation, "weights/voice.onnx")
+    assert weight_key not in store.objects
+
+
+async def test_roster_export_bundle_absolute_path_verified_sha(
+    uow: UnitOfWork, tmp_path: Path, store: FakeObjectStore
+) -> None:
+    """Absolute-path weights inside models root are accepted when SHA-256 matches."""
+    show = await _show(uow)
+    await _person(uow, show.id, "Dana", consent={"granted": True})
+    models_dir = tmp_path / "models"
+    model_file = models_dir / "voice.onnx"
+    model_file.parent.mkdir(parents=True)
+    payload = b"verified-host-weight"
+    model_file.write_bytes(payload)
+    await _model(
+        uow,
+        "voice",
+        name=f"host-voice-{uuid4().hex[:8]}",
+        path=str(model_file),
+        metrics={"sha256": hashlib.sha256(payload).hexdigest()},
+    )
+
+    service = RosterExportBundleService(
+        uow,
+        exports_dir=tmp_path / "exports",
+        models_dir=models_dir,
+        exports_store=store,
+        models_store=store,
+    )
+    manifest = await service.export(show.id)
+
+    assert {w.kind for w in manifest.weights} == {"voice"}
+    assert manifest.generation is not None
+    slug = export_directory(tmp_path / "exports", show.name).name
+    weight_key = roster_bundle_file_key(slug, manifest.generation, "weights/voice.onnx")
+    assert store.objects[weight_key] == payload
+
+
+async def test_roster_export_bundle_absolute_path_sha_mismatch_warns(
+    uow: UnitOfWork, tmp_path: Path, store: FakeObjectStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Wrong SHA for an absolute-path model is rejected with warning, no export."""
+    show = await _show(uow)
+    await _person(uow, show.id, "Dana", consent={"granted": True})
+    models_dir = tmp_path / "models"
+    model_file = models_dir / "voice.onnx"
+    model_file.parent.mkdir(parents=True)
+    model_file.write_bytes(b"wrong-host-weight")
+    await _model(
+        uow,
+        "voice",
+        name=f"host-voice-{uuid4().hex[:8]}",
+        path=str(model_file),
+        metrics={"sha256": hashlib.sha256(b"expected").hexdigest()},
+    )
+
+    service = RosterExportBundleService(
+        uow,
+        exports_dir=tmp_path / "exports",
+        models_dir=models_dir,
+        exports_store=store,
+        models_store=store,
+    )
+    logging.getLogger("dossier.roster_export").disabled = False
+    with caplog.at_level(logging.WARNING, logger="dossier.roster_export"):
+        manifest = await service.export(show.id)
+
+    assert manifest.weights == ()
+    assert any("was not written" in w for w in manifest.warnings)
+    assert any("sha256 mismatch" in r.getMessage().lower() for r in caplog.records)
+    assert manifest.generation is not None
+    slug = export_directory(tmp_path / "exports", show.name).name
+    weight_key = roster_bundle_file_key(slug, manifest.generation, "weights/voice.onnx")
+    assert weight_key not in store.objects
+
+
+async def test_roster_export_bundle_download_sha_mismatch_warns_and_unlinks_temp(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    store: FakeObjectStore,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Streamed download SHA mismatch warns (redacted) and removes temp file."""
+    show = await _show(uow)
+    await _person(uow, show.id, "Dana", consent={"granted": True})
+    payload = b"downloaded-weight"
+    store.put("models/voice.onnx", payload)
+    await _model(
+        uow,
+        "voice",
+        name=f"bucket-voice-{uuid4().hex[:8]}",
+        path="voice.onnx",
+        metrics={"sha256": hashlib.sha256(b"expected-other").hexdigest()},
+    )
+
+    class _FailingCache:
+        async def materialize_file(self, *args: object, **kwargs: object) -> Path:
+            raise StorageError("cache miss forced")
+
+    monkeypatch.setattr(
+        "app.services.roster_export.shared_model_cache", lambda *_a, **_kw: _FailingCache()
+    )
+    service = RosterExportBundleService(
+        uow,
+        exports_dir=tmp_path / "exports",
+        models_dir=tmp_path / "models",
+        exports_store=store,
+        models_store=store,
+    )
+    logging.getLogger("dossier.roster_export").disabled = False
+    with caplog.at_level(logging.WARNING, logger="dossier.roster_export"):
+        manifest = await service.export(show.id)
+
+    assert manifest.weights == ()
+    assert any("was not written" in w for w in manifest.warnings)
+    assert any("sha256 mismatch" in r.getMessage().lower() for r in caplog.records)
+    # temp file was unlinked immediately on mismatch
+    assert not [p for p in service._temp_model_files if p.exists()]

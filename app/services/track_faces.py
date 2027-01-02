@@ -396,11 +396,15 @@ class TrackFaces:
                         io.BytesIO(data),
                         size_hint=len(data),
                     )
-                except ThumbnailError, OSError, StorageError:
+                except (ThumbnailError, OSError, StorageError) as exc:
                     # Detection remains useful without a thumbnail, exactly
                     # like a failed local write (the API 404s that track).
+                    # Never log exc_info / the locator: it may be a presigned
+                    # URL (bearer credential) with query secrets.
                     logger.warning(
-                        "could not write thumbnail for track %s", draft.id, exc_info=True
+                        "could not write thumbnail for track %s (%s)",
+                        draft.id,
+                        type(exc).__name__,
                     )
                     continue
         finally:

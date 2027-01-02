@@ -1428,6 +1428,66 @@ async def test_thumbnail_omission_logs_warning_without_url(
         assert "X-Amz-Signature" not in message
 
 
+async def test_thumbnail_write_failure_does_not_leak_presigned_url(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Thumbnail write failure must not log presigned URL/query (bearer credential)."""
+    from app.media.thumbnails import ThumbnailError
+
+    store = PresignableStore()
+    episode, _sources, _store = await _episode_with_sources(
+        uow, [("angle", "cam0", "angles/cam0.mp4")], store=store
+    )
+    cache = WorkingSetCache(tmp_path / "cache", max_bytes=10 * 1024 * 1024)
+    sentinel = "SENTINEL_QUERY_SECRET=leaked"
+
+    async def fake_sample(
+        path: Any,
+        *,
+        source_id: UUID | None = None,
+        **_kwargs: object,
+    ) -> list[Frame]:
+        return [
+            Frame(
+                image=np.zeros((120, 160, 3), dtype=np.uint8),
+                timestamp_s=index * 0.2,
+                source_id=source_id,
+                index=index,
+            )
+            for index in range(5)
+        ]
+
+    async def fake_write(video: Any, output: Path, **_kwargs: object) -> Path:
+        raise ThumbnailError(f"ffmpeg failed for https://store.example.test/x?{sentinel}")
+
+    monkeypatch.setattr("app.services.tracks.sample_frames_async", fake_sample)
+    monkeypatch.setattr("app.services.tracks.write_thumbnail_async", fake_write)
+    apply_settings(monkeypatch, face_backend="fake-face")
+    logging.getLogger("dossier.tracks").disabled = False
+    with FACE_DETECTORS.thawed():
+        _add_backend(FACE_DETECTORS, "fake-face", FakeFaceDetector)
+        with caplog.at_level(logging.WARNING, logger="dossier.tracks"):
+            tracks = await TrackService(
+                uow, datasets_dir=tmp_path / "datasets", store=store, cache=cache
+            ).detect_faces(episode.id)
+
+    assert tracks  # detection still useful without thumbnail
+    warnings = [
+        r for r in caplog.records if "could not write thumbnail for track" in r.getMessage()
+    ]
+    assert warnings
+    assert all(r.exc_info is None or r.exc_info == (None, None, None) for r in warnings)
+    assert sentinel not in caplog.text
+    assert "X-Amz-Signature" not in caplog.text
+    assert "store.example.test/x?" not in caplog.text
+    for record in warnings:
+        assert "ThumbnailError" in record.getMessage()
+        assert str(record.args[0])  # track id present
+
+
 @pytest.mark.parametrize("case", ["cleanup-fails", "payload-write-fails"])
 async def test_program_asd_failure_log_cases(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str

@@ -345,7 +345,29 @@ class RosterExportBundleService(BaseService):
         expect_sha256 = expect if isinstance(expect, str) and expect else None
         if Path(raw).is_absolute():
             path = Path(raw)
-            return path if path.is_file() else None
+            if not path.is_file():
+                return None
+            # Never copy arbitrary host files: absolute DB paths must live
+            # under the configured models root.
+            try:
+                path.resolve().relative_to(self._models_dir.resolve())
+            except OSError, ValueError:
+                logger.warning(
+                    "rejecting absolute model path outside models dir for %s model %s",
+                    model.kind,
+                    model.id,
+                )
+                return None
+            if expect_sha256 is not None:
+                actual = await anyio.to_thread.run_sync(partial(_sha256_file, path))
+                if actual != expect_sha256:
+                    logger.warning(
+                        "model %s (%s) sha256 mismatch for absolute path; skipping",
+                        model.id,
+                        model.kind,
+                    )
+                    return None
+            return path
         relative = raw.removeprefix("models/")
         try:
             key = model_key(relative)
@@ -358,9 +380,21 @@ class RosterExportBundleService(BaseService):
             )
         except StorageError, OSError:
             pass
-        return await self._download_model_temp(key, expect_sha256=expect_sha256)
+        return await self._download_model_temp(
+            key,
+            expect_sha256=expect_sha256,
+            model_id=model.id,
+            model_kind=model.kind,
+        )
 
-    async def _download_model_temp(self, key: str, *, expect_sha256: str | None) -> Path | None:
+    async def _download_model_temp(
+        self,
+        key: str,
+        *,
+        expect_sha256: str | None,
+        model_id: UUID | None = None,
+        model_kind: str | None = None,
+    ) -> Path | None:
         store = self._models_store
         try:
             streamed = await store.get_stream(key)
@@ -387,6 +421,13 @@ class RosterExportBundleService(BaseService):
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(partial(_close_stream_quietly, streamed.stream))
         if expect_sha256 is not None and digest.hexdigest() != expect_sha256:
+            logger.warning(
+                "model download sha256 mismatch; skipping (model_id=%s kind=%s)",
+                model_id,
+                model_kind,
+            )
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
             return None
         return path
 
@@ -395,6 +436,14 @@ class RosterExportBundleService(BaseService):
             with suppress(OSError):
                 path.unlink(missing_ok=True)
         self._temp_model_files.clear()
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(CHUNK_SIZE), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _git_sha() -> str | None:
