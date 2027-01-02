@@ -5314,7 +5314,7 @@
           "public-v1"
         ],
         "summary": "Exports Show Roster Bundle",
-        "description": "Write a Dossier roster export bundle (roster, thresholds, weights, manifest).\n\nThe body is optional. Repeating an identical request reuses the job; a\nfailed or cancelled one is reset so a re-export can run under the same id.",
+        "description": "Write a Dossier roster export bundle (roster, thresholds, weights, manifest).\n\nThe body is optional. Repeating an identical request reuses the job; a\nfailed or cancelled one is reset so a re-export can run under the same id.\nReturns 409 when no person is exportable for ``roster_export`` consent.",
         "operationId": "exports_show_roster_bundle",
         "parameters": [
           {
