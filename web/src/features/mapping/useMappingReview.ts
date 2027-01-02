@@ -294,11 +294,15 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
     } catch (err) {
       const message = errorText(
         err,
-        mutationDone ? "Could not refresh the case file." : "Could not confirm the carried-over mappings.",
+        mutationDone
+          ? "Could not refresh the case file."
+          : "Could not confirm the carried-over mappings.",
       );
       setCarryoverError(message);
       announce(
-        mutationDone ? "Carry-over saved, but refresh failed: " + message : "Carry-over failed: " + message,
+        mutationDone
+          ? `Carry-over saved, but refresh failed: ${message}`
+          : `Carry-over failed: ${message}`,
       );
     } finally {
       setSavingCarryover(false);
@@ -424,7 +428,9 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
     } catch (err) {
       const message = errorText(
         err,
-        mutationDone ? "Could not refresh the case file." : "Could not withdraw the face assignment.",
+        mutationDone
+          ? "Could not refresh the case file."
+          : "Could not withdraw the face assignment.",
       );
       setFaceError({ key, message });
       announce(
@@ -463,8 +469,8 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
       setFaceError({ key, message });
       announce(
         mutationDone
-          ? "Exemplar enrolled for " + label + ", but refresh failed: " + message
-          : "Exemplar enrolment failed for " + label + ": " + message,
+          ? `Exemplar enrolled for ${label}, but refresh failed: ${message}`
+          : `Exemplar enrolment failed for ${label}: ${message}`,
       );
     } finally {
       setSavingFace(false);
@@ -492,8 +498,8 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
       setFaceError({ key: clusterKey, message });
       announce(
         mutationDone
-          ? "Exemplar enrolled for " + label + ", but refresh failed: " + message
-          : "Exemplar enrolment failed for " + label + ": " + message,
+          ? `Exemplar enrolled for ${label}, but refresh failed: ${message}`
+          : `Exemplar enrolment failed for ${label}: ${message}`,
       );
     } finally {
       setSavingFace(false);
@@ -534,7 +540,9 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
         mutationDone ? "Could not refresh the case file." : "Auto-assign failed.",
       );
       announce(
-        mutationDone ? "Auto-assign completed, but refresh failed: " + message : "Auto-assign failed: " + message,
+        mutationDone
+          ? `Auto-assign completed, but refresh failed: ${message}`
+          : `Auto-assign failed: ${message}`,
       );
     } finally {
       setSavingFace(false);
