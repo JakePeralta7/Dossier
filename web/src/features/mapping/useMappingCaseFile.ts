@@ -375,6 +375,12 @@ export function useMappingCaseFile(id: string, completedJobs: string): MappingCa
       // Navigating A->B while this load was in flight: the newer episode's
       // queries own the page now; applying would resurrect A's reconciliation.
       if (currentIdRef.current !== requestedId || loadTokenRef.current !== token) return undefined;
+      // Record the post-refetch signature before any failure handling so the
+      // mount effect does not reconcile a mixed stale/fresh state when a
+      // required refetch fails after others updated dataUpdatedAt.
+      prevCoreSigRef.current = keys
+        .map((queryKey) => queryClient.getQueryState(queryKey)?.dataUpdatedAt ?? 0)
+        .join(":");
       for (const queryKey of requiredKeys) {
         const state = queryClient.getQueryState(queryKey);
         if (state?.status === "error") {
@@ -386,10 +392,6 @@ export function useMappingCaseFile(id: string, completedJobs: string): MappingCa
     }
     if (currentIdRef.current !== requestedId || loadTokenRef.current !== token) return undefined;
     const applied = applyReconciliation(options);
-    // Sync the signature so the mount effect does not re-apply this load.
-    prevCoreSigRef.current = keys
-      .map((queryKey) => queryClient.getQueryState(queryKey)?.dataUpdatedAt ?? 0)
-      .join(":");
     return applied;
   };
 
@@ -421,7 +423,12 @@ export function useMappingCaseFile(id: string, completedJobs: string): MappingCa
     }
     if (prevCompletedRef.current !== completedJobs) {
       prevCompletedRef.current = completedJobs;
-      if (completedJobs) void load();
+      if (completedJobs) {
+        void load().catch(() => {
+          // Required refetch failure is surfaced through query error state; avoid
+          // an unhandled rejection from this background refresh.
+        });
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [completedJobs]);

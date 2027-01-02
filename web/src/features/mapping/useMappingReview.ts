@@ -187,6 +187,7 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
     const name = subjectName(selected);
     setSavingCluster(cluster);
     setStampError(null);
+    let mutationDone = false;
     try {
       // Voice evidence is created before the match is confirmed: a failed
       // enrollment must abort the confirmation.
@@ -219,12 +220,20 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
         face_track_id: faceTrackId || null,
         confirmed: true,
       });
+      mutationDone = true;
       await load({ after: cluster, preserveDrafts: true, quiet: true });
       announce(`${name} stamped.`);
     } catch (err) {
-      const message = errorText(err, "Could not stamp the identity.");
+      const message = errorText(
+        err,
+        mutationDone ? "Could not refresh the case file." : "Could not stamp the identity.",
+      );
       setStampError({ cluster, message });
-      announce(`Stamp failed for ${name}: ${message}`);
+      announce(
+        mutationDone
+          ? `${name} stamped, but refresh failed: ${message}`
+          : `Stamp failed for ${name}: ${message}`,
+      );
     } finally {
       setSavingCluster(null);
     }
@@ -236,6 +245,7 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
     const name = subjectName(selected);
     setSavingCluster(cluster);
     setStampError(null);
+    let mutationDone = false;
     try {
       await upsertMatchMut.mutateAsync({
         cluster,
@@ -243,12 +253,20 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
         face_track_id: selected.faceTrackId,
         confirmed: false,
       });
+      mutationDone = true;
       await load({ preserveDrafts: true, quiet: true });
       announce(`Stamp withdrawn for ${name}.`);
     } catch (err) {
-      const message = errorText(err, "Could not withdraw the stamp.");
+      const message = errorText(
+        err,
+        mutationDone ? "Could not refresh the case file." : "Could not withdraw the stamp.",
+      );
       setStampError({ cluster, message });
-      announce(`Withdraw failed for ${name}: ${message}`);
+      announce(
+        mutationDone
+          ? `Stamp withdrawn for ${name}, but refresh failed: ${message}`
+          : `Withdraw failed for ${name}: ${message}`,
+      );
     } finally {
       setSavingCluster(null);
     }
@@ -258,8 +276,10 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
     if (savingCarryover || savingCluster || savingFace || selections.length === 0) return;
     setSavingCarryover(true);
     setCarryoverError(null);
+    let mutationDone = false;
     try {
       const result = await confirmCarryoverMut.mutateAsync({ attested: true, selections });
+      mutationDone = true;
       const templateName = carryoverPreview?.template_episode_title ?? "the previous episode";
       await load({ preserveDrafts: true, quiet: true });
       announce(
@@ -272,9 +292,14 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
           ".",
       );
     } catch (err) {
-      const message = errorText(err, "Could not confirm the carried-over mappings.");
+      const message = errorText(
+        err,
+        mutationDone ? "Could not refresh the case file." : "Could not confirm the carried-over mappings.",
+      );
       setCarryoverError(message);
-      announce("Carry-over failed: " + message);
+      announce(
+        mutationDone ? "Carry-over saved, but refresh failed: " + message : "Carry-over failed: " + message,
+      );
     } finally {
       setSavingCarryover(false);
     }
@@ -326,14 +351,23 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
     const fromKey = selectedFace.key;
     setSavingFace(true);
     setFaceError(null);
+    let mutationDone = false;
     try {
       const result = await mergeFaceMut.mutateAsync({ fromKey, intoKey });
+      mutationDone = true;
       await load({ preserveDrafts: true, quiet: true, faceKeyAfter: result.key });
       announce(`Face clusters merged into ${faceClusterLabel(result.key)}.`);
     } catch (err) {
-      const message = errorText(err, "Could not merge the face clusters.");
+      const message = errorText(
+        err,
+        mutationDone ? "Could not refresh the case file." : "Could not merge the face clusters.",
+      );
       setFaceError({ key: fromKey, message });
-      announce(`Face cluster merge failed for ${faceClusterLabel(fromKey)}: ${message}`);
+      announce(
+        mutationDone
+          ? `Face clusters merged, but refresh failed: ${message}`
+          : `Face cluster merge failed for ${faceClusterLabel(fromKey)}: ${message}`,
+      );
     } finally {
       setSavingFace(false);
     }
@@ -347,17 +381,26 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
       people.find((person) => person.id === personId)?.name ?? "the selected person";
     setSavingFace(true);
     setFaceError(null);
+    let mutationDone = false;
     try {
       const result = await assignFaceMut.mutateAsync({
         clusterKey: key,
         input: { person_id: personId, confirmed: true },
       });
+      mutationDone = true;
       await load({ preserveDrafts: true, quiet: true, faceKeyAfter: result.key });
       announce(`Face cluster ${label} stamped to ${personName}.`);
     } catch (err) {
-      const message = errorText(err, "Could not stamp the face assignment.");
+      const message = errorText(
+        err,
+        mutationDone ? "Could not refresh the case file." : "Could not stamp the face assignment.",
+      );
       setFaceError({ key, message });
-      announce(`Face assignment failed for ${label}: ${message}`);
+      announce(
+        mutationDone
+          ? `Face assignment saved for ${label}, but refresh failed: ${message}`
+          : `Face assignment failed for ${label}: ${message}`,
+      );
     } finally {
       setSavingFace(false);
     }
@@ -369,17 +412,26 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
     const label = faceClusterLabel(key);
     setSavingFace(true);
     setFaceError(null);
+    let mutationDone = false;
     try {
       const result = await assignFaceMut.mutateAsync({
         clusterKey: key,
         input: { person_id: null, confirmed: false },
       });
+      mutationDone = true;
       await load({ preserveDrafts: true, quiet: true, faceKeyAfter: result.key });
       announce(`Face assignment withdrawn for ${label}.`);
     } catch (err) {
-      const message = errorText(err, "Could not withdraw the face assignment.");
+      const message = errorText(
+        err,
+        mutationDone ? "Could not refresh the case file." : "Could not withdraw the face assignment.",
+      );
       setFaceError({ key, message });
-      announce(`Face assignment withdraw failed for ${label}: ${message}`);
+      announce(
+        mutationDone
+          ? `Face assignment withdrawn for ${label}, but refresh failed: ${message}`
+          : `Face assignment withdraw failed for ${label}: ${message}`,
+      );
     } finally {
       setSavingFace(false);
     }
@@ -393,8 +445,10 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
       people.find((person) => person.id === personId)?.name ?? "the selected person";
     setSavingFace(true);
     setFaceError(null);
+    let mutationDone = false;
     try {
       const result = await enrolFaceMut.mutateAsync({ clusterKey: key, personId });
+      mutationDone = true;
       await load({ preserveDrafts: true, quiet: true, faceKeyAfter: result.cluster.key });
       announce(
         result.faceprint_created
@@ -402,9 +456,16 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
           : "Enrolled " + label + " as exemplar for " + personName + " (existing faceprint kept).",
       );
     } catch (err) {
-      const message = errorText(err, "Could not enrol the exemplar.");
+      const message = errorText(
+        err,
+        mutationDone ? "Could not refresh the case file." : "Could not enrol the exemplar.",
+      );
       setFaceError({ key, message });
-      announce("Exemplar enrolment failed for " + label + ": " + message);
+      announce(
+        mutationDone
+          ? "Exemplar enrolled for " + label + ", but refresh failed: " + message
+          : "Exemplar enrolment failed for " + label + ": " + message,
+      );
     } finally {
       setSavingFace(false);
     }
@@ -417,14 +478,23 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
       people.find((person) => person.id === personId)?.name ?? "the selected person";
     setSavingFace(true);
     setFaceError(null);
+    let mutationDone = false;
     try {
       const result = await enrolFaceMut.mutateAsync({ clusterKey, personId });
+      mutationDone = true;
       await load({ preserveDrafts: true, quiet: true, faceKeyAfter: result.cluster.key });
       announce("Enrolled " + label + " as exemplar for " + personName + ".");
     } catch (err) {
-      const message = errorText(err, "Could not enrol the exemplar.");
+      const message = errorText(
+        err,
+        mutationDone ? "Could not refresh the case file." : "Could not enrol the exemplar.",
+      );
       setFaceError({ key: clusterKey, message });
-      announce("Exemplar enrolment failed for " + label + ": " + message);
+      announce(
+        mutationDone
+          ? "Exemplar enrolled for " + label + ", but refresh failed: " + message
+          : "Exemplar enrolment failed for " + label + ": " + message,
+      );
     } finally {
       setSavingFace(false);
     }
@@ -434,14 +504,17 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
     if (savingFace || savingCluster) return;
     setSavingFace(true);
     setFaceError(null);
+    let mutationDone = false;
     try {
       const fit = await fitFaceMut.mutateAsync();
       if (!fit.enabled) {
+        mutationDone = true;
         await load({ preserveDrafts: true, quiet: true, faceKeyAfter: selectedFaceKey });
         announce("Auto-assign is disabled on the face model; fit updated, nothing assigned.");
         return;
       }
       const run = await runFaceMut.mutateAsync();
+      mutationDone = true;
       await load({ preserveDrafts: true, quiet: true, faceKeyAfter: selectedFaceKey });
       const assigned = run.results.filter((row) => row.route === "auto_assigned").length;
       const suggested = run.results.filter((row) => row.route === "suggest_only").length;
@@ -456,8 +529,13 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
           " left in review.",
       );
     } catch (err) {
-      const message = errorText(err, "Auto-assign failed.");
-      announce("Auto-assign failed: " + message);
+      const message = errorText(
+        err,
+        mutationDone ? "Could not refresh the case file." : "Auto-assign failed.",
+      );
+      announce(
+        mutationDone ? "Auto-assign completed, but refresh failed: " + message : "Auto-assign failed: " + message,
+      );
     } finally {
       setSavingFace(false);
     }
@@ -468,8 +546,10 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
     const current = selectedFace;
     setSavingFace(true);
     setFaceError(null);
+    let mutationDone = false;
     try {
       const overview = await excludeTrackMut.mutateAsync({ trackId, excluded });
+      mutationDone = true;
       // Land on the cluster that still holds this sheet's remaining tracks
       // (keys are recomputed server-side, so match by membership, not key).
       // No remainder (sole track excluded) passes the explicit null sentinel
@@ -491,9 +571,16 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
       await load({ preserveDrafts: true, quiet: true, faceKeyAfter: nextKey });
       announce(excluded ? "Face track excluded." : "Face track re-included.");
     } catch (err) {
-      const message = errorText(err, "Could not update the face track.");
+      const message = errorText(
+        err,
+        mutationDone ? "Could not refresh the case file." : "Could not update the face track.",
+      );
       if (current) setFaceError({ key: current.key, message });
-      announce(`Face track update failed: ${message}`);
+      announce(
+        mutationDone
+          ? `Face track updated, but refresh failed: ${message}`
+          : `Face track update failed: ${message}`,
+      );
     } finally {
       setSavingFace(false);
     }

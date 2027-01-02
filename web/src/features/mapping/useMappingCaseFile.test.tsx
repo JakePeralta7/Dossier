@@ -155,6 +155,54 @@ describe("useMappingCaseFile", () => {
     await waitFor(() => expect(result.current.selectedCluster).toBe("mic:host"));
   });
 
+  it("does not apply mixed reconciliation when a required refetch fails after others updated", async () => {
+    serveReviewApi({
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [turnA],
+    });
+    const { result } = renderCaseFile();
+    await waitForCase(result);
+
+    // Turns refetch succeeds with new data, but required matches refetch fails.
+    server.use(
+      http.get("/api/episodes/:id/turns", () =>
+        HttpResponse.json({ items: [turnA, turnB], total: 2, limit: 500, offset: 0 }),
+      ),
+      http.get("/api/episodes/:id/matches", () => HttpResponse.error()),
+    );
+
+    let loadError: unknown;
+    await act(async () => {
+      try {
+        await result.current.load({ preserveDrafts: true, quiet: true });
+      } catch (error) {
+        loadError = error;
+      }
+    });
+
+    expect(loadError).toBeTruthy();
+    // Query cache may reflect the successful turns refetch, but reconciliation
+    // must not run against mixed fresh/stale required data.
+    expect(result.current.turns.map((turn) => turn.cluster)).toEqual(["SPEAKER_00", "SPEAKER_01"]);
+    expect(result.current.drafts["SPEAKER_01"]).toBeUndefined();
+    expect(result.current.selectedCluster).toBe("SPEAKER_00");
+  });
+
+  it("keeps completed-jobs background refresh failure non-fatal (no unhandled rejection)", async () => {
+    serveReviewApi({ matches: [makeMatch()], turns: [turnA] });
+    const { result, rerender } = renderCaseFile();
+    await waitForCase(result);
+
+    server.use(http.get("/api/episodes/:id/matches", () => HttpResponse.error()));
+    rerender({ id: EPISODE_ID, completedJobs: "job-1" });
+
+    await waitFor(() => {
+      expect(result.current.coreError).toBeTruthy();
+    });
+    // Existing reconciled state remains visible.
+    expect(result.current.selectedCluster).toBe("SPEAKER_00");
+  });
+
   it("reloads the case file when completedJobs changes after the priming render", async () => {
     serveReviewApi({ matches: [makeMatch()], turns: [turnA] });
     const client = createTestQueryClient();
