@@ -395,8 +395,9 @@ jobs:
         run: uv audit
       - name: Audit locked dependencies
         # pip-audit is exact-pinned: the audit tool itself must not drift.
+        # Exclude the local path dependency (dossier-client) which cannot carry a hash.
         run: |
-          uv export --frozen --no-dev --no-emit-project --format requirements-txt --hashes --output-file requirements.lock
+          uv export --frozen --no-dev --no-emit-project --no-emit-package dossier-client --format requirements-txt --hashes --output-file requirements.lock
           uvx pip-audit==2.10.1 --require-hashes --disable-pip --strict --progress-spinner off -r requirements.lock
       - name: Lint
         run: uv run ruff check .
