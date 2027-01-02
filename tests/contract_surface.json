@@ -1,0 +1,574 @@
+{
+  "client_exports": {
+    "AsyncDossierClient": [
+      "clients/python/tests/test_client.py::test_execute_runs_through_the_registry"
+    ],
+    "AsyncExecutor": [
+      "clients/python/tests/test_executor.py::test_model_response_is_validated_and_returned"
+    ],
+    "AsyncTransport": [
+      "clients/python/tests/test_transport.py::test_normalize_base_url_accepts_and_normalizes"
+    ],
+    "AuthPlugin": [
+      "clients/python/tests/test_plugins.py::test_chain_runs_response_hooks_in_reverse"
+    ],
+    "AuthenticationError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "ConfigurationError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "ConflictError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "CorrelationPlugin": [
+      "clients/python/tests/test_plugins.py::test_chain_runs_response_hooks_in_reverse"
+    ],
+    "DossierClient": [
+      "clients/python/tests/test_client.py::test_execute_runs_through_the_registry"
+    ],
+    "DossierClientError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "FieldError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "HttpxAsyncTransport": [
+      "clients/python/tests/test_transport.py::test_normalize_base_url_accepts_and_normalizes"
+    ],
+    "HttpxSyncTransport": [
+      "clients/python/tests/test_transport.py::test_normalize_base_url_accepts_and_normalizes"
+    ],
+    "MAX_TIMEOUT_SECONDS": [
+      "clients/python/tests/test_transport.py::test_normalize_base_url_accepts_and_normalizes"
+    ],
+    "NotFoundError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "OPERATIONS": [
+      "clients/python/tests/test_registry.py::test_default_registry_is_valid"
+    ],
+    "Operation": [
+      "clients/python/tests/test_registry.py::test_default_registry_is_valid"
+    ],
+    "OperationRegistry": [
+      "clients/python/tests/test_registry.py::test_default_registry_is_valid"
+    ],
+    "OperationResult": [
+      "clients/python/tests/test_executor.py::test_model_response_is_validated_and_returned"
+    ],
+    "Page": [
+      "clients/python/tests/test_pagination.py::test_from_result_reads_a_page_envelope"
+    ],
+    "PaginationKind": [
+      "clients/python/tests/test_registry.py::test_default_registry_is_valid"
+    ],
+    "PayloadTooLargeError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "PermissionDeniedError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "Plugin": [
+      "clients/python/tests/test_plugins.py::test_chain_runs_response_hooks_in_reverse"
+    ],
+    "PluginChain": [
+      "clients/python/tests/test_plugins.py::test_chain_runs_response_hooks_in_reverse"
+    ],
+    "PluginError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "PluginIssue": [
+      "clients/python/tests/test_plugins.py::test_chain_runs_response_hooks_in_reverse"
+    ],
+    "PluginSlot": [
+      "clients/python/tests/test_plugins.py::test_chain_runs_response_hooks_in_reverse"
+    ],
+    "PreconditionRequiredError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "PreparedRequest": [
+      "clients/python/tests/test_transport.py::test_normalize_base_url_accepts_and_normalizes"
+    ],
+    "ProtocolError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "RangeNotSatisfiableError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "RateLimitedError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "RawResponse": [
+      "clients/python/tests/test_transport.py::test_normalize_base_url_accepts_and_normalizes"
+    ],
+    "ReadOnlyGuardPlugin": [
+      "clients/python/tests/test_plugins.py::test_chain_runs_response_hooks_in_reverse"
+    ],
+    "RedactionPlugin": [
+      "clients/python/tests/test_plugins.py::test_chain_runs_response_hooks_in_reverse"
+    ],
+    "Resources": [
+      "clients/python/tests/test_resources.py::test_resources_container_exposes_every_namespace"
+    ],
+    "ResponseKind": [
+      "clients/python/tests/test_registry.py::test_default_registry_is_valid"
+    ],
+    "RetryDecision": [
+      "clients/python/tests/test_retry.py::test_decide_retries_transient_safe_requests"
+    ],
+    "RetryPolicy": [
+      "clients/python/tests/test_retry.py::test_decide_retries_transient_safe_requests"
+    ],
+    "Scope": [
+      "clients/python/tests/test_registry.py::test_default_registry_is_valid"
+    ],
+    "ServerError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "SyncExecutor": [
+      "clients/python/tests/test_executor.py::test_model_response_is_validated_and_returned"
+    ],
+    "SyncTransport": [
+      "clients/python/tests/test_transport.py::test_normalize_base_url_accepts_and_normalizes"
+    ],
+    "Timeout": [
+      "clients/python/tests/test_transport.py::test_normalize_base_url_accepts_and_normalizes"
+    ],
+    "TransportError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "UnsupportedMediaTypeError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "UrlGuardPlugin": [
+      "clients/python/tests/test_plugins.py::test_chain_runs_response_hooks_in_reverse"
+    ],
+    "ValidationFailedError": [
+      "clients/python/tests/test_errors.py::test_status_mapping"
+    ],
+    "__version__": [
+      "clients/python/tests/test_packaging.py::test_project_metadata"
+    ],
+    "aiter_all": [
+      "clients/python/tests/test_pagination.py::test_from_result_reads_a_page_envelope"
+    ],
+    "default_registry": [
+      "clients/python/tests/test_registry.py::test_default_registry_is_valid"
+    ],
+    "iter_all": [
+      "clients/python/tests/test_pagination.py::test_from_result_reads_a_page_envelope"
+    ],
+    "normalize_base_url": [
+      "clients/python/tests/test_transport.py::test_normalize_base_url_accepts_and_normalizes"
+    ]
+  },
+  "error_envelopes": {
+    "400:InvalidHost": [
+      "tests/test_api.py::test_canonical_error_envelope_contract_table"
+    ],
+    "401:auth_required": [
+      "tests/test_api.py::test_canonical_error_envelope_contract_table"
+    ],
+    "403:csrf_invalid": [
+      "tests/test_api.py::test_canonical_error_envelope_contract_table"
+    ],
+    "404:HTTPError": [
+      "tests/test_api.py::test_canonical_error_envelope_contract_table"
+    ],
+    "409:ConflictError": [
+      "tests/test_api.py::test_canonical_error_envelope_contract_table"
+    ],
+    "422:ValidationError": [
+      "tests/test_api.py::test_canonical_error_envelope_contract_table"
+    ]
+  },
+  "mcp_tools": {
+    "episodes_analyze": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "episodes_create": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "episodes_delete": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "episodes_get": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "episodes_ingest": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "episodes_list": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "episodes_move_to_season": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "episodes_set_source_kind": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "exports_episode": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "exports_show_pensieve": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_assign_face_cluster": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_auto_assign_faces": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_carryover_confirm": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_carryover_preview": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_derive_seats": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_enrol_face_exemplar": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_exclude_face_track": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_face_clusters": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_fit_auto_assign": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_matches": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_merge_clusters": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_merge_face_clusters": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_seed_proposals": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_split_cluster": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_split_face_cluster": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_suggest_matches": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "identity_upsert_match": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "jobs_cancel": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "jobs_enqueue": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "jobs_get": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "jobs_list": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "people_create": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "people_delete": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "people_enroll": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "people_get": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "people_list": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "people_list_voiceprints": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "people_set_seat": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "people_update": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "resources_archive": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "resources_list": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "resources_restore": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "resources_update": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "seasons_create": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "seasons_delete": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "seasons_list": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "seasons_rename": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "shows_create": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "shows_get": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "shows_list": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "shows_list_people": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "stats_episode": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "stats_season": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "stats_show": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "tracks_list": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "training_create_run": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "training_get_run": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "training_list_runs": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "transcript_get": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "turns_list": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "turns_list_unattributed": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "turns_override_speaker": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "turns_resolve_speakers": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ],
+    "turns_speaker_audit": [
+      "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
+    ]
+  },
+  "openapi_v1": {
+    "DELETE /api/v1/episodes/{episode_id}": [
+      "tests/test_episode_delete.py::test_delete_route_hard_deletes_and_aborts"
+    ],
+    "DELETE /api/v1/people/{person_id}": [
+      "tests/test_services.py::test_delete_person_cascades_matches_and_biometrics"
+    ],
+    "DELETE /api/v1/shows/{show_id}/seasons/{season_id}": [
+      "tests/test_seasons.py::test_delete_season_unseasons_episodes_but_keeps_them"
+    ],
+    "GET /api/v1/episodes/{episode_id}": [
+      "tests/test_api.py::test_person_and_episode_routes"
+    ],
+    "GET /api/v1/episodes/{episode_id}/face-clusters": [
+      "tests/test_face_clusters.py::test_face_clusters_group_assign_and_clear_separately"
+    ],
+    "GET /api/v1/episodes/{episode_id}/face-clusters/seed-proposals": [
+      "tests/test_face_auto_assign.py::test_api_enrol_fit_auto_assign_seats"
+    ],
+    "GET /api/v1/episodes/{episode_id}/matches": [
+      "tests/test_labels.py::test_overview_merges_turns_and_matches"
+    ],
+    "GET /api/v1/episodes/{episode_id}/matches/carryover-preview": [
+      "tests/test_carryover.py::test_carryover_api_routes"
+    ],
+    "GET /api/v1/episodes/{episode_id}/matches/suggestions": [
+      "tests/test_identity.py::test_suggestions_endpoint_returns_200_and_404"
+    ],
+    "GET /api/v1/episodes/{episode_id}/speaker-audit": [
+      "tests/test_speaker_audit.py::test_speaker_audit_endpoint_returns_stored_rows"
+    ],
+    "GET /api/v1/episodes/{episode_id}/stats": [
+      "tests/test_stats.py::test_episode_stats_person_overlap_and_coverage"
+    ],
+    "GET /api/v1/episodes/{episode_id}/tracks": [
+      "tests/test_api.py::test_person_and_episode_routes"
+    ],
+    "GET /api/v1/episodes/{episode_id}/transcript": [
+      "tests/test_speaker_resolution.py::test_resolution_endpoints_and_transcript_enrichment"
+    ],
+    "GET /api/v1/episodes/{episode_id}/turns": [
+      "tests/test_speaker_resolution.py::test_list_turns_carries_person_and_summary"
+    ],
+    "GET /api/v1/episodes/{episode_id}/unattributed-turns": [
+      "tests/test_speaker_resolution.py::test_resolution_precedence_and_unattributed"
+    ],
+    "GET /api/v1/jobs": [
+      "tests/test_jobs_api.py::test_list_filters"
+    ],
+    "GET /api/v1/jobs/{job_id}": [
+      "tests/test_jobs_api.py::test_missing_job_is_404"
+    ],
+    "GET /api/v1/people": [
+      "tests/test_api.py::test_person_and_episode_routes"
+    ],
+    "GET /api/v1/people/{person_id}": [
+      "tests/test_api.py::test_person_and_episode_routes"
+    ],
+    "GET /api/v1/people/{person_id}/voiceprints": [
+      "tests/test_api.py::test_person_and_episode_routes"
+    ],
+    "GET /api/v1/shows": [
+      "tests/test_api.py::test_show_routes"
+    ],
+    "GET /api/v1/shows/{show_id}": [
+      "tests/test_api.py::test_show_routes"
+    ],
+    "GET /api/v1/shows/{show_id}/episodes": [
+      "tests/test_api.py::test_person_and_episode_routes"
+    ],
+    "GET /api/v1/shows/{show_id}/people": [
+      "tests/test_show_detail_mics.py::test_show_detail_includes_person_mics"
+    ],
+    "GET /api/v1/shows/{show_id}/resources": [
+      "tests/test_api_resources.py::test_resource_list_filters_and_unknown_show"
+    ],
+    "GET /api/v1/shows/{show_id}/seasons": [
+      "tests/test_seasons.py::test_season_crud_counts_and_ordering"
+    ],
+    "GET /api/v1/shows/{show_id}/seasons/{season_id}/stats": [
+      "tests/test_stats.py::test_rollups_recompute_shares_and_pool"
+    ],
+    "GET /api/v1/shows/{show_id}/stats": [
+      "tests/test_stats.py::test_rollups_recompute_shares_and_pool"
+    ],
+    "GET /api/v1/training/runs": [
+      "tests/test_training_api.py::test_list_and_detail"
+    ],
+    "GET /api/v1/training/runs/{run_id}": [
+      "tests/test_training_api.py::test_list_and_detail"
+    ],
+    "PATCH /api/v1/episodes/{episode_id}/season": [
+      "tests/test_seasons.py::test_move_episode_between_seasons"
+    ],
+    "PATCH /api/v1/episodes/{episode_id}/sources/{source_id}/kind": [
+      "tests/test_source_kind.py::test_kind_endpoint"
+    ],
+    "PATCH /api/v1/people/{person_id}": [
+      "tests/test_api.py::test_person_and_episode_routes"
+    ],
+    "PATCH /api/v1/shows/{show_id}/resources/{resource_id}": [
+      "tests/test_api_resources.py::test_resource_lifecycle_over_http"
+    ],
+    "PATCH /api/v1/shows/{show_id}/seasons/{season_id}": [
+      "tests/test_seasons.py::test_season_crud_counts_and_ordering"
+    ],
+    "POST /api/v1/episodes/{episode_id}/analyze": [
+      "tests/test_jobs_api.py::test_jobs_analyze_episode_returns_root_and_dedupes"
+    ],
+    "POST /api/v1/episodes/{episode_id}/clusters/merge": [
+      "tests/test_services.py::test_merge_clusters_moves_turns_and_match"
+    ],
+    "POST /api/v1/episodes/{episode_id}/export": [
+      "tests/test_labels.py::test_match_api_status_codes_and_export_enqueue"
+    ],
+    "POST /api/v1/episodes/{episode_id}/face-clusters/auto-assign": [
+      "tests/test_face_auto_assign.py::test_api_enrol_fit_auto_assign_seats"
+    ],
+    "POST /api/v1/episodes/{episode_id}/face-clusters/auto-assign/fit": [
+      "tests/test_face_auto_assign.py::test_api_enrol_fit_auto_assign_seats"
+    ],
+    "POST /api/v1/episodes/{episode_id}/face-clusters/merge": [
+      "tests/test_face_clusters.py::test_face_cluster_merge_split_and_exclude"
+    ],
+    "POST /api/v1/episodes/{episode_id}/face-clusters/split": [
+      "tests/test_face_clusters.py::test_face_cluster_merge_split_and_exclude"
+    ],
+    "POST /api/v1/episodes/{episode_id}/face-clusters/{cluster_key}/assign": [
+      "tests/test_face_clusters.py::test_face_cluster_assign_requires_same_show_person"
+    ],
+    "POST /api/v1/episodes/{episode_id}/face-clusters/{cluster_key}/enrol": [
+      "tests/test_face_auto_assign.py::test_enrol_and_exclude_refresh_speaker_resolution"
+    ],
+    "POST /api/v1/episodes/{episode_id}/face-tracks/{track_id}/exclude": [
+      "tests/test_face_clusters.py::test_excluded_legacy_face_track_no_longer_clears"
+    ],
+    "POST /api/v1/episodes/{episode_id}/ingest": [
+      "tests/test_media_api.py::test_ingest_route_rejects_source_path_for_managed_episode"
+    ],
+    "POST /api/v1/episodes/{episode_id}/match": [
+      "tests/test_labels.py::test_upsert_confirm_unconfirm_and_clear"
+    ],
+    "POST /api/v1/episodes/{episode_id}/matches/carryover-confirm": [
+      "tests/test_carryover.py::test_carryover_api_routes"
+    ],
+    "POST /api/v1/episodes/{episode_id}/matches/{cluster}/split": [
+      "tests/test_services.py::test_split_rejects_foreign_turns_and_moves_nothing"
+    ],
+    "POST /api/v1/episodes/{episode_id}/seats/derive": [
+      "tests/test_face_auto_assign.py::test_derive_seats_median_and_builder_reads"
+    ],
+    "POST /api/v1/episodes/{episode_id}/speaker-resolution": [
+      "tests/test_speaker_resolution.py::test_resolution_endpoints_and_transcript_enrichment"
+    ],
+    "POST /api/v1/episodes/{episode_id}/turns/{turn_id}/speaker-override": [
+      "tests/test_speaker_resolution.py::test_manual_override_survives_reresolution"
+    ],
+    "POST /api/v1/jobs": [
+      "tests/test_jobs_api.py::test_enqueue_is_idempotent"
+    ],
+    "POST /api/v1/jobs/{job_id}/cancel": [
+      "tests/test_jobs_api.py::test_cancel_marks_and_aborts"
+    ],
+    "POST /api/v1/people": [
+      "tests/test_api.py::test_person_and_episode_routes"
+    ],
+    "POST /api/v1/people/{person_id}/enroll": [
+      "tests/test_labels.py::test_enroll_normalises_and_replaces_prior_episode_row"
+    ],
+    "POST /api/v1/shows": [
+      "tests/test_api.py::test_show_routes"
+    ],
+    "POST /api/v1/shows/{show_id}/episodes": [
+      "tests/test_seasons.py::test_episode_create_requires_a_season_of_the_show"
+    ],
+    "POST /api/v1/shows/{show_id}/export/pensieve": [
+      "tests/test_pensieve.py::test_api_enqueues_the_cpu_job"
+    ],
+    "POST /api/v1/shows/{show_id}/resources/{resource_id}/archive": [
+      "tests/test_api_resources.py::test_resource_lifecycle_over_http"
+    ],
+    "POST /api/v1/shows/{show_id}/resources/{resource_id}/restore": [
+      "tests/test_api_resources.py::test_resource_lifecycle_over_http"
+    ],
+    "POST /api/v1/shows/{show_id}/seasons": [
+      "tests/test_seasons.py::test_season_crud_counts_and_ordering"
+    ],
+    "POST /api/v1/training/runs": [
+      "tests/test_training_api.py::test_create_eval_run_returns_model_and_job"
+    ],
+    "PUT /api/v1/people/{person_id}/seats/{camera_key}": [
+      "tests/test_face_auto_assign.py::test_person_set_seat_upserts"
+    ]
+  }
+}

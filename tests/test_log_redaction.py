@@ -99,6 +99,7 @@ def _defined_names(path: Path) -> set[str]:
     return names
 
 
+@pytest.mark.slow
 def test_log_redaction_is_the_only_definition_site() -> None:
     owners: dict[str, set[str]] = {name: set() for name in OWNED_NAMES}
     for path in sorted(APP_ROOT.rglob("*.py")):

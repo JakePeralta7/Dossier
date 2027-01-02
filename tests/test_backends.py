@@ -40,6 +40,7 @@ LAZY_IMPORT_MODULES = (
     "case",
     ["backends", "asr", "labels", "pensieve-check-tool", "schema-only"],
 )
+@pytest.mark.slow
 def test_import_laziness_harness(case: str) -> None:
     """One subprocess harness for every import-laziness surface.
 
@@ -293,6 +294,7 @@ def test_yunet_landmarks_are_parsed_or_left_empty(
     assert detection.landmarks == expected
 
 
+@pytest.mark.slow
 def test_face_affine_maps_landmarks_onto_the_arcface_template() -> None:
     cv2 = pytest.importorskip("cv2")
     from app.media.crops import ARCFACE_TEMPLATE, _face_affine

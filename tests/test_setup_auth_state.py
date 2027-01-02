@@ -175,6 +175,7 @@ def test_model_download_progress_state_and_admission() -> None:
     progress.release()
 
 
+@pytest.mark.slow
 def test_router_source_has_no_lock_call_or_removed_globals() -> None:
     tree = ast.parse(SETUP_API_FILE.read_text(encoding="utf-8"))
     lock_calls = [

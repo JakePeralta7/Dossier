@@ -59,9 +59,21 @@ jobs:
       - name: Import contracts
         run: uv run lint-imports
       - name: Test
-        run: uv run pytest -q
+        run: uv run coverage run --branch --source=app -m pytest -q -m "not slow" --junitxml=pytest-report.xml
         env:
           DOSSIER_TEST_DATABASE_URL: postgresql+psycopg://dossier:ci-test-only-password@127.0.0.1:5432/dossier_test
+      - name: Runtime budget
+        run: uv run python tools/check_runtime_budget.py pytest-report.xml
+      - name: Diff coverage
+        run: uv run python tools/check_diff_coverage.py
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+      - name: Test-suite ratchets
+        run: uv run python tools/check_test_suite.py
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
       - name: OpenAPI freshness
         run: uv run python tools/export_openapi.py --check
       - name: Public API contract freshness

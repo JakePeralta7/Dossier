@@ -996,6 +996,7 @@ async def test_test_s3_draft_not_configured_and_unreadable_secret(
     )
 
 
+@pytest.mark.slow
 async def test_legacy_settings_get_endpoints_stay_compatible_with_shared_data(
     client: AsyncClient,
 ) -> None:

@@ -386,6 +386,7 @@ def _guarded_target(
         ),
     ],
 )
+@pytest.mark.slow
 def test_conftest_guard_normalizes_and_accepts_disposable_urls(
     url: str | None, expected: str
 ) -> None:
@@ -439,6 +440,7 @@ def test_conftest_guard_requires_exact_override_acknowledgement() -> None:
         ("not-a-postgres-url-super-secret-password", "is not a PostgreSQL URL"),
     ],
 )
+@pytest.mark.slow
 def test_conftest_guard_rejects_non_postgres_urls_without_echoing_credentials(
     url: str, message: str
 ) -> None:

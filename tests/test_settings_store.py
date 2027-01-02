@@ -457,6 +457,7 @@ async def test_oidc_persisted_config_is_live_and_fails_closed(
     assert "OIDC-SECRET-SENTINEL" not in unavailable.text
 
 
+@pytest.mark.slow
 async def test_first_request_lazy_legacy_import_and_s3_settings_endpoint(
     client: AsyncClient,
     uow: UnitOfWork,

@@ -485,6 +485,7 @@ async def _episode_with_sources(
     return episode, sources, store
 
 
+@pytest.mark.slow
 def test_analysis_tasks_are_registered_on_expected_queues() -> None:
     assert TASK_REGISTRY.get("detect_faces").queue == "cpu"
     # CPU-only backends (sherpa provider unset, ONNX CPUExecutionProvider):

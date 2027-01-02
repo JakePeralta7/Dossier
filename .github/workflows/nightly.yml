@@ -1,0 +1,85 @@
+name: Nightly suite health
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-suite-health-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  slow-lane:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+        env:
+          POSTGRES_USER: dossier
+          # Ephemeral CI-only credential; never use this value in a deployment.
+          POSTGRES_PASSWORD: ci-test-only-password
+          POSTGRES_DB: dossier_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Lockfile is current
+        run: uv lock --check
+      - name: Install (locked)
+        run: uv sync --frozen --extra dev
+      - name: Slow lane
+        run: uv run pytest -q -m slow
+        env:
+          DOSSIER_TEST_DATABASE_URL: postgresql+psycopg://dossier:ci-test-only-password@127.0.0.1:5432/dossier_test
+
+  mutation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+        env:
+          POSTGRES_USER: dossier
+          # Ephemeral CI-only credential; never use this value in a deployment.
+          POSTGRES_PASSWORD: ci-test-only-password
+          POSTGRES_DB: dossier_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Lockfile is current
+        run: uv lock --check
+      - name: Install (locked)
+        run: uv sync --frozen --extra dev
+      - name: Critical-module mutation floors
+        run: uv run python tools/mutation_probe.py --check
+        env:
+          DOSSIER_TEST_DATABASE_URL: postgresql+psycopg://dossier:ci-test-only-password@127.0.0.1:5432/dossier_test

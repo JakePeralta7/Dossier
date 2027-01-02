@@ -73,6 +73,8 @@ dev = [
   # selection/schema pruning and operation/security validation; exact pin
   # (zero core dependencies). Host bootstrap/policy stays in `tools/`.
   "quoin-devtools==0.1.0",
+  # ADR 0023 diff-coverage ratchet (tools/check_diff_coverage.py).
+  "coverage>=7.18.1,<8",
 ]
 worker = [
   "opencv-python-headless>=4.10,<5",
@@ -128,6 +130,12 @@ include = ["app*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# ADR 0023 slow lane: the PR pytest run excludes `pytest.mark.slow` tests; CI
+# and local verification run `uv run pytest -q -m slow` separately.
+addopts = ["-m", "not slow"]
+markers = [
+  "slow: long-running test moved to the ADR 0023 slow lane",
+]
 # Fail (and print the full traceback + summary) instead of letting one stalled
 # test consume the CI job's 30-minute budget. The method is left at the
 # platform default: "signal" (SIGALRM) where it exists - Linux CI, which
@@ -139,6 +147,13 @@ timeout = 120
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
+
+[tool.coverage.run]
+branch = true
+source = ["app"]
+
+[tool.coverage.report]
+show_missing = true
 
 [tool.ruff]
 target-version = "py314"

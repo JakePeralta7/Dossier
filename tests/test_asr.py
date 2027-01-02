@@ -58,6 +58,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # ------------------------------------------------------------------ srt
 
 
+@pytest.mark.slow
 def test_split_text_respects_the_cap_and_prefers_sentence_ends() -> None:
     text = "Hello world. This is a longer sentence, with a clause, and more words."
 

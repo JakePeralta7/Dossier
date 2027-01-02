@@ -1,0 +1,221 @@
+{
+  "schema_version": 1,
+  "adr": "docs/decisions/0023-test-suite-right-sizing.md",
+  "baseline": {
+    "commit": "ed3f79b",
+    "date": "2027-01-02",
+    "measurement_note": "Measured in four parallel test-file chunks on isolated *_test databases during severe shared-host CPU contention; JUnit suite wall-time sum is conserved/explicitly contended, while total user CPU was 273.9s. Base-commit cases exclude the 12 uncommitted ratchet tests added in this change.",
+    "backend_full_suite_junit_wall_seconds_sum_contended": 4044.97,
+    "backend_full_suite_user_cpu_seconds": 273.9,
+    "backend_full_suite_tests": 2858,
+    "backend_full_suite_passed": 2673,
+    "backend_full_suite_skipped": 185,
+    "backend_full_suite_failed_base": 0,
+    "slowest_tests": [
+      {
+        "test": "tests/test_migrations.py::test_show_resource_schema",
+        "junit_seconds": 232.75
+      },
+      {
+        "test": "tests/test_migrations.py::test_head_tables_extensions_vectors_and_uuid",
+        "junit_seconds": 82.88
+      },
+      {
+        "test": "tests/test_migrations.py::test_transcript_pointer_columns_on_a_populated_database",
+        "junit_seconds": 68.79
+      },
+      {
+        "test": "tests/test_migrations.py::test_face_track_provenance_shape_0016",
+        "junit_seconds": 68.35
+      },
+      {
+        "test": "tests/test_backends.py::test_face_affine_maps_landmarks_onto_the_arcface_template",
+        "junit_seconds": 52.75
+      },
+      {
+        "test": "tests/test_settings_store.py::test_first_request_lazy_legacy_import_and_s3_settings_endpoint",
+        "junit_seconds": 94.78
+      },
+      {
+        "test": "tests/test_setup_auth_state.py::test_router_source_has_no_lock_call_or_removed_globals",
+        "junit_seconds": 189.9
+      },
+      {
+        "test": "tests/test_asr.py::test_split_text_respects_the_cap_and_prefers_sentence_ends",
+        "junit_seconds": 116.4
+      }
+    ]
+  },
+  "ratchets": {
+    "backend_pr_runtime_budget_seconds": 900,
+    "slow_lane_threshold_seconds": 4.0,
+    "per_test_wall_cap_seconds": 60.0,
+    "diff_coverage_min_percent": 80,
+    "soft_test_count_ceiling": 3200,
+    "new_test_justification_required": true,
+    "flake_budget": "zero new flaky tests; quarantine requires owner, reason and expiry"
+  },
+  "slow_lane": {
+    "marker": "slow",
+    "command": "uv run pytest -q -m slow",
+    "tests": [
+      "tests/test_migrations.py::test_show_resource_schema",
+      "tests/test_migrations.py::test_head_tables_extensions_vectors_and_uuid",
+      "tests/test_migrations.py::test_transcript_pointer_columns_on_a_populated_database",
+      "tests/test_migrations.py::test_face_track_provenance_shape_0016",
+      "tests/test_migrations.py::test_edit_project_schema_0013",
+      "tests/test_backends.py::test_face_affine_maps_landmarks_onto_the_arcface_template",
+      "tests/test_backends.py::test_import_laziness_harness",
+      "tests/test_settings_store.py::test_first_request_lazy_legacy_import_and_s3_settings_endpoint",
+      "tests/test_settings_api.py::test_legacy_settings_get_endpoints_stay_compatible_with_shared_data",
+      "tests/test_tracks.py::test_analysis_tasks_are_registered_on_expected_queues",
+      "tests/test_setup_auth_state.py::test_router_source_has_no_lock_call_or_removed_globals",
+      "tests/test_asr.py::test_split_text_respects_the_cap_and_prefers_sentence_ends",
+      "tests/test_log_redaction.py::test_log_redaction_is_the_only_definition_site",
+      "tests/test_quoin_devtools_adoption.py::test_conftest_guard_normalizes_and_accepts_disposable_urls",
+      "tests/test_quoin_devtools_adoption.py::test_conftest_guard_rejects_non_postgres_urls_without_echoing_credentials"
+    ]
+  },
+  "mutation_policy": "sampled-ast-operators-v1",
+  "mutation_floors": {
+    "app/core/oidc.py": {
+      "floor_percent": 65,
+      "measured_percent": 75.0,
+      "sample_mutants": 4,
+      "test_targets": [
+        "tests/test_oidc.py",
+        "tests/test_oidc_conformance.py"
+      ]
+    },
+    "app/core/auth_tokens.py": {
+      "floor_percent": 90,
+      "measured_percent": 100.0,
+      "sample_mutants": 4,
+      "test_targets": [
+        "tests/test_auth_tokens.py::test_generated_tokens_are_prefixed_unique_and_high_entropy",
+        "tests/test_auth_tokens.py::test_hashing_is_stable_hex_sha256_and_never_the_token",
+        "tests/test_auth_tokens.py::test_bearer_parsing_is_scheme_case_insensitive_and_rejects_others",
+        "tests/test_auth_tokens.py::test_scope_normalization_defaults_and_write_implies_read",
+        "tests/test_auth_tokens.py::test_scope_enforcement_reads_for_safe_methods_writes_for_unsafe",
+        "tests/test_auth_tokens.py::test_expiry_defaults_to_ninety_days_and_caps_at_one_year",
+        "tests/test_auth_tokens.py::test_rotation_reminder_is_advisory",
+        "tests/test_auth_tokens.py::test_forbidden_paths",
+        "tests/test_auth_tokens.py::test_editor_capability_family_is_precise",
+        "tests/test_auth_tokens.py::test_business_and_probe_paths_stay_token_callable",
+        "tests/test_auth_tokens.py::test_csrf_never_exempt_paths"
+      ]
+    },
+    "app/core/settings_crypto.py": {
+      "floor_percent": 40,
+      "measured_percent": 50.0,
+      "sample_mutants": 4,
+      "test_targets": [
+        "tests/test_config.py::test_secret_crypto_round_trip_and_missing_key_fail_closed"
+      ]
+    },
+    "app/services/face_clusters.py": {
+      "floor_percent": 90,
+      "measured_percent": 100.0,
+      "sample_mutants": 4,
+      "test_targets": [
+        "tests/test_face_clusters.py::test_identical_embeddings_merge_across_sources",
+        "tests/test_face_clusters.py::test_same_source_shared_frame_never_merges_even_when_identical",
+        "tests/test_face_clusters.py::test_margin_rule_blocks_an_ambiguous_best_pair",
+        "tests/test_face_clusters.py::test_three_cameras_of_one_person_merge_despite_tighter_pairs",
+        "tests/test_face_clusters.py::test_operator_chunklet_merges_and_label_separation_blocks",
+        "tests/test_face_clusters.py::test_operator_chunklet_conflict_is_surfaced_not_merged",
+        "tests/test_face_clusters.py::test_min_pair_guard_blocks_average_only_merge",
+        "tests/test_face_clusters.py::test_compute_face_clusters_empty_single_and_unscoreable",
+        "tests/test_face_clusters.py::test_cannot_link_rules_and_legacy_hull_fallback",
+        "tests/test_face_clusters.py::test_pair_scores_and_unit_vector_edges",
+        "tests/test_face_clusters.py::test_compute_face_clusters_is_order_independent"
+      ]
+    }
+  },
+  "invariants": [
+    {
+      "id": "auth_cookie_and_csrf_primitives",
+      "property": "Auth cookie writes use the shared attribute helper; CSRF comparison stays constant-time.",
+      "layer": "contract",
+      "test": "tests/test_auth_conformance.py::test_csrf_header_check_stays_constant_time"
+    },
+    {
+      "id": "oidc_issuer_alg_jwks_fail_closed",
+      "property": "OIDC pins issuer, algorithm allowlist and JWKS selection; invalid tokens fail closed.",
+      "layer": "contract",
+      "test": "tests/test_oidc_conformance.py::test_jwks_fetch_and_key_selection_fail_closed"
+    },
+    {
+      "id": "oidc_role_and_group_gate",
+      "property": "The optional OIDC gate protects API routes and fails closed when misconfigured; groups come from the id_token only.",
+      "layer": "api",
+      "test": "tests/test_auth_oidc.py::test_enabled_gate_protects_api_and_allows_public_paths"
+    },
+    {
+      "id": "session_token_hashed_at_rest",
+      "property": "Raw session tokens are never stored; only hashes are persisted.",
+      "layer": "integration",
+      "test": "tests/test_auth_service.py::test_raw_session_token_is_never_stored"
+    },
+    {
+      "id": "api_token_hash_only_and_scoped",
+      "property": "API tokens are stored as hashes, returned once, and scoped/forbidden-path policy is enforced.",
+      "layer": "api",
+      "test": "tests/test_api_auth_tokens.py::test_token_cannot_reach_management_settings_or_oidc"
+    },
+    {
+      "id": "settings_secret_write_only_encryption",
+      "property": "Persisted settings secrets are encrypted at rest, write-only in responses and fail closed without a key.",
+      "layer": "api",
+      "test": "tests/test_settings_api.py::test_secret_set_keep_replace_clear_encryption_and_no_leaks"
+    },
+    {
+      "id": "log_and_error_redaction",
+      "property": "Credential shapes are redacted from logs and error text without leaking secrets.",
+      "layer": "unit",
+      "test": "tests/test_log_redaction.py::test_formatter_redacts_credential_shapes"
+    },
+    {
+      "id": "migration_round_trip",
+      "property": "Alembic downgrades to base and re-upgrades head cleanly with a single head.",
+      "layer": "integration",
+      "test": "tests/test_migrations.py::test_downgrade_to_base_removes_tables_and_reupgrades"
+    },
+    {
+      "id": "backup_restore_round_trip",
+      "property": "Backup/restore drill verifies schema/data/bucket restoration and fails closed; CI runs the real round trip.",
+      "layer": "integration",
+      "test": "tests/test_backup_restore_drill.py::test_snapshot_comparison_detects_schema_data_and_alembic_drift"
+    },
+    {
+      "id": "export_atomic_and_clearance_gate",
+      "property": "Label exports are atomic, require full clearance/consent, and a failed write keeps the previous set.",
+      "layer": "integration",
+      "test": "tests/test_labels.py::test_export_failure_mid_write_keeps_the_previous_set"
+    },
+    {
+      "id": "pensieve_export_manifest_and_atomicity",
+      "property": "Pensieve exports publish atomically with per-file digests and verified seed integrity.",
+      "layer": "integration",
+      "test": "tests/test_pensieve.py::test_failed_export_keeps_the_previous_tree"
+    },
+    {
+      "id": "face_cluster_constraints_and_determinism",
+      "property": "Face clustering respects cannot-links/operator constraints and is order-independent.",
+      "layer": "unit",
+      "test": "tests/test_face_clusters.py::test_compute_face_clusters_is_order_independent"
+    },
+    {
+      "id": "identity_writes_serialized",
+      "property": "Identity writes serialize per episode and conflicting writes return 409 without silent loss.",
+      "layer": "integration",
+      "test": "tests/test_match_write.py::test_conflict_on_retryable_maps_retryable_sqlstate_to_conflict"
+    },
+    {
+      "id": "critical_real_e2e_journey",
+      "property": "The real-backend critical journey stays unmocked and the CI job runs it against real Postgres.",
+      "layer": "e2e",
+      "test": "tests/test_ci_integrity.py::test_real_e2e_spec_is_unmocked_and_uses_no_fixed_sleeps"
+    }
+  ]
+}

@@ -78,6 +78,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- ADR 0023 test-suite health baseline and ratchets (`docs/test-suite-health.md`,
+  `tests/suite_health.json`, `tests/quarantine.json`,
+  `tests/contract_surface.json`): measured runtime/slowest tests, slow lane
+  with `pytest.mark.slow`, owner+expiry quarantine validation, 80% changed-line
+  diff coverage, sampled critical-module mutation floors, invariants register,
+  public-surface-to-test map (OpenAPI v1, MCP tools, error envelopes, client
+  exports) and diff-added new-test justification gate. CI enforces the PR-lane
+  runtime budget, diff coverage, contract/invariant/quarantine registers and
+  new-test gate; the nightly workflow runs the slow lane and critical-module
+  mutation floors. Adds dev-only `coverage>=7.18.1,<8`.
+
 - Automated backup/restore round-trip drill: `tools/backup_restore/run_drill.py`
   runs real `pg_dump -Fc`/`pg_restore --clean --if-exists`, config-directory copy
   and S3-compatible bucket object backup/restore against disposable services,

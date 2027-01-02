@@ -8,6 +8,7 @@ and conventions. Longer documentation lives here, organized by topic:
 |---|---|
 | [architecture.md](architecture.md) | System design, layers, registries, database, queue, frontend, decision records |
 | [development.md](development.md) | Deliberate exceptions, toolchain deviations, local verification notes |
+| [test-suite-health.md](test-suite-health.md) | ADR 0023 test-suite baseline, ratchets, invariants and contract-surface map |
 | [infra.md](infra.md) | Compose topology, deployment entrypoint, configuration, hardening, backup/restore |
 | [authentication.md](authentication.md) | Optional OIDC gate, API tokens and the public `/api/v1` contract |
 | [storage.md](storage.md) | S3 object-store layout, settings store, workspaces, exports, GC and cutover |

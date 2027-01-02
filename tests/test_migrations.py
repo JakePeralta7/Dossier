@@ -7,6 +7,7 @@ Runs against a dedicated ``dossier_test_migrations`` database so the shared
 from __future__ import annotations
 
 import psycopg
+import pytest
 from alembic import command
 from quoin_devtools.testing import quote_identifier
 from sqlalchemy import create_engine, text
@@ -86,6 +87,7 @@ def _fresh_head():
     return config, create_engine(url, poolclass=NullPool), url
 
 
+@pytest.mark.slow
 def test_head_tables_extensions_vectors_and_uuid() -> None:
     _config, engine, _url = _fresh_head()
     try:
@@ -251,6 +253,7 @@ def test_job_params_shape_0012() -> None:
         engine.dispose()
 
 
+@pytest.mark.slow
 def test_edit_project_schema_0013() -> None:
     _config, engine, _url = _fresh_head()
     try:
@@ -373,6 +376,7 @@ def test_transcript_pointer_shape_0014() -> None:
         engine.dispose()
 
 
+@pytest.mark.slow
 def test_show_resource_schema() -> None:
     _config, engine, _url = _fresh_head()
     try:
@@ -432,6 +436,7 @@ def test_show_resource_schema() -> None:
         engine.dispose()
 
 
+@pytest.mark.slow
 def test_face_track_provenance_shape_0016() -> None:
     _config, engine, _url = _fresh_head()
     try:
@@ -877,6 +882,7 @@ def test_downgrade_to_base_removes_tables_and_reupgrades() -> None:
     command.check(config)
 
 
+@pytest.mark.slow
 def test_transcript_pointer_columns_on_a_populated_database() -> None:
     """0014 upgrade defaults existing episode rows; downgrade drops cleanly."""
 

@@ -25,7 +25,7 @@ Backend (dev deps are the `dev` extra in `pyproject.toml`):
 ```bash
 uv sync --extra dev
 uv run python -m app                 # or: uv run uvicorn app.main:app --reload --port 8000
-uv run pytest -q                     # needs Postgres, see Verification
+uv run pytest -q -m "not slow"       # needs Postgres, see Verification and docs/test-suite-health.md
 ```
 
 Frontend (from `web/`, pnpm; full commands in `web/AGENTS.md`): `pnpm install --frozen-lockfile`; dev/build/typecheck/lint/test via `pnpm run <script>`.
@@ -44,6 +44,13 @@ uv run lint-imports
 uv run python tools/export_openapi.py --check
 uv run python tools/export_public_api.py --check
 uv run python tools/export_openapi.py --check-types
+# ADR 0023 suite-health ratchets (docs/test-suite-health.md; PR lane excludes
+# pytest.mark.slow; the slow lane runs separately in CI's nightly workflow):
+uv run coverage run --branch --source=app -m pytest -q -m "not slow" --junitxml=pytest-report.xml
+uv run python tools/check_runtime_budget.py pytest-report.xml
+uv run python tools/check_diff_coverage.py
+uv run python tools/check_test_suite.py
+uv run pytest -q -m slow
 # OpenAPI breaking-change gate (digest-pinned image as in CI):
 git show origin/main:web/src/api/openapi.json > base-openapi.json
 docker run --rm -v "$PWD:/work" -w /work tufin/oasdiff:v1.45.0@sha256:735f2507ec8d680b28d4d156b1d6597165b7100bbad077c01e3c2bc8f39c4831 breaking --fail-on WARN base-openapi.json web/src/api/openapi.json
