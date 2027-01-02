@@ -78,7 +78,7 @@ import {
   setUnauthorizedHandler,
   subscribeUnauthorized,
 } from "./unauthorized";
-import { uploadForm } from "./upload";
+import { setUploadCsrfRefreshHandler, uploadForm } from "./upload";
 
 export {
   ApiError,
@@ -93,6 +93,7 @@ export {
 };
 export function setCsrfRefreshHandler(handler: (() => Promise<string | null>) | null): void {
   csrfRefreshHandler = handler;
+  setUploadCsrfRefreshHandler(handler ?? defaultCsrfRefresh);
 }
 
 /** Per-request fetch timeout: no central-client call may hang past this (estate default, cf. gateway/Dispatch). */
@@ -213,6 +214,7 @@ async function defaultCsrfRefresh(): Promise<string | null> {
 const csrfRetryHook = csrfRetry({
   getToken: async () => (csrfRefreshHandler ?? defaultCsrfRefresh)(),
 });
+setUploadCsrfRefreshHandler(defaultCsrfRefresh);
 
 export async function request<T>(path: ApiPath<paths>, init: ClientRequestInit = {}): Promise<T> {
   const { timeout = API_FETCH_TIMEOUT_MS, signal, skipCsrfRetry = false, ...rest } = init;

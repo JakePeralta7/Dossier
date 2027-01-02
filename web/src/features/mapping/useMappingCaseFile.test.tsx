@@ -167,4 +167,83 @@ describe("useMappingCaseFile", () => {
 
     await waitFor(() => expect(refetchQueries).toHaveBeenCalled());
   });
+
+  it("throws when a required core refetch fails so stale data is not reconciled as success", async () => {
+    serveReviewApi({
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [turnA],
+    });
+    const { result } = renderCaseFile();
+    await waitForCase(result);
+
+    server.use(http.get("/api/episodes/:id/matches", () => HttpResponse.error()));
+
+    let loadError: unknown;
+    await act(async () => {
+      try {
+        await result.current.load({ preserveDrafts: true, quiet: true });
+      } catch (error) {
+        loadError = error;
+      }
+    });
+
+    expect(loadError).toBeTruthy();
+    // Existing case-file state remains; no stale-success reconciliation.
+    expect(result.current.selectedCluster).toBe("SPEAKER_00");
+    expect(result.current.rows[0]?.cluster).toBe("SPEAKER_00");
+  });
+
+  it("ignores an older overlapping load so it cannot reconcile stale data", async () => {
+    serveReviewApi({
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [turnA],
+    });
+    const { result } = renderCaseFile();
+    await waitForCase(result);
+
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let calls = 0;
+    server.use(
+      http.get("/api/episodes/:id/matches", async () => {
+        calls += 1;
+        if (calls === 1) {
+          await firstGate;
+          return HttpResponse.json([
+            makeMatch({
+              cluster: "SPEAKER_00",
+              person_id: "00000000-0000-0000-0000-0000000000aa",
+              turn_count: 1,
+              duration_s: 10,
+            }),
+          ]);
+        }
+        return HttpResponse.json([
+          makeMatch({
+            cluster: "SPEAKER_00",
+            person_id: "00000000-0000-0000-0000-0000000000bb",
+            turn_count: 1,
+            duration_s: 10,
+          }),
+        ]);
+      }),
+    );
+
+    let firstLoad!: Promise<unknown>;
+    await act(async () => {
+      firstLoad = result.current.load({ preserveDrafts: true, quiet: true });
+    });
+    let secondLoad!: Promise<unknown>;
+    await act(async () => {
+      secondLoad = result.current.load({ preserveDrafts: true, quiet: true });
+    });
+    releaseFirst();
+    await act(async () => {
+      await Promise.allSettled([firstLoad, secondLoad]);
+    });
+
+    expect(result.current.rows[0]?.person_id).toBe("00000000-0000-0000-0000-0000000000bb");
+  });
 });

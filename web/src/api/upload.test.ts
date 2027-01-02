@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { installMockXhr } from "../test/resources-api";
 import { setCsrfToken } from "./csrf";
-import { uploadForm } from "./upload";
+import { setUploadCsrfRefreshHandler, uploadForm } from "./upload";
 
 afterEach(() => {
+  setUploadCsrfRefreshHandler(null);
   vi.unstubAllGlobals();
 });
 
@@ -81,5 +82,119 @@ describe("uploadForm", () => {
     controller.abort();
 
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("retries once after a CSRF 403 by refreshing the token", async () => {
+    const xhr = installMockXhr();
+    setCsrfToken("stale");
+    const refresh = vi.fn(async () => {
+      setCsrfToken("fresh");
+      return "fresh";
+    });
+    setUploadCsrfRefreshHandler(refresh);
+
+    const pending = uploadForm<{ id: string }>({ path: "/api/shows", form: new FormData() });
+
+    expect(xhr.records).toHaveLength(1);
+    expect(xhr.records[0].headers["X-CSRF-Token"]).toBe("stale");
+    xhr.records[0].respond(403, { code: "csrf_invalid", detail: "CSRF token invalid" });
+
+    await vi.waitFor(() => expect(xhr.records).toHaveLength(2));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(xhr.records[1].headers["X-CSRF-Token"]).toBe("fresh");
+
+    xhr.records[1].respond(201, { id: "abc" });
+    await expect(pending).resolves.toEqual({ id: "abc" });
+  });
+
+  it("surfaces the second CSRF failure without retrying again", async () => {
+    const xhr = installMockXhr();
+    setCsrfToken("stale");
+    const refresh = vi.fn(async () => {
+      setCsrfToken("fresh");
+      return "fresh";
+    });
+    setUploadCsrfRefreshHandler(refresh);
+
+    const pending = uploadForm({ path: "/api/shows", form: new FormData() });
+    const observed = pending.catch((error: unknown) => error);
+    xhr.records[0].respond(403, { code: "csrf_invalid", detail: "CSRF token invalid" });
+
+    await vi.waitFor(() => expect(xhr.records).toHaveLength(2));
+    xhr.records[1].respond(403, { code: "csrf_invalid", detail: "CSRF token invalid" });
+
+    const error = await observed;
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(xhr.records).toHaveLength(2);
+    expect(error).toMatchObject({ status: 403, code: "csrf_invalid" });
+  });
+
+  it("does not retry a non-CSRF 403", async () => {
+    const xhr = installMockXhr();
+    setCsrfToken("token");
+    const refresh = vi.fn(async () => "fresh");
+    setUploadCsrfRefreshHandler(refresh);
+
+    const pending = uploadForm({ path: "/api/shows", form: new FormData() });
+    xhr.records[0].respond(403, { code: "forbidden", detail: "Nope" });
+
+    await expect(pending).rejects.toMatchObject({ status: 403, code: "forbidden" });
+    expect(refresh).not.toHaveBeenCalled();
+    expect(xhr.records).toHaveLength(1);
+  });
+
+  it("surfaces the original CSRF error when refresh fails", async () => {
+    const xhr = installMockXhr();
+    setCsrfToken("stale");
+    setUploadCsrfRefreshHandler(async () => {
+      throw new Error("probe failed");
+    });
+
+    const pending = uploadForm({ path: "/api/shows", form: new FormData() });
+    xhr.records[0].respond(403, { code: "csrf_invalid", detail: "CSRF token invalid" });
+
+    await expect(pending).rejects.toMatchObject({ status: 403, code: "csrf_invalid" });
+    expect(xhr.records).toHaveLength(1);
+  });
+
+  it("surfaces the original CSRF error when refresh returns no token", async () => {
+    const xhr = installMockXhr();
+    setCsrfToken("stale");
+    setUploadCsrfRefreshHandler(async () => null);
+
+    const pending = uploadForm({ path: "/api/shows", form: new FormData() });
+    xhr.records[0].respond(403, { code: "csrf_invalid", detail: "CSRF token invalid" });
+
+    await expect(pending).rejects.toMatchObject({ status: 403, code: "csrf_invalid" });
+    expect(xhr.records).toHaveLength(1);
+  });
+
+  it("rejects with AbortError when aborted while refreshing CSRF", async () => {
+    const xhr = installMockXhr();
+    const controller = new AbortController();
+    setCsrfToken("stale");
+    let resolveRefresh!: (value: string | null) => void;
+    setUploadCsrfRefreshHandler(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+
+    const pending = uploadForm({
+      path: "/api/shows",
+      form: new FormData(),
+      signal: controller.signal,
+    });
+    const observed = pending.catch((error: unknown) => error);
+    xhr.records[0].respond(403, { code: "csrf_invalid", detail: "CSRF token invalid" });
+
+    await vi.waitFor(() => expect(xhr.records).toHaveLength(1));
+    controller.abort();
+    resolveRefresh("fresh");
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(await observed).toMatchObject({ name: "AbortError" });
+    expect(xhr.records).toHaveLength(1);
   });
 });

@@ -205,6 +205,7 @@ export function useMappingCaseFile(id: string, completedJobs: string): MappingCa
   const prevRowsRef = useRef<MatchOverview[]>([]);
   const prevFaceTracksRef = useRef<Map<string, string[]>>(new Map());
   const loadInFlightRef = useRef(false);
+  const loadTokenRef = useRef(0);
   const currentIdRef = useRef(id);
   currentIdRef.current = id;
   const advisorySettled =
@@ -335,6 +336,7 @@ export function useMappingCaseFile(id: string, completedJobs: string): MappingCa
   const load = async (options: LoadOptions = {}): Promise<Subject[] | undefined> => {
     if (!id) return undefined;
     const requestedId = id;
+    const token = ++loadTokenRef.current;
     loadInFlightRef.current = true;
     const cachedFace = queryClient.getQueryData<FaceClusters>(QUERY_KEYS.episodes.faceClusters(id));
     prevFaceTracksRef.current = new Map(
@@ -356,16 +358,33 @@ export function useMappingCaseFile(id: string, completedJobs: string): MappingCa
     if (showId) {
       keys.push(QUERY_KEYS.shows.detail(showId), QUERY_KEYS.people.list(showId));
     }
+    const requiredKeys: Array<readonly unknown[]> = [
+      QUERY_KEYS.episodes.detail(id),
+      QUERY_KEYS.episodes.matches(id),
+      QUERY_KEYS.episodes.trackPage(id),
+      QUERY_KEYS.episodes.turns(id),
+      QUERY_KEYS.episodes.faceClusters(id),
+    ];
+    if (showId) {
+      requiredKeys.push(QUERY_KEYS.shows.detail(showId), QUERY_KEYS.people.list(showId));
+    }
     try {
       await Promise.all(
         keys.map((queryKey) => queryClient.refetchQueries({ queryKey, exact: true })),
       );
+      // Navigating A->B while this load was in flight: the newer episode's
+      // queries own the page now; applying would resurrect A's reconciliation.
+      if (currentIdRef.current !== requestedId || loadTokenRef.current !== token) return undefined;
+      for (const queryKey of requiredKeys) {
+        const state = queryClient.getQueryState(queryKey);
+        if (state?.status === "error") {
+          throw state.error ?? new Error("Case file refresh failed.");
+        }
+      }
     } finally {
-      loadInFlightRef.current = false;
+      if (loadTokenRef.current === token) loadInFlightRef.current = false;
     }
-    // Navigating A->B while this load was in flight: the newer episode's
-    // queries own the page now; applying would resurrect A's reconciliation.
-    if (currentIdRef.current !== requestedId) return undefined;
+    if (currentIdRef.current !== requestedId || loadTokenRef.current !== token) return undefined;
     const applied = applyReconciliation(options);
     // Sync the signature so the mount effect does not re-apply this load.
     prevCoreSigRef.current = keys

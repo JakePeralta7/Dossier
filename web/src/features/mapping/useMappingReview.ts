@@ -282,18 +282,26 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
 
   const handleMerged = async (intoCluster: string) => {
     setMergeOpen(false);
-    await load({ preserveDrafts: true, quiet: true });
-    setSelectedFaceKey(null);
-    setSelectedCluster(intoCluster);
+    try {
+      await load({ preserveDrafts: true, quiet: true });
+      setSelectedFaceKey(null);
+      setSelectedCluster(intoCluster);
+    } catch (err) {
+      announce(`Merge refresh failed: ${errorText(err, "Could not refresh the case file.")}`);
+    }
   };
 
   const handleSplit = async (newCluster: string) => {
     setSplitOpen(false);
-    const nextSubjects = await load({ preserveDrafts: true, quiet: true });
-    setSelectedFaceKey(null);
-    setSelectedCluster(newCluster);
-    const newSubject = nextSubjects?.find((subject) => subject.cluster === newCluster);
-    announce(newSubject ? `Subject split into ${newSubject.code}.` : "Subject split.");
+    try {
+      const nextSubjects = await load({ preserveDrafts: true, quiet: true });
+      setSelectedFaceKey(null);
+      setSelectedCluster(newCluster);
+      const newSubject = nextSubjects?.find((subject) => subject.cluster === newCluster);
+      announce(newSubject ? `Subject split into ${newSubject.code}.` : "Subject split.");
+    } catch (err) {
+      announce(`Split refresh failed: ${errorText(err, "Could not refresh the case file.")}`);
+    }
   };
 
   // --- Face-cluster writes (person assignment attaches separately) ---
@@ -305,6 +313,8 @@ export function useMappingReview({ id, caseFile, jobs, refreshJobs }: MappingRev
     try {
       await load({ preserveDrafts: true, quiet: true, faceKeyAfter: newKey });
       announce(message);
+    } catch (err) {
+      announce(`Refresh failed: ${errorText(err, "Could not refresh the case file.")}`);
     } finally {
       setSavingFace(false);
     }
