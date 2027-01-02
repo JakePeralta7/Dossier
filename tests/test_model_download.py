@@ -59,7 +59,9 @@ async def test_download_upload_round_trip_with_sidecar_and_progress(
 
     downloads: list[str] = []
 
-    def fake_download(url: str, destination: Path, *, timeout_s: float) -> Path:
+    def fake_download(
+        url: str, destination: Path, *, timeout_s: float, max_bytes: int | None = None
+    ) -> Path:
         downloads.append(url)
         destination.write_bytes(b"plain-bytes")
         return destination
@@ -95,7 +97,9 @@ async def test_second_run_skips_download_and_upload_on_head_size(
 
     downloads: list[str] = []
 
-    def fake_download(url: str, destination: Path, *, timeout_s: float) -> Path:
+    def fake_download(
+        url: str, destination: Path, *, timeout_s: float, max_bytes: int | None = None
+    ) -> Path:
         downloads.append(url)
         destination.write_bytes(b"plain-bytes")
         return destination
@@ -115,6 +119,44 @@ async def test_second_run_skips_download_and_upload_on_head_size(
     assert second.skipped_existing == 1
 
 
+async def test_same_size_wrong_remote_object_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FakeObjectStore()
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(parents=True)
+    data = b"correct-bytes!"
+    (models_dir / "plain.bin").write_bytes(data)
+    # Same size, different content: HEAD size matches but digest must not.
+    store.put("models/plain.bin", b"XXXXXXX-bytes!")
+    artifact = _artifact("Plain file", "plain.bin", data)
+
+    result = await download_and_upload_models(store, models_dir, artifacts=(artifact,))
+
+    assert result.present == 1
+    assert result.uploaded == 1
+    assert result.skipped_existing == 0
+    assert store.objects["models/plain.bin"] == data
+
+
+async def test_same_size_unverifiable_remote_object_is_replaced(tmp_path: Path) -> None:
+    store = FakeObjectStore()
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(parents=True)
+    data = b"correct-bytes!"
+    (models_dir / "plain.bin").write_bytes(data)
+    store.put("models/plain.bin", data)
+    store.fail_get_keys.add("models/plain.bin")
+    artifact = _artifact("Plain file", "plain.bin", data)
+
+    result = await download_and_upload_models(store, models_dir, artifacts=(artifact,))
+
+    assert result.present == 1
+    assert result.uploaded == 1
+    assert result.skipped_existing == 0
+    assert store.objects["models/plain.bin"] == data
+
+
 async def test_invalid_local_url_artifact_is_redownloaded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -124,7 +166,9 @@ async def test_invalid_local_url_artifact_is_redownloaded(
     (models_dir / "plain.bin").write_bytes(b"wrong-bytes")
     artifact = _artifact("Plain file", "plain.bin", b"right-bytes")
 
-    def fake_download(url: str, destination: Path, *, timeout_s: float) -> Path:
+    def fake_download(
+        url: str, destination: Path, *, timeout_s: float, max_bytes: int | None = None
+    ) -> Path:
         destination.write_bytes(b"right-bytes")
         return destination
 
@@ -194,7 +238,9 @@ async def test_pin_verify_failure_code(tmp_path: Path, monkeypatch: pytest.Monke
     store = FakeObjectStore()
     artifact = _artifact("Plain file", "plain.bin", b"expected-bytes")
 
-    def fake_download(url: str, destination: Path, *, timeout_s: float) -> Path:
+    def fake_download(
+        url: str, destination: Path, *, timeout_s: float, max_bytes: int | None = None
+    ) -> Path:
         destination.write_bytes(b"wrong-bytes")
         return destination
 
@@ -211,7 +257,9 @@ async def test_download_failure_code(tmp_path: Path, monkeypatch: pytest.MonkeyP
     store = FakeObjectStore()
     artifact = _artifact("Plain file", "plain.bin", b"plain-bytes")
 
-    def failing_download(url: str, destination: Path, *, timeout_s: float) -> Path:
+    def failing_download(
+        url: str, destination: Path, *, timeout_s: float, max_bytes: int | None = None
+    ) -> Path:
         raise urllib.error.URLError("no route to host")
 
     monkeypatch.setattr(model_download, "_download", failing_download)
@@ -221,6 +269,42 @@ async def test_download_failure_code(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     assert caught.value.code == "download_failed"
     assert store.objects == {}
+
+
+async def test_oversized_stream_aborts_early(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FakeObjectStore()
+    models_dir = tmp_path / "models"
+    data = b"ok"
+    artifact = _artifact("Plain file", "plain.bin", data)
+
+    class FakeResponse:
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def __enter__(self) -> FakeResponse:
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def read(self, n: int = -1) -> bytes:
+            self.reads += 1
+            return b"x" * (1024 * 1024)
+
+    resp = FakeResponse()
+    monkeypatch.setattr(model_download.urllib.request, "urlopen", lambda req, timeout=None: resp)
+
+    with pytest.raises(ModelDownloadError) as caught:
+        await download_and_upload_models(store, models_dir, artifacts=(artifact,))
+
+    assert caught.value.code == "download_failed"
+    assert "exceeded" in str(caught.value)
+    # cap is size_bytes (2) + 1 MiB slack, so the second 1 MiB chunk trips it.
+    assert resp.reads == 2
+    assert store.objects == {}
+    assert not (models_dir / "plain.bin").exists()
 
 
 @pytest.mark.parametrize(
@@ -322,7 +406,9 @@ async def test_tampered_archive_with_valid_member_fails_before_extraction(
     artifact = _archive_artifact(member, good_archive)
     models_dir = tmp_path / "models"
 
-    def fake_download(url: str, destination: Path, *, timeout_s: float) -> Path:
+    def fake_download(
+        url: str, destination: Path, *, timeout_s: float, max_bytes: int | None = None
+    ) -> Path:
         destination.write_bytes(tampered_archive)
         return destination
 
@@ -346,7 +432,9 @@ async def test_archive_pin_accepts_the_pinned_archive(
     artifact = _archive_artifact(member, good_archive)
     models_dir = tmp_path / "models"
 
-    def fake_download(url: str, destination: Path, *, timeout_s: float) -> Path:
+    def fake_download(
+        url: str, destination: Path, *, timeout_s: float, max_bytes: int | None = None
+    ) -> Path:
         destination.write_bytes(good_archive)
         return destination
 

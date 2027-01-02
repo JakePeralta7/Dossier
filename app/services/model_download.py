@@ -47,6 +47,7 @@ from app.config import (
     YUNET_MODEL_FILENAME,
 )
 from app.core.exceptions import DomainError, StorageError
+from app.storage.base import CHUNK_SIZE, read_up_to, reading
 
 if TYPE_CHECKING:
     from app.storage import ObjectStore
@@ -349,16 +350,36 @@ def _verify_archive(artifact: ModelArtifact, path: Path) -> None:
         )
 
 
-def _download(url: str, destination: Path, *, timeout_s: float) -> Path:
+_DOWNLOAD_SLACK_BYTES = 1024 * 1024  # 1 MiB slack over the pinned size
+
+
+def _download(
+    url: str, destination: Path, *, timeout_s: float, max_bytes: int | None = None
+) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
-    partial = destination.with_name(destination.name + ".part")
+    partial_path = destination.with_name(destination.name + ".part")
     request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
-    with (
-        urllib.request.urlopen(request, timeout=timeout_s) as response,
-        partial.open("wb") as handle,
-    ):
-        shutil.copyfileobj(response, handle, length=1024 * 1024)
-    return partial
+    downloaded = 0
+    try:
+        with (
+            urllib.request.urlopen(request, timeout=timeout_s) as response,
+            partial_path.open("wb") as handle,
+        ):
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                downloaded += len(chunk)
+                if max_bytes is not None and downloaded > max_bytes:
+                    raise ModelDownloadError(
+                        "download_failed",
+                        "download exceeded the maximum allowed size",
+                    )
+                handle.write(chunk)
+    except Exception:
+        partial_path.unlink(missing_ok=True)
+        raise
+    return partial_path
 
 
 def _extract_member(archive: Path, destination: Path, suffix: str) -> None:
@@ -472,8 +493,19 @@ def _download_to_destination(
 
     if artifact.url is None:  # caller checked; defensive for direct reuse
         raise RuntimeError(f"{artifact.name} is a local/manual artifact and is never downloaded")
+    download_size = (
+        artifact.archive_size_bytes
+        if artifact.archive_member_suffix is not None
+        else artifact.size_bytes
+    )
+    max_bytes = (download_size + _DOWNLOAD_SLACK_BYTES) if download_size is not None else None
     with tempfile.TemporaryDirectory(prefix="dossier-model-") as tmp:
-        partial = _download(artifact.url, Path(tmp) / destination.name, timeout_s=timeout_s)
+        partial = _download(
+            artifact.url,
+            Path(tmp) / destination.name,
+            timeout_s=timeout_s,
+            max_bytes=max_bytes,
+        )
         if artifact.archive_member_suffix is not None:
             _verify_archive(artifact, partial)
             _extract_member(partial, destination, artifact.archive_member_suffix)
@@ -591,11 +623,42 @@ class DownloadResult:
     skipped_existing: int = 0
 
 
-async def _put_unless_present(store: ObjectStore, path: Path, key: str, label: str) -> bool:
-    """PUT ``path`` unless the bucket already holds an equal-size object.
+async def _remote_sha256(store: ObjectStore, key: str) -> str | None:
+    """Stream a stored object and return its hex sha256, or None if unreadable."""
 
-    Returns True when the file was uploaded. HEAD/PUT storage failures are
-    ``upload_failed``.
+    try:
+        streamed = await store.get_stream(key)
+    except Exception:  # noqa: BLE001 - unreadable remote means cannot verify
+        return None
+    digest = hashlib.sha256()
+    try:
+        async with reading(streamed) as handle:
+            while True:
+                chunk = await anyio.to_thread.run_sync(read_up_to, handle, CHUNK_SIZE)
+                if not chunk:
+                    break
+                digest.update(chunk)
+    except Exception:  # noqa: BLE001 - cannot verify digest
+        return None
+    return digest.hexdigest()
+
+
+async def _put_unless_present(
+    store: ObjectStore,
+    path: Path,
+    key: str,
+    label: str,
+    *,
+    expected_sha256: str | None = None,
+) -> bool:
+    """PUT ``path`` unless the bucket already holds a digest-verified copy.
+
+    A same-size HEAD is only a fast precondition; when a remote object exists
+    at the expected size its content is streamed and hashed and the upload is
+    skipped only when the digest matches ``expected_sha256`` (defaulting to the
+    local file's sha256). A digest mismatch or an unreadable remote object is
+    treated as unverifiable and replaced. HEAD/PUT/storage read failures map to
+    ``upload_failed`` (secret-free).
     """
 
     try:
@@ -608,7 +671,16 @@ async def _put_unless_present(store: ObjectStore, path: Path, key: str, label: s
     except OSError:
         raise ModelDownloadError("upload_failed", f"{label}: local read failed") from None
     if head is not None and head.size_bytes == size:
-        return False
+        expected = expected_sha256
+        if expected is None:
+            try:
+                expected = await anyio.to_thread.run_sync(partial(_sha256, path))
+            except OSError:
+                raise ModelDownloadError("upload_failed", f"{label}: local read failed") from None
+        remote_sha = await _remote_sha256(store, key)
+        if remote_sha is not None and remote_sha == expected:
+            return False
+        # mismatch or cannot verify -> upload/replace
     ok, reason = await _upload_one(store, path, key)
     if not ok:
         raise ModelDownloadError("upload_failed", f"{label}: upload failed ({reason})") from None
@@ -662,7 +734,9 @@ async def download_and_upload_models(
 
         destination = models_path / artifact.relative_path
         key = f"models/{artifact.relative_path.as_posix()}"
-        if await _put_unless_present(store, destination, key, artifact.name):
+        if await _put_unless_present(
+            store, destination, key, artifact.name, expected_sha256=artifact.sha256
+        ):
             result.uploaded += 1
         else:
             result.skipped_existing += 1
