@@ -183,7 +183,7 @@ def _decode_stream(
                 fifo.write(frame)
                 while fifo.samples >= _BATCH_SAMPLES:
                     drain(fifo.read(_BATCH_SAMPLES))
-            if collected > MAX_DECODED_AUDIO_SAMPLES:
+            if (collected + int(fifo.samples)) > MAX_DECODED_AUDIO_SAMPLES:
                 raise MediaError(
                     f"decoded audio exceeds safety budget ({MAX_DECODED_AUDIO_SAMPLES} samples)"
                 )

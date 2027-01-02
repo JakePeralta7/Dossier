@@ -467,7 +467,6 @@ def _iter_track_crop_chunks(
         return
     if max_frames is not None and max_frames > MAX_DECODED_CROP_FRAMES:
         raise MediaError(f"max_frames exceeds safety budget ({MAX_DECODED_CROP_FRAMES})")
-    frame_budget = MAX_DECODED_CROP_FRAMES if max_frames is None else max_frames
     enabled = bool(tracked_crops if asd_tracked_crops is None else asd_tracked_crops)
     max_gap_s = (
         DEFAULT_MAX_DETECTION_GAP_S if max_detection_gap_s is None else float(max_detection_gap_s)
@@ -532,15 +531,18 @@ def _iter_track_crop_chunks(
                 buffer.append(crop)
                 next_target += 1
                 emitted += 1
-                if emitted > frame_budget:
+                if emitted > MAX_DECODED_CROP_FRAMES:
                     raise MediaError(
-                        f"decoded crop frames exceed safety budget ({frame_budget} frames)"
+                        f"decoded crop frames exceed safety budget ({MAX_DECODED_CROP_FRAMES} frames)"
                     )
                 if len(buffer) >= chunk_frames:
                     yield buffer_start, buffer
                     buffer = []
-                    if max_frames is not None and emitted >= max_frames:
-                        return
+                if max_frames is not None and emitted >= max_frames:
+                    if buffer:
+                        yield buffer_start, buffer
+                        buffer = []
+                    return
     finally:
         capture.release()
     if buffer:
