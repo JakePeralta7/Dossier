@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -318,17 +319,25 @@ def test_probe_ignores_attached_picture_cover_art(tmp_path: Path) -> None:
 
 
 def test_probe_times_out_on_a_hanging_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    clip = make_video(tmp_path / "clip.mp4", audio=True)
+    """Behavior: probe enforces timeout when container open hangs.
+    Failure: a hung av.open blocks probe indefinitely or leaves a long-running worker thread.
+    """
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"not-a-real-media-file")
+    stop = threading.Event()
 
     def hanging_open(*_args: object, **_kwargs: object) -> None:
-        time.sleep(30)
+        stop.wait(30)
 
     monkeypatch.setattr(av, "open", hanging_open)
 
     started = time.monotonic()
-    with pytest.raises(MediaError, match="timed out"):
-        probe(clip, timeout_s=0.25)
-    assert time.monotonic() - started < 10
+    try:
+        with pytest.raises(MediaError, match="timed out"):
+            probe(clip, timeout_s=0.25)
+        assert time.monotonic() - started < 10
+    finally:
+        stop.set()
 
 
 def test_discover_from_spec(tmp_path: Path) -> None:

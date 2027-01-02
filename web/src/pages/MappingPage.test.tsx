@@ -982,9 +982,7 @@ describe("MappingPage stale responses", () => {
       pending.get(EPISODE_ID)?.resolve(makeEpisode());
     });
     await act(async () => {
-      for (let i = 0; i < 50; i += 1) await Promise.resolve();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      for (let i = 0; i < 50; i += 1) await Promise.resolve();
+      await Promise.resolve();
     });
     expect(screen.getByText("Loading case file…")).toBeVisible();
     expect(screen.queryByText("Pilot")).not.toBeInTheDocument();
