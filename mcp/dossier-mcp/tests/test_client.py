@@ -5,6 +5,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
+from dossier_client.errors import ConfigurationError
 from dossier_client.testing import FakeTransport, make_problem, make_response
 from pydantic import SecretStr
 
@@ -12,7 +13,7 @@ from dossier_mcp import runtime
 from dossier_mcp.client import DossierMcpClient
 from dossier_mcp.settings import Settings
 
-URL = "https://dossier.invalid"
+URL = "https://8.8.8.8"
 TOKEN = "dos_test_token"
 
 
@@ -91,3 +92,76 @@ def test_no_content_write_succeeds() -> None:
     assert result.status == 204
     assert result.data is None
     assert len(transport.requests) == 1
+
+
+def test_public_https_default_works() -> None:
+    # Default settings: HTTPS public URL, no insecure/private opt-ins.
+    facade = DossierMcpClient(Settings(url=URL), transport=FakeTransport([]))
+    assert facade.secrets == ()
+
+
+def test_private_network_is_blocked_by_default() -> None:
+    with pytest.raises(ConfigurationError, match="allow_private_network=True"):
+        DossierMcpClient(
+            Settings(
+                url="http://127.0.0.1:8080",
+                allow_insecure_http=True,
+                allow_private_network=False,
+            ),
+            transport=FakeTransport([]),
+        )
+
+
+def test_explicit_private_network_opt_in_works() -> None:
+    runtime.set_read_only(False)
+    transport = FakeTransport([make_response(204)])
+    facade = DossierMcpClient(
+        Settings(
+            url="http://127.0.0.1:8080",
+            allow_insecure_http=True,
+            allow_private_network=True,
+            read_only=False,
+        ),
+        transport=transport,
+    )
+    result = facade.execute(
+        "seasons_delete",
+        path_params={"show_id": str(uuid4()), "season_id": str(uuid4())},
+    )
+    assert result.status == 204
+    assert transport.requests[0].url.startswith("http://127.0.0.1:8080/")
+
+
+def test_http_opt_in_is_passed_to_client() -> None:
+    # Plain http is allowed only when the explicit flag is set; the URL guard
+    # still pins to the configured origin.
+    runtime.set_read_only(False)
+    transport = FakeTransport([make_response(204)])
+    facade = DossierMcpClient(
+        Settings(
+            url="http://127.0.0.1:8080",
+            allow_insecure_http=True,
+            allow_private_network=True,
+            read_only=False,
+        ),
+        transport=transport,
+    )
+    facade.execute(
+        "seasons_delete",
+        path_params={"show_id": str(uuid4()), "season_id": str(uuid4())},
+    )
+    assert transport.requests[0].url.startswith("http://127.0.0.1:8080/")
+
+
+def test_insecure_http_is_not_inferred_from_url() -> None:
+    # A settings object that somehow carries http URL but no explicit opt-in
+    # must not be relaxed by the client.
+    with pytest.raises(ConfigurationError, match="allow_insecure_http=True"):
+        DossierMcpClient(
+            Settings(
+                url="http://93.184.216.34:8080",
+                allow_insecure_http=False,
+                allow_private_network=False,
+            ),
+            transport=FakeTransport([]),
+        )

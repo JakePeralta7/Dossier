@@ -24,16 +24,31 @@ exactly one documented API operation.
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `DOSSIER_URL` | yes | - | Dossier base URL, for example `http://127.0.0.1:8080`; `/api/v1` is appended when missing |
+| `DOSSIER_URL` | yes | - | Dossier base URL, for example `https://dossier.example.test`; `/api/v1` is appended when missing |
+| `DOSSIER_ALLOW_INSECURE_HTTP` | for `http://` URLs | `false` | Set `true` to allow a plain-http `DOSSIER_URL`; only for a trusted LAN/local connection without TLS |
+| `DOSSIER_ALLOW_PRIVATE_NETWORK` | for private/LAN hosts | `false` | Set `true` to allow loopback/private/link-local `DOSSIER_URL` hosts (e.g. `127.0.0.1`, RFC1918); only for a private network you control |
 | `DOSSIER_API_TOKEN` | for writes | - | API token (`dos_...`), sent as `Authorization: Bearer`; optional for read-only use |
 | `DOSSIER_TIMEOUT` | no | `30` | HTTP request timeout in seconds (maximum 120) |
 | `DOSSIER_READ_ONLY` | no | `true` | `true` registers read tools only; `false` enables write tools |
 | `DOSSIER_MAX_ROWS` | no | `100` | Hard cap on rows returned by a list tool |
 
-Missing `DOSSIER_URL`, an invalid value, or `DOSSIER_READ_ONLY=false` without
+Missing `DOSSIER_URL`, an invalid value, a plain-`http://` URL without
+`DOSSIER_ALLOW_INSECURE_HTTP=true`, or `DOSSIER_READ_ONLY=false` without
 `DOSSIER_API_TOKEN` aborts startup with a clear error naming the variable.
-Booleans accept `true/false/1/0/yes/no/on/off` (case-insensitive).
-`.env.example` is the canonical list; no `.env` file is ever read.
+Private/loopback hosts are also blocked by default; a self-hosted LAN Dossier
+requires `DOSSIER_ALLOW_PRIVATE_NETWORK=true` (and `DOSSIER_ALLOW_INSECURE_HTTP=true`
+when it is not served over TLS). Booleans accept `true/false/1/0/yes/no/on/off`
+(case-insensitive). `.env.example` is the canonical list; no `.env` file is ever read.
+
+### Network trust model
+
+The MCP connects only to the operator-configured `DOSSIER_URL` origin (the URL
+guard pins every request to that origin). Public HTTPS is the safe default:
+plain HTTP and private/loopback/link-local addresses are refused unless the
+operator explicitly opts in. Opt in only for a Dossier instance you control on a
+trusted network; plain HTTP exposes the bearer token and API data to anyone on
+the network path, and private-network access means the MCP can reach an internal
+service at the configured origin.
 
 ## Dossier authentication posture
 
@@ -65,7 +80,9 @@ uv run python -m dossier_mcp
 Entrypoint: `python -m dossier_mcp` (or the `dossier-mcp` script). stdio
 transport only. Logs go to stderr; stdout is MCP stdio only.
 
-Example MCP client configuration (adjust the project path):
+Example MCP client configuration (adjust the project path). This example targets
+a local plain-http Dossier on loopback, so it explicitly opts into insecure HTTP
+and private-network access; for a public HTTPS deployment, omit both opt-ins.
 
 ```json
 {
@@ -82,6 +99,8 @@ Example MCP client configuration (adjust the project path):
       ],
       "env": {
         "DOSSIER_URL": "http://127.0.0.1:8080",
+        "DOSSIER_ALLOW_INSECURE_HTTP": "true",
+        "DOSSIER_ALLOW_PRIVATE_NETWORK": "true",
         "DOSSIER_API_TOKEN": "<your Dossier API token>",
         "DOSSIER_READ_ONLY": "true"
       }
@@ -101,6 +120,8 @@ in the config file (`-e VAR` without a value forwards it):
       "args": [
         "run", "-i", "--rm",
         "-e", "DOSSIER_URL",
+        "-e", "DOSSIER_ALLOW_INSECURE_HTTP",
+        "-e", "DOSSIER_ALLOW_PRIVATE_NETWORK",
         "-e", "DOSSIER_API_TOKEN",
         "-e", "DOSSIER_READ_ONLY",
         "dossier-mcp:local"

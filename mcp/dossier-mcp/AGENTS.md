@@ -47,8 +47,10 @@ the source override can be dropped.
   (dossier-client installs its own protected guard too).
 - `src/dossier_mcp/settings.py` - environment-only settings: `DOSSIER_URL`,
   `DOSSIER_API_TOKEN` (`SecretStr`, `repr=False`), `DOSSIER_TIMEOUT`
-  (default 30, max 120), `DOSSIER_READ_ONLY` (default true) and
-  `DOSSIER_MAX_ROWS` (default 100). No database environment, never `import app`.
+  (default 30, max 120), `DOSSIER_READ_ONLY` (default true),
+  `DOSSIER_MAX_ROWS` (default 100), and explicit network opt-ins
+  `DOSSIER_ALLOW_INSECURE_HTTP` / `DOSSIER_ALLOW_PRIVATE_NETWORK` (default
+  false). No database environment, never `import app`.
 - `src/dossier_mcp/results.py` - `ListResult`, `ArrayResult`, `DeletedResult`,
   `SuccessResult` TypedDicts and JSON conversion.
 - `src/dossier_mcp/schema.py` - shared `Annotated` aliases (`ShowId`,

@@ -46,11 +46,11 @@ class DossierMcpClient:
             registry=operations.mcp_registry(),
             read_only=settings.read_only,
             transport=transport,
-            # The operator-configured URL is the trust boundary: a LAN Dossier
-            # may be plain http or a private address, and the URL guard still
-            # pins every request to exactly that origin.
-            allow_insecure_http=settings.url.lower().startswith("http://"),
-            allow_private_network=True,
+            # Private-network/HTTP access is an explicit operator opt-in
+            # (default false). The URL guard still pins every request to the
+            # configured origin regardless of either flag.
+            allow_insecure_http=settings.allow_insecure_http,
+            allow_private_network=settings.allow_private_network,
         )
 
     @property

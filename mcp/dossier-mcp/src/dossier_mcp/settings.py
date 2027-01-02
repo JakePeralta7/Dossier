@@ -34,6 +34,8 @@ class Settings:
     timeout: float = DEFAULT_TIMEOUT
     read_only: bool = True
     max_rows: int = DEFAULT_MAX_ROWS
+    allow_insecure_http: bool = False
+    allow_private_network: bool = False
 
     @property
     def token_configured(self) -> bool:
@@ -84,8 +86,16 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         _ = parts.port
     except ValueError:
         raise RuntimeError(f"DOSSIER_URL has an invalid port: {url!r}") from None
+
+    allow_insecure_http = env_bool("DOSSIER_ALLOW_INSECURE_HTTP", env, False)
+    allow_private_network = env_bool("DOSSIER_ALLOW_PRIVATE_NETWORK", env, False)
+    if parts.scheme == "http" and not allow_insecure_http:
+        raise RuntimeError(
+            "DOSSIER_URL uses plain http; set DOSSIER_ALLOW_INSECURE_HTTP=true "
+            "to allow an insecure (non-TLS) connection"
+        )
     try:
-        normalize_base_url(url, allow_insecure_http=parts.scheme == "http")
+        normalize_base_url(url, allow_insecure_http=allow_insecure_http)
     except ConfigurationError as exc:
         raise RuntimeError(f"DOSSIER_URL is invalid: {exc}") from None
 
@@ -120,6 +130,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         timeout=timeout,
         read_only=read_only,
         max_rows=max_rows,
+        allow_insecure_http=allow_insecure_http,
+        allow_private_network=allow_private_network,
     )
 
 

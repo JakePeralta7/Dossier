@@ -8,7 +8,8 @@ import pytest
 
 from dossier_mcp.settings import Settings, env_bool, load_settings
 
-URL = "http://127.0.0.1:8080"
+URL = "https://dossier.invalid"
+HTTP_URL = "http://127.0.0.1:8080"
 TOKEN = "dos_test_token"
 
 
@@ -19,6 +20,8 @@ def test_defaults_are_secure_and_token_less() -> None:
     assert settings.timeout == 30.0
     assert settings.max_rows == 100
     assert settings.token_configured is False
+    assert settings.allow_insecure_http is False
+    assert settings.allow_private_network is False
 
 
 def test_url_is_required() -> None:
@@ -44,15 +47,70 @@ def test_url_is_validated(url: str) -> None:
         load_settings({"DOSSIER_URL": url})
 
 
+def test_plain_http_url_requires_explicit_opt_in() -> None:
+    with pytest.raises(RuntimeError, match="DOSSIER_ALLOW_INSECURE_HTTP=true"):
+        load_settings({"DOSSIER_URL": HTTP_URL})
+    with pytest.raises(RuntimeError, match="plain http"):
+        load_settings({"DOSSIER_URL": HTTP_URL, "DOSSIER_ALLOW_INSECURE_HTTP": "false"})
+
+
+def test_plain_http_url_works_with_explicit_opt_in() -> None:
+    settings = load_settings({"DOSSIER_URL": HTTP_URL, "DOSSIER_ALLOW_INSECURE_HTTP": "true"})
+    assert settings.url == HTTP_URL
+    assert settings.allow_insecure_http is True
+
+
+def test_private_network_flag_is_parsed() -> None:
+    settings = load_settings(
+        {
+            "DOSSIER_URL": HTTP_URL,
+            "DOSSIER_ALLOW_INSECURE_HTTP": "true",
+            "DOSSIER_ALLOW_PRIVATE_NETWORK": "true",
+        }
+    )
+    assert settings.allow_private_network is True
+
+
+def test_private_network_opt_in_does_not_bypass_http_opt_in() -> None:
+    with pytest.raises(RuntimeError, match="DOSSIER_ALLOW_INSECURE_HTTP=true"):
+        load_settings(
+            {
+                "DOSSIER_URL": HTTP_URL,
+                "DOSSIER_ALLOW_PRIVATE_NETWORK": "true",
+            }
+        )
+
+
+@pytest.mark.parametrize("name", ["DOSSIER_ALLOW_INSECURE_HTTP", "DOSSIER_ALLOW_PRIVATE_NETWORK"])
+def test_network_opt_in_flags_reject_garbage(name: str) -> None:
+    with pytest.raises(RuntimeError, match=name):
+        load_settings({"DOSSIER_URL": URL, name: "maybe"})
+
+
 @pytest.mark.parametrize(
     "url",
     [
-        "http://127.0.0.1:8080/api/v1",
-        "http://127.0.0.1:8080/dossier/api/v1",
+        "https://dossier.invalid/api/v1",
+        "https://dossier.invalid/dossier/api/v1",
     ],
 )
 def test_api_url_with_a_deployment_prefix_is_accepted(url: str) -> None:
     assert load_settings({"DOSSIER_URL": url}).url == url
+
+
+def test_http_api_url_with_prefix_requires_explicit_opt_in() -> None:
+    with pytest.raises(RuntimeError, match="DOSSIER_ALLOW_INSECURE_HTTP=true"):
+        load_settings({"DOSSIER_URL": "http://127.0.0.1:8080/api/v1"})
+
+
+def test_http_api_url_with_prefix_works_with_explicit_opt_in() -> None:
+    settings = load_settings(
+        {
+            "DOSSIER_URL": "http://127.0.0.1:8080/api/v1",
+            "DOSSIER_ALLOW_INSECURE_HTTP": "true",
+        }
+    )
+    assert settings.url == "http://127.0.0.1:8080/api/v1"
 
 
 def test_token_is_never_in_the_repr() -> None:
