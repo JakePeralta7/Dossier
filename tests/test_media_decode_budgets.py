@@ -278,3 +278,23 @@ def test_iter_track_crop_chunks_returns_on_non_positive_max_frames(tmp_path: Pat
     track = SimpleNamespace(start_s=0.0, end_s=10.0, cx=0.5, cy=0.5, w=0.2, h=0.2, detections=None)
 
     assert list(crops_mod._iter_track_crop_chunks(media, track, max_frames=0)) == []
+
+
+def test_iter_track_crop_chunks_max_frames_yields_partial_then_stops(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Behavior: max_frames stop yields partial buffered chunk then exits cleanly.
+    Failure: post-yield stop path is uncovered/broken when consumer drains generator.
+    """
+    import app.media.crops as crops_mod
+
+    media = tmp_path / "x.mp4"
+    media.write_bytes(b"x")
+    monkeypatch.setitem(sys.modules, "cv2", _fake_cv2())
+    track = SimpleNamespace(start_s=0.0, end_s=10.0, cx=0.5, cy=0.5, w=0.2, h=0.2, detections=None)
+
+    chunks = list(crops_mod._iter_track_crop_chunks(media, track, source_fps=25.0, max_frames=1))
+
+    assert len(chunks) == 1
+    _start, crops = chunks[0]
+    assert len(crops) == 1
