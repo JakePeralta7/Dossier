@@ -95,12 +95,18 @@ def test_no_content_write_succeeds() -> None:
 
 
 def test_public_https_default_works() -> None:
+    """Behavior: default public HTTPS settings construct a client without network relaxations.
+    Failure: safe default config regresses into requiring opt-ins or rejecting HTTPS.
+    """
     # Default settings: HTTPS public URL, no insecure/private opt-ins.
     facade = DossierMcpClient(Settings(url=URL), transport=FakeTransport([]))
     assert facade.secrets == ()
 
 
 def test_private_network_is_blocked_by_default() -> None:
+    """Behavior: private-network URL is blocked by default even when HTTP is explicitly opted in.
+    Failure: client silently allows private-network targets without explicit private opt-in.
+    """
     with pytest.raises(ConfigurationError, match="allow_private_network=True"):
         DossierMcpClient(
             Settings(
@@ -113,6 +119,9 @@ def test_private_network_is_blocked_by_default() -> None:
 
 
 def test_explicit_private_network_opt_in_works() -> None:
+    """Behavior: explicit HTTP+private-network opt-ins allow a LAN/private Dossier URL.
+    Failure: self-hosted LAN deployment cannot use MCP despite explicit operator opt-in.
+    """
     runtime.set_read_only(False)
     transport = FakeTransport([make_response(204)])
     facade = DossierMcpClient(
@@ -133,6 +142,9 @@ def test_explicit_private_network_opt_in_works() -> None:
 
 
 def test_http_opt_in_is_passed_to_client() -> None:
+    """Behavior: explicit insecure-HTTP opt-in is passed through to the client transport.
+    Failure: settings flag is parsed but client still blocks or misconfigures HTTP transport.
+    """
     # Plain http is allowed only when the explicit flag is set; the URL guard
     # still pins to the configured origin.
     runtime.set_read_only(False)
@@ -154,6 +166,9 @@ def test_http_opt_in_is_passed_to_client() -> None:
 
 
 def test_insecure_http_is_not_inferred_from_url() -> None:
+    """Behavior: HTTP scheme alone does not relax client insecure-HTTP guard.
+    Failure: client infers allow_insecure_http from URL, bypassing explicit opt-in.
+    """
     # A settings object that somehow carries http URL but no explicit opt-in
     # must not be relaxed by the client.
     with pytest.raises(ConfigurationError, match="allow_insecure_http=True"):

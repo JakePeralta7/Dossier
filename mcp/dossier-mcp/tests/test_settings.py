@@ -48,6 +48,9 @@ def test_url_is_validated(url: str) -> None:
 
 
 def test_plain_http_url_requires_explicit_opt_in() -> None:
+    """Behavior: plain-http DOSSIER_URL is rejected without explicit HTTP opt-in.
+    Failure: MCP silently accepts cleartext transport without operator opt-in.
+    """
     with pytest.raises(RuntimeError, match="DOSSIER_ALLOW_INSECURE_HTTP=true"):
         load_settings({"DOSSIER_URL": HTTP_URL})
     with pytest.raises(RuntimeError, match="plain http"):
@@ -55,12 +58,18 @@ def test_plain_http_url_requires_explicit_opt_in() -> None:
 
 
 def test_plain_http_url_works_with_explicit_opt_in() -> None:
+    """Behavior: plain-http URL is accepted when DOSSIER_ALLOW_INSECURE_HTTP=true is explicit.
+    Failure: legitimate self-hosted HTTP deployments cannot opt in.
+    """
     settings = load_settings({"DOSSIER_URL": HTTP_URL, "DOSSIER_ALLOW_INSECURE_HTTP": "true"})
     assert settings.url == HTTP_URL
     assert settings.allow_insecure_http is True
 
 
 def test_private_network_flag_is_parsed() -> None:
+    """Behavior: DOSSIER_ALLOW_PRIVATE_NETWORK is parsed into settings as an explicit opt-in.
+    Failure: private-network opt-in is ignored, breaking LAN deployments.
+    """
     settings = load_settings(
         {
             "DOSSIER_URL": HTTP_URL,
@@ -72,6 +81,9 @@ def test_private_network_flag_is_parsed() -> None:
 
 
 def test_private_network_opt_in_does_not_bypass_http_opt_in() -> None:
+    """Behavior: private-network opt-in does not permit plain HTTP without HTTP opt-in.
+    Failure: unsafe HTTP+private combo slips through via unrelated flag.
+    """
     with pytest.raises(RuntimeError, match="DOSSIER_ALLOW_INSECURE_HTTP=true"):
         load_settings(
             {
@@ -83,6 +95,9 @@ def test_private_network_opt_in_does_not_bypass_http_opt_in() -> None:
 
 @pytest.mark.parametrize("name", ["DOSSIER_ALLOW_INSECURE_HTTP", "DOSSIER_ALLOW_PRIVATE_NETWORK"])
 def test_network_opt_in_flags_reject_garbage(name: str) -> None:
+    """Behavior: invalid network opt-in flag values fail closed with a clear error.
+    Failure: garbage env value silently enables/disables a security-sensitive opt-in.
+    """
     with pytest.raises(RuntimeError, match=name):
         load_settings({"DOSSIER_URL": URL, name: "maybe"})
 
@@ -99,11 +114,17 @@ def test_api_url_with_a_deployment_prefix_is_accepted(url: str) -> None:
 
 
 def test_http_api_url_with_prefix_requires_explicit_opt_in() -> None:
+    """Behavior: prefixed plain-http /api/v1 URL still requires explicit HTTP opt-in.
+    Failure: path-prefixed HTTP URL bypasses insecure-transport guard.
+    """
     with pytest.raises(RuntimeError, match="DOSSIER_ALLOW_INSECURE_HTTP=true"):
         load_settings({"DOSSIER_URL": "http://127.0.0.1:8080/api/v1"})
 
 
 def test_http_api_url_with_prefix_works_with_explicit_opt_in() -> None:
+    """Behavior: prefixed plain-http /api/v1 URL works when HTTP opt-in is explicit.
+    Failure: valid prefixed LAN HTTP deployment cannot be configured.
+    """
     settings = load_settings(
         {
             "DOSSIER_URL": "http://127.0.0.1:8080/api/v1",
