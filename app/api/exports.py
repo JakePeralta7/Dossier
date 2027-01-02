@@ -74,6 +74,7 @@ async def export_show_roster_bundle(
 
     The body is optional. Repeating an identical request reuses the job; a
     failed or cancelled one is reset so a re-export can run under the same id.
+    Returns 409 when no person is exportable for ``roster_export`` consent.
     """
 
     await service.require_exportable(show_id)

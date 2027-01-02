@@ -234,7 +234,7 @@ async def test_export_hard_fails_when_no_people_exportable(uow: UnitOfWork, tmp_
     """Behavior: roster export fails before publish when no person is exportable for roster_export.
     Failure: an authoritative-looking empty bundle is written or the failure is silent.
     """
-    from app.core.exceptions import InvalidOperationError
+    from app.core.exceptions import ConflictError
 
     show = await _show(uow)
     await _person(uow, show.id, "Bob", consent={"granted": False})
@@ -247,7 +247,7 @@ async def test_export_hard_fails_when_no_people_exportable(uow: UnitOfWork, tmp_
         models_store=FakeObjectStore(),
     )
 
-    with pytest.raises(InvalidOperationError) as raised:
+    with pytest.raises(ConflictError) as raised:
         await service.export(show.id, include_weights=False)
 
     message = str(raised.value)
@@ -262,7 +262,7 @@ async def test_export_hard_fails_when_show_has_no_people(uow: UnitOfWork, tmp_pa
     """Behavior: roster export fails when the show has no people to export.
     Failure: an empty bundle is published for a show with no roster consent evidence.
     """
-    from app.core.exceptions import InvalidOperationError
+    from app.core.exceptions import ConflictError
 
     show = await _show(uow)
     store = FakeObjectStore()
@@ -274,7 +274,7 @@ async def test_export_hard_fails_when_show_has_no_people(uow: UnitOfWork, tmp_pa
         models_store=FakeObjectStore(),
     )
 
-    with pytest.raises(InvalidOperationError) as raised:
+    with pytest.raises(ConflictError) as raised:
         await service.export(show.id, include_weights=False)
 
     message = str(raised.value)
@@ -299,9 +299,9 @@ async def test_api_rejects_roster_export_when_none_exportable(
     finally:
         client._transport.app.dependency_overrides.pop(get_job_queue, None)  # type: ignore[attr-defined]
 
-    assert response.status_code == 422
+    assert response.status_code == 409
     body = response.json()
-    assert body["code"] == "InvalidOperationError"
+    assert body["code"] == "ConflictError"
     assert "roster_export" in body["detail"]
     assert "Bob" in body["detail"]
     assert "skipped 1 person" in body["detail"]

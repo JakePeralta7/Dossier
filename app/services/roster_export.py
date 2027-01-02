@@ -30,7 +30,7 @@ import anyio
 
 from app import __version__
 from app.config import settings
-from app.core.exceptions import InvalidOperationError, StorageError
+from app.core.exceptions import ConflictError, InvalidOperationError, StorageError
 from app.models.mic import Mic
 from app.models.model import Model
 from app.models.person import Person
@@ -167,7 +167,7 @@ class RosterExportBundleService(BaseService):
             )
         else:
             evidence = "the show has no people to export for roster_export consent"
-        raise InvalidOperationError(
+        raise ConflictError(
             "roster export requires at least one person with active consent for "
             "roster_export; " + evidence
         )
