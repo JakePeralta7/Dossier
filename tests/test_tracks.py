@@ -967,6 +967,43 @@ async def test_embed_faces_leaves_a_track_without_accepted_samples_empty(
     assert embedder.batches == []
 
 
+async def test_embed_faces_clears_stale_embedding_when_no_acceptable_sample(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No acceptable sample must not silently reuse a stale embedding/provenance.
+
+    A track may already carry an embedding from a previous run/model. When a
+    re-embed finds no acceptable sample, the stale vector is cleared so downstream
+    matching/export cannot reuse it.
+    """
+
+    episode, sources, store = await _episode_with_sources(
+        uow, [("angle", "cam0", "angles/cam0.mp4")]
+    )
+    datasets = tmp_path / "datasets"
+    track = await _face_track(uow, episode, start_s=0.0, end_s=10.0, source=sources[0])
+    track.embedding = [0.1] * 512
+    track.embedding_model = "old-model"
+    track.embedding_dim = 128
+    await uow.commit()
+
+    detector = SamplingFaceDetector(scores=[0.2] * 5)
+    embedder = FakeFaceEmbedder()
+    _patch_face_pipeline(monkeypatch, detector, embedder)
+    apply_settings(monkeypatch, face_embed_samples=5)
+
+    updated = await TrackService(uow, datasets_dir=datasets, store=store).embed_faces(episode.id)
+
+    assert updated == []
+    row = await uow.repo(FaceTrackRepository).require(track.id)
+    assert row.embedding is None
+    assert row.embedding_model is None
+    assert row.embedding_dim is None
+    assert embedder.batches == []
+
+
 def test_face_sample_quality_is_the_product_of_capped_factors() -> None:
     # Saturated blur (100 >= 30) and size (>= 112 px short side) leave the score.
     assert _face_sample_quality(

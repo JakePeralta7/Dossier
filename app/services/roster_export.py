@@ -251,7 +251,13 @@ class RosterExportBundleService(BaseService):
             await report(0.85, "publishing export")
             generation = uuid4().hex
             await self._publish_to_store(temporary, target.name, generation)
-            await anyio.to_thread.run_sync(partial(shutil.rmtree, temporary, ignore_errors=True))
+            try:
+                await anyio.to_thread.run_sync(partial(shutil.rmtree, temporary))
+            except OSError:
+                logger.warning(
+                    "roster export published but could not remove local temp dir %s",
+                    temporary.name,
+                )
         except BaseException:
             await anyio.to_thread.run_sync(partial(shutil.rmtree, temporary, True))
             raise

@@ -26,6 +26,11 @@ from app.media.probe import MediaError, probe
 
 DEFAULT_SAMPLE_RATE = 16_000
 _DEFAULT_TIMEOUT_S = 600.0
+# Hard safety budget for untrusted decode: cap total decoded mono samples so a
+# malformed/hostile container cannot force unbounded memory or disk use. Sized
+# generously above the default timeouts (120 min at 48 kHz mono float32).
+MAX_DECODED_AUDIO_SAMPLES = 48_000 * 60 * 120
+MAX_DECODED_AUDIO_BYTES = MAX_DECODED_AUDIO_SAMPLES * 4
 # Decoded frames are batched through an AudioFifo before resampling: feeding
 # the resampler ~65k-sample chunks instead of one packet-sized frame at a time
 # roughly halves the decode/resample wall time on long files (the resampler's
@@ -178,6 +183,10 @@ def _decode_stream(
                 fifo.write(frame)
                 while fifo.samples >= _BATCH_SAMPLES:
                     drain(fifo.read(_BATCH_SAMPLES))
+            if collected > MAX_DECODED_AUDIO_SAMPLES:
+                raise MediaError(
+                    f"decoded audio exceeds safety budget ({MAX_DECODED_AUDIO_SAMPLES} samples)"
+                )
             if max_samples is not None and collected >= max_samples:
                 break
         while fifo.samples > 0:
@@ -294,6 +303,7 @@ def _extract_selected(
             # stream still lands; a stream that yields no frames at all
             # because its packets failed is reported as an error below.
             decoded_frames: dict[int, int] = {index: 0 for index in streams}
+            decoded_samples: dict[int, int] = {index: 0 for index in streams}
             stream_errors: dict[int, BaseException] = {}
             demux_error: BaseException | None = None
             packet_iter = iter(container.demux(list(streams.values())))
@@ -318,6 +328,12 @@ def _extract_selected(
                     continue
                 for frame in decoded:
                     decoded_frames[index] += 1
+                    decoded_samples[index] += int(frame.samples)
+                    if decoded_samples[index] > MAX_DECODED_AUDIO_SAMPLES:
+                        raise MediaError(
+                            "decoded audio exceeds safety budget "
+                            f"({MAX_DECODED_AUDIO_SAMPLES} samples)"
+                        )
                     encoder.feed(frame)
             for index in streams:
                 failure = stream_errors.get(index, demux_error)
@@ -361,6 +377,10 @@ def decode_audio(
         raise ValueError("sample_rate must be positive")
     if stream_index is not None and stream_index < 0:
         raise ValueError("stream_index must be non-negative")
+    if max_samples is not None and max_samples > MAX_DECODED_AUDIO_SAMPLES:
+        raise MediaError(
+            f"requested audio decode exceeds safety budget ({MAX_DECODED_AUDIO_SAMPLES} samples)"
+        )
     media_path = Path(path).expanduser()
     if not media_path.is_file():
         raise MediaError(f"media file is missing: {media_path}")

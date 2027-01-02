@@ -20,6 +20,7 @@ widened-interval long reel end to end, which seeking exists to avoid.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -32,6 +33,10 @@ from app.media.probe import MediaError
 
 DEFAULT_SAMPLE_EVERY_S = 2.0
 DEFAULT_MAX_FRAMES = 40
+# Hard safety budgets for untrusted decode: cap frame count and wall-clock time
+# so a malformed/hostile container cannot force unbounded decode work.
+MAX_DECODED_FRAMES = 10_000
+DEFAULT_DECODE_TIMEOUT_S = 300.0
 _FALLBACK_FPS = 25.0
 
 
@@ -55,6 +60,7 @@ def iter_frames(
     sample_every_s: float = DEFAULT_SAMPLE_EVERY_S,
     max_frames: int = DEFAULT_MAX_FRAMES,
     source_id: UUID | None = None,
+    timeout_s: float | None = DEFAULT_DECODE_TIMEOUT_S,
 ) -> Iterator[Frame]:
     """Yield at most ``max_frames`` frames, one every ``sample_every_s``.
 
@@ -68,6 +74,8 @@ def iter_frames(
         raise ValueError("sample_every_s must be positive")
     if max_frames < 1:
         raise ValueError("max_frames must be at least 1")
+    if max_frames > MAX_DECODED_FRAMES:
+        raise MediaError(f"max_frames exceeds safety budget ({MAX_DECODED_FRAMES})")
 
     if isinstance(path, str) and _is_url(path):
         source_text = path
@@ -95,9 +103,12 @@ def iter_frames(
         if fps <= 0:
             fps = _FALLBACK_FPS
         step = max(1, int(round(fps * sample_every_s)))
+        deadline = None if timeout_s is None else time.monotonic() + float(timeout_s)
 
         position = 0
         for index in range(max_frames):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise MediaError(f"timed out decoding {display_name}")
             if position > 0:
                 capture.set(cv2.CAP_PROP_POS_FRAMES, float(position))
             ok, image = capture.read()
@@ -120,6 +131,7 @@ def sample_frames(
     sample_every_s: float = DEFAULT_SAMPLE_EVERY_S,
     max_frames: int = DEFAULT_MAX_FRAMES,
     source_id: UUID | None = None,
+    timeout_s: float | None = DEFAULT_DECODE_TIMEOUT_S,
 ) -> list[Frame]:
     """Materialise :func:`iter_frames`."""
 
@@ -129,6 +141,7 @@ def sample_frames(
             sample_every_s=sample_every_s,
             max_frames=max_frames,
             source_id=source_id,
+            timeout_s=timeout_s,
         )
     )
 
@@ -139,6 +152,7 @@ async def sample_frames_async(
     sample_every_s: float = DEFAULT_SAMPLE_EVERY_S,
     max_frames: int = DEFAULT_MAX_FRAMES,
     source_id: UUID | None = None,
+    timeout_s: float | None = DEFAULT_DECODE_TIMEOUT_S,
 ) -> list[Frame]:
     """Run the blocking sampler on a worker thread."""
 
@@ -148,6 +162,7 @@ async def sample_frames_async(
             sample_every_s=sample_every_s,
             max_frames=max_frames,
             source_id=source_id,
+            timeout_s=timeout_s,
         )
     )
 

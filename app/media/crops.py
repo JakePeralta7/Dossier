@@ -8,6 +8,7 @@ The helpers work in normalised coordinates, matching ``face_track``.
 from __future__ import annotations
 
 import math
+import time
 from bisect import bisect_left
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -42,6 +43,10 @@ FACE_SIZE = (112, 112)
 DEFAULT_MAX_DETECTION_GAP_S = 2.0
 # Hard cap on detection staleness for tracked crops (see above).
 MAX_TRACKED_DETECTION_GAP_S = 2.0
+# Hard safety budgets for untrusted decode: cap decoded crop frames and
+# wall-clock time so a malformed/hostile container cannot force unbounded work.
+MAX_DECODED_CROP_FRAMES = 180_000
+DEFAULT_CROP_DECODE_TIMEOUT_S = 300.0
 
 
 def _cv2() -> Any:
@@ -439,6 +444,8 @@ def _iter_track_crop_chunks(
     max_detection_gap_s: float | None = None,
     tracked_crops: bool = False,
     asd_tracked_crops: bool | None = None,
+    timeout_s: float | None = DEFAULT_CROP_DECODE_TIMEOUT_S,
+    max_frames: int | None = None,
 ) -> Iterator[tuple[float, list[np.ndarray]]]:
     """Yield (chunk_start_s, crops) chunks on the fps grid over one track.
 
@@ -456,6 +463,11 @@ def _iter_track_crop_chunks(
         raise ValueError("fps must be positive")
     if chunk_frames < 1:
         raise ValueError("chunk_frames must be at least 1")
+    if max_frames is not None and max_frames <= 0:
+        return
+    if max_frames is not None and max_frames > MAX_DECODED_CROP_FRAMES:
+        raise MediaError(f"max_frames exceeds safety budget ({MAX_DECODED_CROP_FRAMES})")
+    frame_budget = MAX_DECODED_CROP_FRAMES if max_frames is None else max_frames
     enabled = bool(tracked_crops if asd_tracked_crops is None else asd_tracked_crops)
     max_gap_s = (
         DEFAULT_MAX_DETECTION_GAP_S if max_detection_gap_s is None else float(max_detection_gap_s)
@@ -492,8 +504,12 @@ def _iter_track_crop_chunks(
             return
         frame_duration = 1.0 / rate
         capture.set(cv2.CAP_PROP_POS_MSEC, max(0.0, track.start_s) * 1000.0)
+        deadline = None if timeout_s is None else time.monotonic() + float(timeout_s)
+        emitted = 0
         next_target = 0
         while next_target < len(targets):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise MediaError(f"timed out decoding {Path(path).name}")
             ok, image = capture.read()
             if not ok or image is None:
                 break
@@ -515,9 +531,16 @@ def _iter_track_crop_chunks(
                     buffer_start = targets[next_target]
                 buffer.append(crop)
                 next_target += 1
+                emitted += 1
+                if emitted > frame_budget:
+                    raise MediaError(
+                        f"decoded crop frames exceed safety budget ({frame_budget} frames)"
+                    )
                 if len(buffer) >= chunk_frames:
                     yield buffer_start, buffer
                     buffer = []
+                    if max_frames is not None and emitted >= max_frames:
+                        return
     finally:
         capture.release()
     if buffer:
@@ -536,6 +559,7 @@ def track_crops(
     max_detection_gap_s: float | None = None,
     tracked_crops: bool = False,
     asd_tracked_crops: bool | None = None,
+    timeout_s: float | None = DEFAULT_CROP_DECODE_TIMEOUT_S,
 ) -> list[np.ndarray]:
     """Crops on the fps grid over one track interval for Light-ASD.
 
@@ -560,6 +584,8 @@ def track_crops(
         max_detection_gap_s=max_detection_gap_s,
         tracked_crops=tracked_crops,
         asd_tracked_crops=asd_tracked_crops,
+        timeout_s=timeout_s,
+        max_frames=max_frames,
     )
     for _chunk_start, chunk in chunks:
         collected.extend(chunk)
@@ -831,6 +857,7 @@ def _iter_cluster_crop_chunks(
     max_detection_gap_s: float | None = None,
     tracked_crops: bool = False,
     asd_tracked_crops: bool | None = None,
+    timeout_s: float | None = DEFAULT_CROP_DECODE_TIMEOUT_S,
 ) -> Iterator[ClusterChunk]:
     """Yield per-track chunks from ONE sequential decode of a cluster.
 
@@ -914,7 +941,16 @@ def _iter_cluster_crop_chunks(
         capture.set(cv2.CAP_PROP_POS_MSEC, max(0.0, cluster_start) * 1000.0)
         pending_first_image: np.ndarray | None = None
         seen_first_frame = False
+        deadline = None if timeout_s is None else time.monotonic() + float(timeout_s)
+        decoded_frames = 0
         while any(not state.finished for state in states):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise MediaError(f"timed out decoding {Path(path).name}")
+            decoded_frames += 1
+            if decoded_frames > MAX_DECODED_CROP_FRAMES:
+                raise MediaError(
+                    f"decoded crop frames exceed safety budget ({MAX_DECODED_CROP_FRAMES} frames)"
+                )
             ok, image = capture.read()
             if not ok or image is None:
                 break

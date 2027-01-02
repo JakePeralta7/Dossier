@@ -317,3 +317,44 @@ async def test_old_show_export_route_is_gone(client: AsyncClient, uow: UnitOfWor
     legacy = "pen" + "sieve"
     response = await client.post(f"/api/shows/{show.id}/export/{legacy}", json={})
     assert response.status_code in {404, 405}
+
+
+@pytest.mark.asyncio
+async def test_export_post_publish_temp_cleanup_failure_warns_but_succeeds(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Behavior: local temp cleanup failure after successful publish does not fail export.
+    Failure: a published bundle is reported failed because temp-dir removal errored.
+    """
+    import shutil
+
+    show = await _show(uow)
+    await _person(uow, show.id, "Alice", consent={"granted": True, "scopes": ["roster_export"]})
+    store = FakeObjectStore()
+    service = RosterExportBundleService(
+        uow,
+        exports_dir=tmp_path / "exports",
+        exports_store=store,
+        models_dir=tmp_path / "models",
+        models_store=FakeObjectStore(),
+    )
+
+    real_rmtree = shutil.rmtree
+
+    def flaky_rmtree(path: str | Path, *args: object, **kwargs: object) -> None:
+        if not kwargs.get("ignore_errors") and not (args and args[0] is True):
+            raise OSError("simulated cleanup failure")
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr("app.services.roster_export.shutil.rmtree", flaky_rmtree)
+
+    manifest = await service.export(show.id, include_weights=False)
+
+    assert manifest.person_count == 1
+    assert manifest.generation
+    slug = next(
+        iter({k.split("/")[2] for k in store.objects if k.startswith("exports/roster-bundles/")})
+    )
+    base = f"exports/roster-bundles/{slug}/generations/{manifest.generation}"
+    assert f"{base}/{MANIFEST_NAME}" in store.objects
+    assert store.objects[roster_bundle_current_key(slug)].decode("utf-8") == manifest.generation

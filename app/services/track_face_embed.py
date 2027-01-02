@@ -140,7 +140,8 @@ class TrackFaceEmbed:
         detector = self._make_detector()
         total = max(1, len(track_refs))
 
-        updates: list[tuple[UUID, list[float], str, int]] = []
+        updates: list[tuple[UUID, list[float] | None, str | None, int | None]] = []
+        embedded_ids: list[UUID] = []
         async with pinned_source_paths(self._store, self._cache, source_refs) as source_paths:
             for index, track in enumerate(track_refs):
                 path = source_paths.get(track.source_id)
@@ -191,13 +192,16 @@ class TrackFaceEmbed:
                     )
 
                 if not crops:
+                    # No acceptable sample: clear any stale embedding/provenance so a
+                    # previous (possibly different-model) vector is never reused silently.
                     # Counts only: never log vectors or other biometric values.
                     logger.info(
-                        "skipping face track %s: sampled=%d detected=%d accepted=0",
+                        "clearing face track %s embedding: sampled=%d detected=%d accepted=0",
                         track.id,
                         len(timestamps),
                         detected,
                     )
+                    updates.append((track.id, None, None, None))
                 else:
                     vectors = [
                         np.asarray(vector, dtype=np.float32)
@@ -221,13 +225,14 @@ class TrackFaceEmbed:
                             raw_dimension,
                         )
                     )
+                    embedded_ids.append(track.id)
                 await report(
                     0.05 + 0.9 * (index + 1) / total,
-                    f"embedded {track.id}" if crops else f"skipped {track.id}",
+                    f"embedded {track.id}" if crops else f"cleared {track.id}",
                 )
 
-        # A track with no accepted sample is skipped, leaving its stored value
-        # untouched. Embeddings are only applied in the write phase.
+        # Embeddings/provenance are applied in the write phase. Tracks with no
+        # acceptable sample have their embedding cleared (never silently reused).
         async with self._uow.transaction():
             repository = self._uow.repo(FaceTrackRepository)
             for track_id, embedding, embedding_model, embedding_dim in updates:
@@ -235,7 +240,7 @@ class TrackFaceEmbed:
                 row.embedding = embedding
                 row.embedding_model = embedding_model
                 row.embedding_dim = embedding_dim
-        return [track_id for track_id, _, _, _ in updates]
+        return embedded_ids
 
     async def _face_identity_available(self) -> bool:
         """Whether a face-identity backend and its artifact are configured."""
