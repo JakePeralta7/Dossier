@@ -227,7 +227,7 @@ def episode_toml_key(prefix: str) -> str:
 def is_generation_id(value: object) -> bool:
     """Whether ``value`` is a publish generation id (``uuid4().hex``).
 
-    Markers (export sidecars, QC and Pensieve pointers) name their
+    Markers (export sidecars, QC and roster-export pointers) name their
     generation object; a tampered marker must never point a reader outside
     the generation prefix, so readers accept only this exact shape.
     """
@@ -242,7 +242,7 @@ def is_generation_id(value: object) -> bool:
 # ------------------------------------------------------------ deliverable keys
 #
 # The exports-root twin of the workspace vocabulary above (Phase 3): rendered
-# exports and the Pensieve handoff live under an ``exports/``
+# rendered exports and the roster export bundle live under an ``exports/``
 # prefix on the shared bucket. Media bytes always land at a unique generation
 # key first; the sidecar/marker object at the final key is PUT last and is
 # the only authority a reader resolves through, so an in-flight reader keeps
@@ -271,30 +271,30 @@ def export_media_key(episode_id: object, revision: int, name: str, generation: s
     )
 
 
-def pensieve_slug_key(slug: str) -> str:
-    """``exports/pensieve/<slug>``: one show's handoff keyspace."""
+def roster_bundle_slug_key(slug: str) -> str:
+    """``exports/roster-bundles/<slug>``: one show's roster export keyspace."""
 
-    return object_key(EXPORTS_KEY_PREFIX, "pensieve", slug)
+    return object_key(EXPORTS_KEY_PREFIX, "roster-bundles", slug)
 
 
-def pensieve_file_key(slug: str, generation: str, relative_path: str) -> str:
-    """One handoff file of a generation: ``exports/pensieve/<slug>/generations/<gen>/<path>``."""
+def roster_bundle_file_key(slug: str, generation: str, relative_path: str) -> str:
+    """One roster export file: ``exports/roster-bundles/<slug>/generations/<gen>/<path>``."""
 
     return object_key(
-        EXPORTS_KEY_PREFIX, "pensieve", slug, "generations", generation, relative_path
+        EXPORTS_KEY_PREFIX, "roster-bundles", slug, "generations", generation, relative_path
     )
 
 
-def pensieve_manifest_key(slug: str, generation: str) -> str:
-    """The generation's ``manifest.json`` marker (object digests last)."""
+def roster_bundle_manifest_key(slug: str, generation: str) -> str:
+    """The generation's ``manifest.json`` marker (written last)."""
 
-    return pensieve_file_key(slug, generation, "manifest.json")
+    return roster_bundle_file_key(slug, generation, "manifest.json")
 
 
-def pensieve_current_key(slug: str) -> str:
-    """The handoff pointer object: ``exports/pensieve/<slug>/current``."""
+def roster_bundle_current_key(slug: str) -> str:
+    """The roster export pointer object: ``exports/roster-bundles/<slug>/current``."""
 
-    return object_key(EXPORTS_KEY_PREFIX, "pensieve", slug, "current")
+    return object_key(EXPORTS_KEY_PREFIX, "roster-bundles", slug, "current")
 
 
 def _qc_base_key(prefix: str, revision: int, label: str | None) -> str:
@@ -389,10 +389,10 @@ __all__ = [
     "manifest_key",
     "model_key",
     "object_key",
-    "pensieve_current_key",
-    "pensieve_file_key",
-    "pensieve_manifest_key",
-    "pensieve_slug_key",
+    "roster_bundle_current_key",
+    "roster_bundle_file_key",
+    "roster_bundle_manifest_key",
+    "roster_bundle_slug_key",
     "qc_current_key",
     "qc_dir",
     "qc_file_key",

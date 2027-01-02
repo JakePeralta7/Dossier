@@ -76,7 +76,7 @@ worker's onnxruntime build has one.
 `speechbrain/spkrec-ecapa-voxceleb` checkpoint (Apache-2.0 code and weights;
 only the upstream `speechbrain` org artifact is used). Select it with
 `DOSSIER_VOICE_BACKEND=ecapa-onnx` and
-`DOSSIER_VOICE_MODEL_PATH=<models_dir>/ecapa.onnx`; the default Pensieve
+`DOSSIER_VOICE_MODEL_PATH=<models_dir>/ecapa.onnx`; the default downstream consumer
 `eres2net` backend is unchanged. The backend (`app/embed/voice.py`) selects
 its front end from the graph's `frontend` metadata: ECAPA graphs declare
 `frontend=speechbrain-fbank` and compute SpeechBrain's own fbank
@@ -403,7 +403,7 @@ On a confirmed match that references a face track with an embedding,
 A stored row with cosine similarity >= 0.90 (`FACE_PRINT_DEDUPE_COSINE`) is the
 same face: it is replaced only when the new quality is strictly higher.
 Otherwise a new sample is inserted. Faceprints are internal biometric data and
-never appear in label or Pensieve exports.
+never appear in label or downstream consumer exports.
 
 ## Face track clustering
 
@@ -458,7 +458,7 @@ default-off and leave the raw behaviour unchanged:
 | `DOSSIER_VOICE_QMF_K` | `0.0` (`>= 0`) | Quality penalty on the voice gate (see below) |
 
 AS-norm applies only inside the identity suggester's voice ranking: face
-evidence is never adjusted, and the Pensieve handoff keeps raw cosine
+evidence is never adjusted, and the downstream consumer handoff keeps raw cosine
 scores and gates. Cohort math stays in-process; biometric vectors are
 never logged or exported (only the resulting scores leave the service).
 

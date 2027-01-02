@@ -144,12 +144,12 @@ def test_request_model_identity_drift_fails() -> None:
     from dossier_client.models import EpisodeIngest
 
     operations = [
-        replace(op, request_model=EpisodeIngest) if op.id == "exports_show_pensieve" else op
+        replace(op, request_model=EpisodeIngest) if op.id == "exports_show_roster_bundle" else op
         for op in default_registry()
     ]
     report = contract_check.check_contract(OperationRegistry(operations), SNAPSHOT)
     assert any(
-        "exports_show_pensieve" in failure and "request model" in failure
+        "exports_show_roster_bundle" in failure and "request model" in failure
         for failure in report.failures
     )
 

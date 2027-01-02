@@ -18,13 +18,13 @@ This document states the rules the software enforces and the rules the operator 
   record is `invalid`. An unreadable `expires_at` is `invalid`, never `active`.
 - The legacy `{"granted": true}` record stays active for every purpose. When `scopes` is
   present, a purpose must be listed to use the record; the purposes in use are `labels` and
-  `pensieve`.
+  `roster_export`.
 - Withdrawal makes a record inactive everywhere. It is also a deletion request for derived
   biometric samples (see below), not only a flag.
 - Both exports gate on consent. Label export refuses (`409`) when any confirmed person is not
-  active for `labels`, naming every offender and writing nothing. The Pensieve export skips a
-  person who is not active for `pensieve` and reports each state in its warnings and README.
-  The Pensieve seed contains only `person`, `seat` and `mic` rows; voiceprints and faceprints
+  active for `labels`, naming every offender and writing nothing. The roster export bundle export skips a
+  person who is not active for `roster_export` and reports each state in its warnings and README.
+  The roster export bundle seed contains only `person`, `seat` and `mic` rows; voiceprints and faceprints
   never leave Dossier.
 - Exported label consent is minimal and stable: `{"granted": <bool>, "status": <state>}`,
   plus `"scopes": [<sorted strings>]` only when the stored record had a `scopes` key.
@@ -141,7 +141,7 @@ Voiceprints and faceprints are biometric templates:
     the API/worker decode paths use PyAV's bundled FFmpeg libraries in-process) and
     does not redistribute that binary.
 - `THIRD_PARTY_NOTICES.md` (repo root) collects the third-party notices for the
-  components Dossier ships or fetches and is included in the Pensieve handoff; it
+  components Dossier ships or fetches and is included in the roster export bundle; it
   makes no new claims beyond this section and the per-model audit in
   [docs/models.md](models.md#license-audit) (verified / inferred / unverified status
   per model). Update this section first if an upstream licence changes.

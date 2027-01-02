@@ -137,7 +137,7 @@ describe("job kind registry contract", () => {
       "filmcraft_build",
       "filmcraft_render",
       "filmcraft_export",
-      "export_pensieve",
+      "export_roster_bundle",
     ]);
   });
 

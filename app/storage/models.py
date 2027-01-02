@@ -171,7 +171,7 @@ _CACHES_LOCK = threading.Lock()
 def shared_model_cache(models_dir: Path, max_bytes: int) -> ModelDownloadCache:
     """One process-wide download cache per ``(models_dir, cap)``.
 
-    Mirrors the working-set cache singleton: concurrent startup/Pensieve
+    Mirrors the working-set cache singleton: concurrent startup/export
     materialization in one process shares pin state and validity sidecars.
     """
 

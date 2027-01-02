@@ -29,9 +29,9 @@ from app.services.jobs import JobService
 from app.services.matches import MatchService
 from app.services.media import MediaService
 from app.services.models import TrainingRunService
-from app.services.pensieve import PensieveExportService
 from app.services.people import PersonService
 from app.services.resources import ResourceService
+from app.services.roster_export import RosterExportBundleService
 from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from app.services.stats import StatsService
@@ -164,8 +164,8 @@ def get_training_run_service(uow: UoWDep) -> TrainingRunService:
     return TrainingRunService(uow)
 
 
-def get_pensieve_export_service(uow: UoWDep) -> PensieveExportService:
-    return PensieveExportService(uow)
+def get_roster_export_bundle_service(uow: UoWDep) -> RosterExportBundleService:
+    return RosterExportBundleService(uow)
 
 
 def get_resource_service(uow: UoWDep) -> ResourceService:
@@ -197,7 +197,9 @@ StatsServiceDep = Annotated[StatsService, Depends(get_stats_service)]
 MatchServiceDep = Annotated[MatchService, Depends(get_match_service)]
 IdentityServiceDep = Annotated[IdentityService, Depends(get_identity_service)]
 TrainingRunServiceDep = Annotated[TrainingRunService, Depends(get_training_run_service)]
-PensieveExportServiceDep = Annotated[PensieveExportService, Depends(get_pensieve_export_service)]
+RosterExportBundleServiceDep = Annotated[
+    RosterExportBundleService, Depends(get_roster_export_bundle_service)
+]
 ResourceServiceDep = Annotated[ResourceService, Depends(get_resource_service)]
 EditProjectServiceDep = Annotated[EditProjectService, Depends(get_edit_project_service)]
 EditSessionServiceDep = Annotated[EditSessionService, Depends(get_edit_session_service)]

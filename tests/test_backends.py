@@ -38,7 +38,7 @@ LAZY_IMPORT_MODULES = (
 
 @pytest.mark.parametrize(
     "case",
-    ["backends", "asr", "labels", "pensieve-check-tool", "schema-only"],
+    ["backends", "asr", "labels", "roster_export_bundle-check-tool", "schema-only"],
 )
 @pytest.mark.slow
 def test_import_laziness_harness(case: str) -> None:
@@ -47,7 +47,7 @@ def test_import_laziness_harness(case: str) -> None:
     A fresh interpreter blocks the heavy libraries at import time (or, for
     the check-tool/schema-only cases, proves the app layer is not imported).
     This replaces the per-file subprocess copies in backends/asr/labels/
-    pensieve.
+    roster_export_bundle.
     """
     if case == "backends":
         blocked, modules = HEAVY_MODULES, LAZY_IMPORT_MODULES
@@ -103,10 +103,10 @@ for module in ("app.annotate.rttm", "app.annotate.labels",
 print("ok")
 """
         env_extra = {}
-    elif case == "pensieve-check-tool":
+    elif case == "roster_export_bundle-check-tool":
         script = f"""
 import ast, pathlib
-tree = ast.parse(pathlib.Path({str(ROOT / "tools" / "check_pensieve_seed.py")!r}).read_text(encoding="utf-8"))
+tree = ast.parse(pathlib.Path({str(ROOT / "tools" / "check_roster_export_bundle.py")!r}).read_text(encoding="utf-8"))
 for node in ast.walk(tree):
     if isinstance(node, ast.Import):
         for alias in node.names:

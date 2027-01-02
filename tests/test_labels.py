@@ -551,7 +551,7 @@ async def test_export_blocks_on_consent_and_names_every_offender(
     show, episode, _, datasets, root, store = await _setup(uow, tmp_path)
     withdrawn = await _person(uow, show.id, "Withdrawn", consent={"status": "withdrawn"})
     unscoped = await _person(
-        uow, show.id, "Unscoped", consent={"granted": True, "scopes": ["pensieve"]}
+        uow, show.id, "Unscoped", consent={"granted": True, "scopes": ["roster_export"]}
     )
     active = await _person(uow, show.id, "Active", consent={"granted": True})
     service = MatchService(uow, datasets_dir=datasets, store=store)

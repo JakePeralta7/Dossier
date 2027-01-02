@@ -11,7 +11,7 @@ with every metadata default derived from today's tables:
 - RERUN_SUCCEEDED_KINDS / _DEVICE_KINDS / _UNCONDITIONAL_DEVICE_KINDS /
   ANALYSIS_STAGES from app.services.jobs_validation (re-exported by the
   app.services.jobs facade).
-- Exporter specs for labels/Pensieve declare their consent purpose and
+- Exporter specs for export jobs declare their consent purpose and
   requires_cleared in the spec; the consent gates stay inside the service
   implementations (fail-closed), never granted or bypassed by metadata.
 - Backend factories from FACE_DETECTORS, DIARIZERS, ASD_BACKENDS,
@@ -190,7 +190,7 @@ def _provider_family_errors(families: tuple[ProviderFamily, ...]) -> list[str]:
 #: Exporter task kind -> consent purpose declared in its spec metadata.
 _EXPORTER_PURPOSES: dict[str, str] = {
     "export_labels": "labels",
-    "export_pensieve": "pensieve",
+    "export_roster_bundle": "roster_export",
 }
 
 #: Function attribute linking a provider closure to the registry class it wraps.

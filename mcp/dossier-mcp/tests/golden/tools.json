@@ -428,17 +428,17 @@
       "type": "object"
     }
   },
-  "exports_show_pensieve": {
+  "exports_show_roster_bundle": {
     "annotations": {
       "destructive_hint": false,
       "idempotent_hint": false,
       "open_world_hint": true,
       "read_only_hint": false
     },
-    "description": "Queue a Pensieve export for a show (optional model selection; returns the job).",
+    "description": "Queue a roster export bundle for a show (optional model selection; returns the job).",
     "input_schema": {
       "$defs": {
-        "PensieveExportRequest": {
+        "RosterExportBundleRequest": {
           "additionalProperties": true,
           "properties": {
             "asd_model_id": {
@@ -478,7 +478,7 @@
               "title": "Voice Model Id"
             }
           },
-          "title": "PensieveExportRequest",
+          "title": "RosterExportBundleRequest",
           "type": "object"
         }
       },
@@ -486,7 +486,7 @@
         "body": {
           "anyOf": [
             {
-              "$ref": "#/$defs/PensieveExportRequest"
+              "$ref": "#/$defs/RosterExportBundleRequest"
             },
             {
               "type": "null"

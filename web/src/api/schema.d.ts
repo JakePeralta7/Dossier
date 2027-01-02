@@ -1534,7 +1534,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/shows/{show_id}/export/pensieve": {
+    "/api/shows/{show_id}/export/roster-bundle": {
         parameters: {
             query?: never;
             header?: never;
@@ -1544,13 +1544,13 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Export Show Pensieve
-         * @description Write ``exports/<show-slug>/`` (seed, thresholds, weights, README).
+         * Export Show Roster Bundle
+         * @description Write a Dossier roster export bundle (roster, thresholds, weights, manifest).
          *
          *     The body is optional. Repeating an identical request reuses the job; a
          *     failed or cancelled one is reset so a re-export can run under the same id.
          */
-        post: operations["export_show_pensieve_api_shows__show_id__export_pensieve_post"];
+        post: operations["export_show_roster_bundle_api_shows__show_id__export_roster_bundle_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2602,7 +2602,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/shows/{show_id}/export/pensieve": {
+    "/api/v1/shows/{show_id}/export/roster-bundle": {
         parameters: {
             query?: never;
             header?: never;
@@ -2612,13 +2612,13 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Exports Show Pensieve
-         * @description Write ``exports/<show-slug>/`` (seed, thresholds, weights, README).
+         * Exports Show Roster Bundle
+         * @description Write a Dossier roster export bundle (roster, thresholds, weights, manifest).
          *
          *     The body is optional. Repeating an identical request reuses the job; a
          *     failed or cancelled one is reset so a re-export can run under the same id.
          */
-        post: operations["exports_show_pensieve"];
+        post: operations["exports_show_roster_bundle"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4533,21 +4533,6 @@ export interface components {
              */
             events: number;
         };
-        /**
-         * PensieveExportRequest
-         * @description Optional body for ``POST /api/shows/{id}/export/pensieve``.
-         */
-        PensieveExportRequest: {
-            /** Voice Model Id */
-            voice_model_id?: string | null;
-            /** Asd Model Id */
-            asd_model_id?: string | null;
-            /**
-             * Include Weights
-             * @default true
-             */
-            include_weights: boolean;
-        };
         /** PersonCreate */
         PersonCreate: {
             /**
@@ -4897,6 +4882,21 @@ export interface components {
             /** Persons */
             persons: components["schemas"]["PersonStatsOut"][];
             coverage: components["schemas"]["CoverageStatsOut"];
+        };
+        /**
+         * RosterExportBundleRequest
+         * @description Optional body for ``POST /api/shows/{id}/export/roster-bundle``.
+         */
+        RosterExportBundleRequest: {
+            /** Voice Model Id */
+            voice_model_id?: string | null;
+            /** Asd Model Id */
+            asd_model_id?: string | null;
+            /**
+             * Include Weights
+             * @default true
+             */
+            include_weights: boolean;
         };
         /**
          * S3ConnectionTestOut
@@ -10373,7 +10373,7 @@ export interface operations {
             };
         };
     };
-    export_show_pensieve_api_shows__show_id__export_pensieve_post: {
+    export_show_roster_bundle_api_shows__show_id__export_roster_bundle_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -10384,7 +10384,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": components["schemas"]["PensieveExportRequest"] | null;
+                "application/json": components["schemas"]["RosterExportBundleRequest"] | null;
             };
         };
         responses: {
@@ -14380,7 +14380,7 @@ export interface operations {
             };
         };
     };
-    exports_show_pensieve: {
+    exports_show_roster_bundle: {
         parameters: {
             query?: never;
             header?: never;
@@ -14391,7 +14391,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": components["schemas"]["PensieveExportRequest"] | null;
+                "application/json": components["schemas"]["RosterExportBundleRequest"] | null;
             };
         };
         responses: {

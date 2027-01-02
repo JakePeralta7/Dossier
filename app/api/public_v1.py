@@ -160,7 +160,11 @@ PUBLIC_OPERATIONS: tuple[PublicOperation, ...] = (
     PublicOperation("POST", "/api/episodes/{episode_id}/seats/derive", "identity_derive_seats"),
     # exports (job-accepting JSON endpoints only; downloads stay out)
     PublicOperation("POST", "/api/episodes/{episode_id}/export", "exports_episode"),
-    PublicOperation("POST", "/api/shows/{show_id}/export/pensieve", "exports_show_pensieve"),
+    PublicOperation(
+        "POST",
+        "/api/shows/{show_id}/export/roster-bundle",
+        "exports_show_roster_bundle",
+    ),
     # jobs
     PublicOperation("POST", "/api/jobs", "jobs_enqueue"),
     PublicOperation("GET", "/api/jobs", "jobs_list"),

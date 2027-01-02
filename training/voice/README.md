@@ -66,8 +66,8 @@ proven to load this custom graph. Dossier therefore registers
 `eres2net-onnx` in `app/embed/voice.py`: it computes the Kaldi-compatible fbank
 front end in numpy, reads the graph metadata (`sample_rate`, `fbank_dim`,
 `mean_norm`, `input_frames`, `output_dim`), runs onnxruntime lazily and
-unit-normalises the result. The published Pensieve model keeps using the
-`eres2net` sherpa backend, so Pensieve compatibility is not silently broken.
+unit-normalises the result. The published upstream model keeps using the
+`eres2net` sherpa backend, so default compatibility is not silently broken.
 The exported graph is also kept as a checkpoint (`best.ckpt`) and its metadata
 is written to `voice.meta.json` for future sherpa-compatible conversion.
 

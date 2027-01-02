@@ -10,7 +10,7 @@ Scores are cosine *similarities* between one diarization cluster (or face
 track) and a per-person centroid, built exactly like the voice calibrator
 builds its centroids: unit-normalise every stored sample, average,
 re-normalise. Voice candidates are gated by the shared voice resolver, so
-they use the same gates as the Pensieve handoff; face candidates are gated
+they use the same gates as the roster export bundle; face candidates are gated
 by the parallel face resolver. ``match_floor``/``match_margin``
 (and their face counterparts) are similarities: a cosine distance is never
 compared to them. Two opt-in voice calibrations default off and leave that

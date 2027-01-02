@@ -463,18 +463,20 @@ def test_provider_catalog_frontends_and_dimensions_match_contract() -> None:
         }
 
 
-def test_exporter_specs_declare_purpose_and_requires_cleared_only_for_labels_pensieve() -> None:
+def test_exporter_specs_declare_purpose_and_requires_cleared_only_for_labels_roster_export_bundle() -> (
+    None
+):
     tasks = build_catalogs()["tasks"]
     labels = tasks.get("export_labels")
-    pensieve = tasks.get("export_pensieve")
+    roster_export_bundle = tasks.get("export_roster_bundle")
     assert labels.category == "exporter"
     assert labels.purpose == "labels"
     assert labels.requires_cleared is True
-    assert pensieve.category == "exporter"
-    assert pensieve.purpose == "pensieve"
-    assert pensieve.requires_cleared is True
+    assert roster_export_bundle.category == "exporter"
+    assert roster_export_bundle.purpose == "roster_export"
+    assert roster_export_bundle.requires_cleared is True
     for kind, spec in tasks.items():
-        if kind in {"export_labels", "export_pensieve"}:
+        if kind in {"export_labels", "export_roster_bundle"}:
             continue
         assert spec.purpose is None, kind
         assert spec.requires_cleared is False, kind

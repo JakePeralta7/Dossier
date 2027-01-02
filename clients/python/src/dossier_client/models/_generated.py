@@ -519,15 +519,6 @@ class PairOverlapOut(BaseModel):
     ]
 
 
-class PensieveExportRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="allow",
-    )
-    voice_model_id: Annotated[UUID | None, Field(title="Voice Model Id")] = None
-    asd_model_id: Annotated[UUID | None, Field(title="Asd Model Id")] = None
-    include_weights: Annotated[bool | None, Field(title="Include Weights")] = True
-
-
 class PersonCreate(BaseModel):
     model_config = ConfigDict(
         extra="allow",
@@ -600,6 +591,15 @@ class ResourceUpdate(BaseModel):
     )
     name: Annotated[Name1 | None, Field(title="Name")] = None
     metadata: Annotated[dict[str, Any] | None, Field(title="Metadata")] = None
+
+
+class RosterExportBundleRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    voice_model_id: Annotated[UUID | None, Field(title="Voice Model Id")] = None
+    asd_model_id: Annotated[UUID | None, Field(title="Asd Model Id")] = None
+    include_weights: Annotated[bool | None, Field(title="Include Weights")] = True
 
 
 class SeasonCreate(BaseModel):

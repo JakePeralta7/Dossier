@@ -7487,14 +7487,14 @@
         }
       }
     },
-    "/api/shows/{show_id}/export/pensieve": {
+    "/api/shows/{show_id}/export/roster-bundle": {
       "post": {
         "tags": [
           "exports"
         ],
-        "summary": "Export Show Pensieve",
-        "description": "Write ``exports/<show-slug>/`` (seed, thresholds, weights, README).\n\nThe body is optional. Repeating an identical request reuses the job; a\nfailed or cancelled one is reset so a re-export can run under the same id.",
-        "operationId": "export_show_pensieve_api_shows__show_id__export_pensieve_post",
+        "summary": "Export Show Roster Bundle",
+        "description": "Write a Dossier roster export bundle (roster, thresholds, weights, manifest).\n\nThe body is optional. Repeating an identical request reuses the job; a\nfailed or cancelled one is reset so a re-export can run under the same id.",
+        "operationId": "export_show_roster_bundle_api_shows__show_id__export_roster_bundle_post",
         "parameters": [
           {
             "name": "show_id",
@@ -7513,7 +7513,7 @@
               "schema": {
                 "anyOf": [
                   {
-                    "$ref": "#/components/schemas/PensieveExportRequest"
+                    "$ref": "#/components/schemas/RosterExportBundleRequest"
                   },
                   {
                     "type": "null"
@@ -14090,15 +14090,15 @@
         ]
       }
     },
-    "/api/v1/shows/{show_id}/export/pensieve": {
+    "/api/v1/shows/{show_id}/export/roster-bundle": {
       "post": {
         "tags": [
           "public-v1",
           "public-v1"
         ],
-        "summary": "Exports Show Pensieve",
-        "description": "Write ``exports/<show-slug>/`` (seed, thresholds, weights, README).\n\nThe body is optional. Repeating an identical request reuses the job; a\nfailed or cancelled one is reset so a re-export can run under the same id.",
-        "operationId": "exports_show_pensieve",
+        "summary": "Exports Show Roster Bundle",
+        "description": "Write a Dossier roster export bundle (roster, thresholds, weights, manifest).\n\nThe body is optional. Repeating an identical request reuses the job; a\nfailed or cancelled one is reset so a re-export can run under the same id.",
+        "operationId": "exports_show_roster_bundle",
         "parameters": [
           {
             "name": "show_id",
@@ -14117,7 +14117,7 @@
               "schema": {
                 "anyOf": [
                   {
-                    "$ref": "#/components/schemas/PensieveExportRequest"
+                    "$ref": "#/components/schemas/RosterExportBundleRequest"
                   },
                   {
                     "type": "null"
@@ -19838,43 +19838,6 @@
         ],
         "title": "PairOverlapOut"
       },
-      "PensieveExportRequest": {
-        "properties": {
-          "voice_model_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Voice Model Id"
-          },
-          "asd_model_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Asd Model Id"
-          },
-          "include_weights": {
-            "type": "boolean",
-            "title": "Include Weights",
-            "default": true
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "PensieveExportRequest",
-        "description": "Optional body for ``POST /api/shows/{id}/export/pensieve``."
-      },
       "PersonCreate": {
         "properties": {
           "show_id": {
@@ -20617,6 +20580,43 @@
           "coverage"
         ],
         "title": "RollupStatsOut"
+      },
+      "RosterExportBundleRequest": {
+        "properties": {
+          "voice_model_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice Model Id"
+          },
+          "asd_model_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asd Model Id"
+          },
+          "include_weights": {
+            "type": "boolean",
+            "title": "Include Weights",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RosterExportBundleRequest",
+        "description": "Optional body for ``POST /api/shows/{id}/export/roster-bundle``."
       },
       "S3ConnectionTestOut": {
         "properties": {

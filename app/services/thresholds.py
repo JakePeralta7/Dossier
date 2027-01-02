@@ -4,7 +4,7 @@
 better, and a cosine distance must never be compared to them. The M7 train
 worker stores calibrated values on the voice model's ``metrics["thresholds"]``;
 without a calibrated model the application settings are the fallback. Identity
-suggestions and the Pensieve handoff resolve their voice gates here so the two
+suggestions and the roster export bundle resolve their voice gates here so the two
 can never drift apart. Face candidates resolve through the parallel face
 resolver: a calibrated face model wins, then the face-specific settings
 (each unset one inheriting its legacy counterpart as a temporary fallback).

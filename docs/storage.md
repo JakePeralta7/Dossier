@@ -567,7 +567,7 @@ on it.
 
 ### Object store (Phase 3): deliverables (`exports`)
 
-Rendered exports and the Pensieve handoff live on the same bucket behind the
+Rendered exports and the roster export bundle live on the same bucket behind the
 same single key, under an `exports/` prefix. FilmCraft still renders exports
 and stills to local scratch (the ffmpeg it spawns internally needs seekable
 files); only the publish and the reads move. An export download requires its
@@ -589,28 +589,28 @@ Publish protocols (each documented in its module):
   under the workspace QC prefix: stills, `manifest.json` digests, then the
   `current` pointer (the labels pattern). The build publish stays
   best-effort (redacted log, never fails the build).
-- **Pensieve** builds its tree locally (SQLite seed included), then PUTs
-  it to `exports/pensieve/<slug>/generations/<gen>/` with `manifest.json`
+- **roster export bundle** builds its tree locally (SQLite seed included), then PUTs
+  it to `exports/roster_export_bundle/<slug>/generations/<gen>/` with `manifest.json`
   last in the generation and a `current` pointer after it. There is no
   download API - retrieval is manual against the same endpoint/bucket:
-  read the pointer object `exports/pensieve/<slug>/current` (its body is
+  read the pointer object `exports/roster_export_bundle/<slug>/current` (its body is
   the generation id), then sync that generation prefix and verify the
-  digests in its `manifest.json` before importing into Pensieve:
+  digests in its `manifest.json` before importing into roster export bundle:
 
   ```sh
   GEN=$(aws --endpoint-url "$DOSSIER_S3_ENDPOINT_URL" s3 cp \
-    "s3://$DOSSIER_S3_BUCKET/exports/pensieve/<slug>/current" -)
+    "s3://$DOSSIER_S3_BUCKET/exports/roster_export_bundle/<slug>/current" -)
   aws --endpoint-url "$DOSSIER_S3_ENDPOINT_URL" s3 cp --recursive \
-    "s3://$DOSSIER_S3_BUCKET/exports/pensieve/<slug>/generations/$GEN/" \
-    ./pensieve-handoff/
+    "s3://$DOSSIER_S3_BUCKET/exports/roster-bundles/<slug>/generations/$GEN/" \
+    ./roster-export-bundle/
   ```
 
   Credentials come from the same key files as the app
   (`DOSSIER_S3_ACCESS_KEY_FILE`/`DOSSIER_S3_SECRET_KEY_FILE`, exported as
   `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`); an `rclone copy` from an
   `s3` remote configured for that endpoint/bucket with the same
-  `exports/pensieve/<slug>/generations/$GEN` paths is equivalent. The job
-  result states the generation written. A Pensieve tree copied by the
+  `exports/roster-bundles/<slug>/generations/$GEN` paths is equivalent. The job
+  result states the generation written. A roster export bundle copied by the
   cutover tool from a local-mode exports root lands verbatim at
   `exports/<slug>/` instead (no pointer was ever published for it) and is
   retrieved from that prefix the same way.
@@ -778,7 +778,7 @@ before for local files - absolute paths are host files in every mode,
 relative paths read under `models_dir` - and in `s3` mode a relative row
 (`voice.onnx`, or a full `models/voice.onnx` key) is materialized through
 the download cache, SHA-verified against `metrics["sha256"]` when the
-row records one (Pensieve weights use this; legacy absolute rows are
+row records one (model weight exports use this; legacy absolute rows are
 unchanged and never looked up in the bucket). Paths pinned outside
 `models_dir` by an explicit `DOSSIER_*_MODEL_PATH` stay host files and
 are never uploaded.
@@ -876,7 +876,7 @@ when one is present, so re-runs verify/skip (or repair in place) an
 already-transformed pair instead of re-generating it; a stale
 verbatim media object left by an earlier byte-for-byte copy is
 removed once the transformed marker is live. Other exports-root
-files (e.g. legacy Pensieve trees) still copy verbatim. A missing
+files (e.g. legacy export trees) still copy verbatim. A missing
 source root exits 2 (an empty scan never looks like success), and a
 mid-stream read failure fails only that object (`stream read
 failed`), never the whole copy.

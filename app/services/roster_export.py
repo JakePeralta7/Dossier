@@ -1,56 +1,24 @@
-"""Pensieve handoff export: roster seed, thresholds, weights and a README.
+"""Roster export bundle: neutral roster mapping, thresholds, weights, manifest.
 
-Pensieve owns the edit side of a show; Dossier owns the roster. This service
-writes the one-way handoff described in plan §11::
+Dossier owns this bundle format. It contains only roster/seat/mic mapping data
+(no biometrics, no media, no embeddings), calibrated thresholds, and optionally
+model weight files. People without active consent for the ``roster_export``
+purpose are skipped and reported.
 
-    exports/<show-slug>/
-      weights/voice.onnx
-      weights/asd.pt
-      thresholds.toml
-      show.db.seed
-      README.md
-      THIRD_PARTY_NOTICES.md
-      manifest.json
-
-Only ``person``, ``seat`` and ``mic`` rows leave Dossier. Voiceprints and
-faceprints are biometric data and are never read here; the seed still carries
-Pensieve's empty ``voiceprint``/``faceprint`` tables so the file opens as a
-show database. People without active consent for the Pensieve purpose are
-skipped, and the skip is reported (with each person's consent state) in the
-README and the returned manifest.
-
-``show.db.seed`` is SQLite built with Pensieve's SHOW_V1 schema. The DDL below
-is a deliberately frozen copy of ``<Pensieve>/src/pensieve/store/schema.py``
-(``SHOW_V1``) and ``APPLICATION_ID`` from ``.../store/db.py``; the app does not
-import Pensieve and must not start depending on it.
-
-The whole tree is written into a sibling temporary directory and then moved
-into place, so a failed export never leaves a half-written handoff.
-
-Object-store mode (Phase 3) keeps that
-local build (the SQLite seed needs a seekable file) and then PUTs the tree
-to a unique generation prefix, ``manifest.json`` (the existing object
-digests) last inside the generation, and a ``current`` pointer object
-after it - the Task 3 labels pattern. There is no local tree to consume
-and no download API in this phase: retrieval is the Phase 5
-copy/download tooling, and the job result states the generation written.
-
-Model weights resolve through the models download cache when the models
-backend is ``s3`` (Phase 5): a bucket-relative ``model.path`` row is
-materialized (SHA-verified against the row's metrics when recorded)
-before copying; absolute legacy rows keep resolving as local host files.
+The whole tree is written into a sibling temporary directory and then published
+to the exports object store as a unique generation (``manifest.json`` last, then
+``current`` pointer) so a failed export never leaves a half-written handoff.
 """
 
 from __future__ import annotations
 
 import hashlib
 import io
-import json
 import logging
 import os
 import shutil
 import tempfile
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -63,42 +31,34 @@ import anyio
 from app import __version__
 from app.config import settings
 from app.core.exceptions import InvalidOperationError, StorageError
+from app.models.mic import Mic
 from app.models.model import Model
+from app.models.person import Person
+from app.models.seat import Seat
 from app.models.show import Show
 from app.repositories.model import ModelRepository
-from app.repositories.person import (
-    MicRepository,
-    PersonRepository,
-    SeatRepository,
-)
+from app.repositories.person import MicRepository, PersonRepository, SeatRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
-from app.services.exporting import canonical_digest
-from app.services.paths import model_key, pensieve_current_key, pensieve_file_key
-from app.services.pensieve_seed import (
+from app.services.paths import model_key, roster_bundle_current_key, roster_bundle_file_key
+from app.services.roster_export_bundle import (
     MANIFEST_NAME,
-    PENSIEVE_APPLICATION_ID,
-    PENSIEVE_SHOW_SCHEMA_VERSION,
-    SHOW_V1,
-    THIRD_PARTY_NOTICES,
+    NOTICES_NAME,
+    README_NAME,
+    ROSTER_NAME,
+    THRESHOLDS_NAME,
     WEIGHT_NAMES,
+    WEIGHTS_DIR_NAME,
     WeightSource,
-    _close_stream_quietly,
-    _ddl_sha256,
-    _mic_rows,
-    _model_file,
-    _noop_progress,
-    _person_rows,
-    _render_notices,
-    _render_readme,
-    _render_thresholds_toml,
-    _seat_rows,
-    _split_by_consent,
-    _tree_digests,
+    build_manifest,
+    build_roster_payload,
     export_directory,
-)
-from app.services.pensieve_seed import (
-    _write_seed as _write_seed,
+    file_inventory,
+    render_notices,
+    render_readme,
+    render_thresholds,
+    split_by_consent,
+    write_json,
 )
 from app.services.thresholds import resolve_match_thresholds
 from app.storage import exports_store as make_exports_store
@@ -107,17 +67,18 @@ from app.storage import put_stream_file
 from app.storage.base import CHUNK_SIZE, ObjectStore
 from app.storage.models import shared_model_cache
 
-logger = logging.getLogger("dossier.pensieve")
+logger = logging.getLogger("dossier.roster_export")
 
 Progress = Callable[[float, str], Awaitable[None]]
 
 
 @dataclass(frozen=True, slots=True)
-class PensieveExportManifest:
+class RosterExportBundleManifest:
     """Everything the export wrote, plus what it deliberately left behind."""
 
     show_id: UUID
     show_name: str
+    bundle_id: str
     person_count: int
     seat_count: int
     mic_count: int
@@ -130,13 +91,19 @@ class PensieveExportManifest:
     generation: str | None = None
 
 
-class PensieveExportService(BaseService):
-    """Write the Pensieve handoff for one show.
+def _close_stream_quietly(stream: object) -> None:
+    close = getattr(stream, "close", None)
+    if callable(close):
+        with suppress(Exception):
+            close()
 
-    The service reads through repositories and performs every file write off
-    the event loop. It never starts a transaction: the caller (a task or a
-    request) owns the unit of work.
-    """
+
+async def _noop_progress(_value: float, _message: str) -> None:
+    return None
+
+
+class RosterExportBundleService(BaseService):
+    """Write the Dossier-owned roster export bundle for one show."""
 
     def __init__(
         self,
@@ -154,13 +121,10 @@ class PensieveExportService(BaseService):
         self._models_dir = Path(settings.models_dir if models_dir is None else models_dir)
         self._models_store_injected = models_store
         self._models_store_cache: ObjectStore | None = None
-        # Bucket weights downloaded to scratch for one export (deleted after).
         self._temp_model_files: list[Path] = []
 
     @property
     def _exports_store(self) -> ObjectStore:
-        """The exports store, built on first use (mirrors ``_models_store``)."""
-
         if self._exports_store_cache is None:
             self._exports_store_cache = make_exports_store(
                 settings, injected=self._exports_store_injected
@@ -169,20 +133,14 @@ class PensieveExportService(BaseService):
 
     @property
     def _models_store(self) -> ObjectStore:
-        """The models store, built on first use (see EditProjectService)."""
-
         if self._models_store_cache is None:
             self._models_store_cache = make_models_store(
                 settings, injected=self._models_store_injected
             )
         return self._models_store_cache
 
-    # ------------------------------------------------------------------ reads
-
     async def require_show(self, show_id: UUID) -> Show:
         return await self._uow.repository(Show).require(show_id)
-
-    # ------------------------------------------------------------------ export
 
     async def export(
         self,
@@ -192,7 +150,7 @@ class PensieveExportService(BaseService):
         asd_model_id: UUID | None = None,
         include_weights: bool = True,
         progress: Progress | None = None,
-    ) -> PensieveExportManifest:
+    ) -> RosterExportBundleManifest:
         report = progress or _noop_progress
         show = await self.require_show(show_id)
         await report(0.05, "reading roster")
@@ -201,16 +159,16 @@ class PensieveExportService(BaseService):
         seats = await self._uow.repo(SeatRepository).list_for_show(show_id)
         mics = await self._uow.repo(MicRepository).list_for_show(show_id)
 
-        exported, skipped = _split_by_consent(people)
+        exported, skipped = split_by_consent(people, purpose="roster_export")
         exported_ids = {person.id for person in exported}
-        seat_rows = [seat for seat in seats if seat.person_id in exported_ids]
-        mic_rows = [mic for mic in mics if mic.person_id in exported_ids]
+        exported_seats = [seat for seat in seats if seat.person_id in exported_ids]
+        exported_mics = [mic for mic in mics if mic.person_id in exported_ids]
 
         warnings: list[str] = []
         if skipped:
             warnings.append(
                 f"skipped {len(skipped)} person(s) without active consent for "
-                "pensieve: " + ", ".join(skipped)
+                "roster_export: " + ", ".join(skipped)
             )
 
         await report(0.25, "reading thresholds and weights")
@@ -228,13 +186,13 @@ class PensieveExportService(BaseService):
             warnings.append("weights were not requested; weights/ is empty")
             weights_note = (
                 "Weights were omitted by request. Copy `voice.onnx` and "
-                "`asd.pt` into this directory before importing into Pensieve."
+                "`asd.pt` into this directory before using the bundle."
             )
 
         target = export_directory(self._exports_dir, show.name)
         temporary = target.parent / f".{target.name}.tmp-{uuid4().hex}"
         generated_at = datetime.now(UTC).isoformat()
-        roster_ids = sorted(str(person.id) for person in exported)
+        bundle_id = uuid4().hex
         await report(0.4, "writing export tree")
 
         generation: str | None = None
@@ -243,27 +201,20 @@ class PensieveExportService(BaseService):
                 partial(
                     _write_tree,
                     temporary,
-                    show_id=show.id,
-                    roster_ids=roster_ids,
+                    bundle_id=bundle_id,
                     generated_at=generated_at,
-                    person_rows=_person_rows(exported),
-                    seat_rows=_seat_rows(seat_rows),
-                    mic_rows=_mic_rows(mic_rows),
+                    dossier_version=__version__,
+                    git_sha=_git_sha(),
+                    show=show,
+                    exported_people=exported,
+                    exported_seats=exported_seats,
+                    exported_mics=exported_mics,
+                    skipped=skipped,
+                    warnings=warnings,
+                    threshold_source=threshold_source,
+                    floor=floor,
+                    margin=margin,
                     weights=weights,
-                    thresholds=_render_thresholds_toml(floor, margin),
-                    readme=_render_readme(
-                        show=show,
-                        person_count=len(exported),
-                        seat_count=len(seat_rows),
-                        mic_count=len(mic_rows),
-                        skipped=skipped,
-                        warnings=warnings,
-                        threshold_source=threshold_source,
-                        floor=floor,
-                        margin=margin,
-                        weights=weights,
-                        weights_note=weights_note,
-                    ),
                     weights_note=weights_note,
                 )
             )
@@ -277,33 +228,23 @@ class PensieveExportService(BaseService):
         finally:
             self._cleanup_temp_models()
 
-        await report(1.0, "Pensieve export written")
-        if generation is not None:
-            logger.info(
-                "exported show %s generation %s (%d people, %d seats, %d mics, %d skipped)",
-                show_id,
-                generation,
-                len(exported),
-                len(seat_rows),
-                len(mic_rows),
-                len(skipped),
-            )
-        else:
-            logger.info(
-                "exported show %s to %s (%d people, %d seats, %d mics, %d skipped)",
-                show_id,
-                target,
-                len(exported),
-                len(seat_rows),
-                len(mic_rows),
-                len(skipped),
-            )
-        return PensieveExportManifest(
+        await report(1.0, "Roster export bundle written")
+        logger.info(
+            "exported roster bundle for show %s generation %s (%d people, %d seats, %d mics, %d skipped)",
+            show_id,
+            generation,
+            len(exported),
+            len(exported_seats),
+            len(exported_mics),
+            len(skipped),
+        )
+        return RosterExportBundleManifest(
             show_id=show.id,
             show_name=show.name,
+            bundle_id=bundle_id,
             person_count=len(exported),
-            seat_count=len(seat_rows),
-            mic_count=len(mic_rows),
+            seat_count=len(exported_seats),
+            mic_count=len(exported_mics),
             skipped_people=tuple(skipped),
             warnings=tuple(warnings),
             threshold_source=threshold_source,
@@ -318,30 +259,23 @@ class PensieveExportService(BaseService):
 
         store = self._exports_store
         files = await anyio.to_thread.run_sync(
-            partial(
-                sorted,
-                (path for path in temporary.rglob("*") if path.is_file()),
-            )
+            partial(sorted, (path for path in temporary.rglob("*") if path.is_file()))
         )
         for path in files:
             relative = path.relative_to(temporary).as_posix()
             if relative == MANIFEST_NAME:
                 continue
-            await put_stream_file(store, pensieve_file_key(slug, generation, relative), path)
+            await put_stream_file(store, roster_bundle_file_key(slug, generation, relative), path)
         manifest_path = temporary / MANIFEST_NAME
         await put_stream_file(
-            store, pensieve_file_key(slug, generation, MANIFEST_NAME), manifest_path
+            store, roster_bundle_file_key(slug, generation, MANIFEST_NAME), manifest_path
         )
         pointer = generation.encode("utf-8")
         await store.put_stream(
-            pensieve_current_key(slug), io.BytesIO(pointer), size_hint=len(pointer)
+            roster_bundle_current_key(slug), io.BytesIO(pointer), size_hint=len(pointer)
         )
 
-    # ------------------------------------------------------------------ internals
-
     async def _thresholds(self, voice_model_id: UUID | None) -> tuple[float, float, str]:
-        """Measured thresholds from the voice model, else the app settings."""
-
         return await resolve_match_thresholds(self._uow, voice_model_id)
 
     async def _copy_weights(
@@ -350,12 +284,6 @@ class PensieveExportService(BaseService):
         voice_model_id: UUID | None,
         asd_model_id: UUID | None,
     ) -> tuple[tuple[WeightSource, ...], list[str], str | None]:
-        """Pick one file per kind and copy it into the temp tree later.
-
-        The copy happens in :func:`_write_tree`; here only the readable source
-        is resolved so a missing file becomes a warning, not a failed export.
-        """
-
         explicit = {"voice": voice_model_id, "asd": asd_model_id}
         selected: list[WeightSource] = []
         warnings: list[str] = []
@@ -373,6 +301,7 @@ class PensieveExportService(BaseService):
                         f"{kind} model has a readable file on disk"
                     )
                 continue
+                # unreachable
             selected.append(
                 WeightSource(
                     kind=kind,
@@ -409,23 +338,14 @@ class PensieveExportService(BaseService):
         return None, None
 
     async def _resolve_model_file(self, model: Model) -> Path | None:
-        """Resolve one ``model.path`` row to a readable local file.
-
-        Resolution order: absolute rows are legacy host files and resolve
-        locally only. Relative rows go through the download cache - the
-        bucket copy is authoritative and SHA-verified against
-        ``metrics["sha256"]`` when recorded; the fallback is a scratch
-        download (deleted after export) for processes whose
-        ``models_dir`` is not writable.
-        """
-
         raw = model.path
         if not raw:
             return None
         expect = model.metrics.get("sha256")
         expect_sha256 = expect if isinstance(expect, str) and expect else None
         if Path(raw).is_absolute():
-            return _model_file(raw, self._models_dir)
+            path = Path(raw)
+            return path if path.is_file() else None
         relative = raw.removeprefix("models/")
         try:
             key = model_key(relative)
@@ -437,12 +357,10 @@ class PensieveExportService(BaseService):
                 self._models_store, relative, expect_sha256=expect_sha256
             )
         except StorageError, OSError:
-            pass  # scratch-download fallback below
+            pass
         return await self._download_model_temp(key, expect_sha256=expect_sha256)
 
     async def _download_model_temp(self, key: str, *, expect_sha256: str | None) -> Path | None:
-        """Download one bucket weight to scratch (deleted after the export)."""
-
         store = self._models_store
         try:
             streamed = await store.get_stream(key)
@@ -460,7 +378,6 @@ class PensieveExportService(BaseService):
                     handle.write(chunk)
 
         os.close(descriptor)
-
         try:
             await anyio.to_thread.run_sync(_copy)
         except OSError:
@@ -480,81 +397,82 @@ class PensieveExportService(BaseService):
         self._temp_model_files.clear()
 
 
+def _git_sha() -> str | None:
+    # Best-effort only: provenance should not fail the export.
+    sha = os.environ.get("DOSSIER_GIT_SHA") or os.environ.get("GIT_SHA")
+    if isinstance(sha, str) and sha.strip():
+        return sha.strip()
+    return None
+
+
 def _write_tree(
     root: Path,
     *,
-    show_id: UUID,
-    roster_ids: Sequence[str],
+    bundle_id: str,
     generated_at: str,
-    person_rows: Sequence[tuple[str, str, str, str, str]],
-    seat_rows: Sequence[tuple[str, str, float, float, float, str, str]],
-    mic_rows: Sequence[tuple[str, str, float | None]],
-    weights: Sequence[WeightSource],
-    thresholds: str,
-    readme: str,
+    dossier_version: str,
+    git_sha: str | None,
+    show: Show,
+    exported_people: list[Person],
+    exported_seats: list[Seat],
+    exported_mics: list[Mic],
+    skipped: list[str],
+    warnings: list[str],
+    threshold_source: str,
+    floor: float,
+    margin: float,
+    weights: tuple[WeightSource, ...],
     weights_note: str | None,
 ) -> None:
-    """Materialise the complete tree under ``root`` (blocking; call in a thread)."""
-
     root.mkdir(parents=True, exist_ok=False)
-    _write_seed(
-        root / "show.db.seed",
-        person_rows,
-        seat_rows,
-        mic_rows,
-        version=__version__,
-        exported_at=generated_at,
+
+    write_json(
+        root / ROSTER_NAME,
+        build_roster_payload(
+            show=show, people=exported_people, seats=exported_seats, mics=exported_mics
+        ),
     )
-    (root / "thresholds.toml").write_text(thresholds, encoding="utf-8", newline="\n")
-    (root / "README.md").write_text(readme, encoding="utf-8", newline="\n")
-    (root / THIRD_PARTY_NOTICES).write_text(_render_notices(), encoding="utf-8", newline="\n")
-
-    weights_dir = root / "weights"
-    weights_dir.mkdir()
-    for weight in weights:
-        shutil.copyfile(weight.source_path, weights_dir / weight.filename)
-    if len(weights) < len(WEIGHT_NAMES):
-        note = weights_note or (
-            "Not every weight could be copied. Register the model with a "
-            "readable path, then re-export."
-        )
-        (weights_dir / "README.md").write_text(
-            note.rstrip("\n") + "\n", encoding="utf-8", newline="\n"
-        )
-
-    # The manifest is written last: it describes every other file in the tree,
-    # so it cannot describe itself.
-    manifest = {
-        "schema": 1,
-        "show_id": str(show_id),
-        "generated_at": generated_at,
-        "dossier_version": __version__,
-        "pensieve_schema": {
-            "application_id": PENSIEVE_APPLICATION_ID,
-            "user_version": PENSIEVE_SHOW_SCHEMA_VERSION,
-            "ddl_sha256": _ddl_sha256(),
-        },
-        "roster": {
-            "digest": canonical_digest(list(roster_ids)),
-            "person_ids": list(roster_ids),
-        },
-        "files": _tree_digests(root),
-    }
-    (root / MANIFEST_NAME).write_text(
-        json.dumps(manifest, sort_keys=True, indent=2) + "\n",
+    write_json(root / THRESHOLDS_NAME, render_thresholds(floor=floor, margin=margin))
+    (root / README_NAME).write_text(
+        render_readme(
+            show=show,
+            person_count=len(exported_people),
+            seat_count=len(exported_seats),
+            mic_count=len(exported_mics),
+            skipped=skipped,
+            warnings=warnings,
+            threshold_source=threshold_source,
+            floor=floor,
+            margin=margin,
+            weights=weights,
+            weights_note=weights_note,
+        ),
         encoding="utf-8",
         newline="\n",
     )
+    (root / NOTICES_NAME).write_text(render_notices(), encoding="utf-8", newline="\n")
 
+    weights_dir = root / WEIGHTS_DIR_NAME
+    weights_dir.mkdir()
+    for weight in weights:
+        shutil.copyfile(weight.source_path, weights_dir / weight.filename)
 
-__all__ = [
-    "MANIFEST_NAME",
-    "PENSIEVE_APPLICATION_ID",
-    "PENSIEVE_SHOW_SCHEMA_VERSION",
-    "SHOW_V1",
-    "THIRD_PARTY_NOTICES",
-    "PensieveExportManifest",
-    "PensieveExportService",
-    "WeightSource",
-    "export_directory",
-]
+    files = file_inventory(root)
+    manifest = build_manifest(
+        bundle_id=bundle_id,
+        created_at=generated_at,
+        dossier_version=dossier_version,
+        git_sha=git_sha,
+        show=show,
+        exported_people=exported_people,
+        seat_count=len(exported_seats),
+        mic_count=len(exported_mics),
+        skipped=skipped,
+        warnings=warnings,
+        threshold_source=threshold_source,
+        floor=floor,
+        margin=margin,
+        weights=weights,
+        files=files,
+    )
+    write_json(root / MANIFEST_NAME, manifest)

@@ -472,9 +472,9 @@ def test_optional_request_body_may_be_omitted() -> None:
         [make_response(202, {"track_title": "queued"})],
         operations=(
             op(
-                id="exports_show_pensieve",
+                id="exports_show_roster_bundle",
                 method="POST",
-                path="/shows/{show_id}/export/pensieve",
+                path="/shows/{show_id}/export/roster-bundle",
                 required_scope=Scope.WRITE,
                 request_model=ShowCreate,
                 request_optional=True,
@@ -484,7 +484,7 @@ def test_optional_request_body_may_be_omitted() -> None:
         ),
     )
     # Deliberately use the model as a stand-in for an optional body model.
-    executor.execute("exports_show_pensieve", path_params={"show_id": "1"})
+    executor.execute("exports_show_roster_bundle", path_params={"show_id": "1"})
     assert transport.requests[0].content is None
 
 

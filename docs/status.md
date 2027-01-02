@@ -22,8 +22,7 @@ All milestones are implemented end to end:
 - **Editor (FilmCraft)** - browser editor served by the API at `/editor/` on the same origin
   as the SPA, plus a `filmcraft` CLI worker for build jobs on the `edit` queue (see
   [infra.md](infra.md#filmcraft-editor-served-by-the-api)).
-- **Pensieve export** - `show.db.seed` (people/seats/mics only), `thresholds.toml`, and weights;
-  the seed is verified by importing it with Pensieve.
+- **Roster export bundle** - Dossier-owned manifest-first bundle (`manifest.json`, `roster.json`, `thresholds.json`, weights, README, notices); only roster mapping data leaves Dossier, no biometrics.
 
 The automated acceptance suite runs without GPUs or model downloads, with fakes and
 synthetic media. Real model paths (YuNet/sherpa/ERes2Net) and a full Compose smoke were also

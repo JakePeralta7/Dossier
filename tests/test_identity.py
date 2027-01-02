@@ -43,7 +43,7 @@ from app.services.identity import (
     _rank,
 )
 from app.services.matches import MatchService
-from app.services.pensieve import PensieveExportService
+from app.services.roster_export import RosterExportBundleService
 from app.services.thresholds import resolve_face_thresholds, resolve_match_thresholds
 from tests.fakes import FakeObjectStore
 from tests.settings_support import apply_settings
@@ -1214,10 +1214,10 @@ async def test_face_threshold_resolver_rejects_a_non_face_model(
         await resolve_face_thresholds(uow, voice.id)
 
 
-async def test_pensieve_thresholds_delegate_to_the_shared_resolver(
+async def test_roster_export_bundle_thresholds_delegate_to_the_shared_resolver(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Folded in: Pensieve keeps the voice gates even when face gates are
+    # Folded in: RosterExportBundle keeps the voice gates even when face gates are
     # configured and a calibrated face model is on record.
     apply_settings(monkeypatch, face_match_floor=0.81)
     apply_settings(monkeypatch, face_match_margin=0.21)
@@ -1233,7 +1233,7 @@ async def test_pensieve_thresholds_delegate_to_the_shared_resolver(
     face_thresholds = await resolve_face_thresholds(uow, face_model.id)
     assert face_thresholds[:2] == (pytest.approx(0.91), pytest.approx(0.07))
 
-    service = PensieveExportService(
+    service = RosterExportBundleService(
         uow, exports_dir=tmp_path / "exports", exports_store=FakeObjectStore()
     )
     assert await service._thresholds(None) == await resolve_match_thresholds(uow, None)

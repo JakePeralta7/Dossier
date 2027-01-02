@@ -26,7 +26,7 @@ from app.services.edit_exports import EditExportService
 from app.services.gc import ExportGcService, ResourceGcService
 from app.services.jobs import ANALYSIS_STAGES, TERMINAL_STATUSES, JobService
 from app.services.matches import MatchService
-from app.services.pensieve import PensieveExportService
+from app.services.roster_export import RosterExportBundleService
 from app.services.tracks import TrackService
 from app.services.transcribe import TranscribeService
 from app.services.uow import open_uow
@@ -678,19 +678,19 @@ async def export_labels(ctx: dict[str, Any], episode_id: str) -> dict[str, objec
         }
 
 
-@register_task("export_pensieve", queue="cpu", timeout_s=600, max_tries=1)
-async def export_pensieve(
+@register_task("export_roster_bundle", queue="cpu", timeout_s=600, max_tries=1)
+async def export_roster_bundle(
     ctx: dict[str, Any],
     show_id: str,
     voice_model_id: str | None = None,
     asd_model_id: str | None = None,
     include_weights: bool = True,
 ) -> dict[str, object]:
-    """Write the Pensieve handoff for one show (roster seed + thresholds + weights)."""
+    """Write the Dossier roster export bundle for one show."""
 
-    await report_progress(ctx, 0.01, "Pensieve export started")
+    await report_progress(ctx, 0.01, "Roster export bundle started")
     async with open_uow() as uow:
-        manifest = await PensieveExportService(uow).export(
+        manifest = await RosterExportBundleService(uow).export(
             UUID(str(show_id)),
             voice_model_id=(None if voice_model_id is None else UUID(str(voice_model_id))),
             asd_model_id=(None if asd_model_id is None else UUID(str(asd_model_id))),
@@ -823,7 +823,7 @@ __all__ = [
     "embed_voices",
     "eval_run",
     "export_labels",
-    "export_pensieve",
+    "export_roster_bundle",
     "filmcraft_build",
     "filmcraft_export",
     "filmcraft_render",

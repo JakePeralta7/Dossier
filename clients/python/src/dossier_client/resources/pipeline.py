@@ -8,7 +8,7 @@ from uuid import UUID
 from ..executor import OperationResult
 from ..models import (
     JobCreate,
-    PensieveExportRequest,
+    RosterExportBundleRequest,
     SpeakerOverrideRequest,
     TrainingRunCreate,
 )
@@ -28,7 +28,7 @@ class ExportsResource:
 
     operation_ids: tuple[str, ...] = (
         "exports_episode",
-        "exports_show_pensieve",
+        "exports_show_roster_bundle",
     )
 
     def __init__(self, execute: Callable[..., OperationResult]) -> None:
@@ -41,12 +41,12 @@ class ExportsResource:
             path_params={"episode_id": episode_id},
         )
 
-    def show_pensieve(
-        self, show_id: UUID | str, body: PensieveExportRequest | None = None
+    def export_show_roster_bundle(
+        self, show_id: UUID | str, body: RosterExportBundleRequest | None = None
     ) -> OperationResult:
-        """Exports Show Pensieve (`exports_show_pensieve`)."""
+        """Export Show Roster Bundle (`exports_show_roster_bundle`)."""
         return self._execute(
-            "exports_show_pensieve",
+            "exports_show_roster_bundle",
             path_params={"show_id": show_id},
             body=body,
         )

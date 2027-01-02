@@ -1,9 +1,9 @@
 """Export routes.
 
-The episode route exports confirmed labels; the show route writes the Pensieve
-handoff (roster seed, thresholds, weights). Both only validate the subject,
-create the durable job row and enqueue the registered task; the worker calls
-the service that owns every file write.
+The episode route exports confirmed labels; the show route writes the Dossier-
+owned roster export bundle (roster mapping, thresholds, weights). Both only
+validate the subject, create the durable job row and enqueue the registered
+task; the worker calls the service that owns every file write.
 """
 
 from __future__ import annotations
@@ -17,10 +17,10 @@ from app.api.deps import (
     JobQueueDep,
     JobServiceDep,
     MatchServiceDep,
-    PensieveExportServiceDep,
+    RosterExportBundleServiceDep,
 )
 from app.api.schemas.errors import errors
-from app.api.schemas.exports import PensieveExportRequest
+from app.api.schemas.exports import RosterExportBundleRequest
 from app.api.schemas.jobs import JobOut
 
 router = APIRouter(tags=["exports"])
@@ -58,33 +58,33 @@ async def export_episode(
 
 
 @router.post(
-    "/api/shows/{show_id}/export/pensieve",
+    "/api/shows/{show_id}/export/roster-bundle",
     response_model=JobOut,
     status_code=status.HTTP_202_ACCEPTED,
     responses=errors(404, 409, 422),
 )
-async def export_show_pensieve(
+async def export_show_roster_bundle(
     show_id: UUID,
-    service: PensieveExportServiceDep,
+    service: RosterExportBundleServiceDep,
     jobs: JobServiceDep,
     queue: JobQueueDep,
-    payload: Annotated[PensieveExportRequest | None, Body()] = None,
+    payload: Annotated[RosterExportBundleRequest | None, Body()] = None,
 ) -> JobOut:
-    """Write ``exports/<show-slug>/`` (seed, thresholds, weights, README).
+    """Write a Dossier roster export bundle (roster, thresholds, weights, manifest).
 
     The body is optional. Repeating an identical request reuses the job; a
     failed or cancelled one is reset so a re-export can run under the same id.
     """
 
     await service.require_show(show_id)
-    request = payload or PensieveExportRequest()
+    request = payload or RosterExportBundleRequest()
     params = {
         "show_id": str(show_id),
         "voice_model_id": (None if request.voice_model_id is None else str(request.voice_model_id)),
         "asd_model_id": (None if request.asd_model_id is None else str(request.asd_model_id)),
         "include_weights": request.include_weights,
     }
-    job = await jobs.create("export_pensieve", params=params, rerun_succeeded=True)
+    job = await jobs.create("export_roster_bundle", params=params, rerun_succeeded=True)
     job = await jobs.enqueue(job, queue, params)
     return JobOut.model_validate(job)
 

@@ -9,7 +9,7 @@ from app.api.schemas.episodes import (
     EpisodeSeasonUpdate,
     SourceOut,
 )
-from app.api.schemas.exports import PensieveExportRequest
+from app.api.schemas.exports import RosterExportBundleRequest
 from app.api.schemas.people import (
     FaceprintOut,
     MicOut,
@@ -34,7 +34,7 @@ __all__ = [
     "FaceprintOut",
     "MicOut",
     "Page",
-    "PensieveExportRequest",
+    "RosterExportBundleRequest",
     "PersonCreate",
     "PersonDetailOut",
     "PersonOut",

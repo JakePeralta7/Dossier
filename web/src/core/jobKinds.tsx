@@ -130,8 +130,8 @@ export const JOB_KIND_META = {
     label: "Export labels",
     stageOrder: 10,
   },
-  export_pensieve: {
-    label: "Export to Pensieve",
+  export_roster_bundle: {
+    label: "Export roster bundle",
     stageOrder: 14,
   },
   gc_resources: {

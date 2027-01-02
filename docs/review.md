@@ -136,7 +136,7 @@ the previous complete set untouched.
   not after their start, so there are no zero-duration records.
 - `turns.uem` has one line, `<episode id> 1 0.000 <duration>`: the episode
   duration when known, else the last turn end, else `0.000`.
-- The Pensieve handoff gets the same treatment: `manifest.json` hashes every
+- The downstream consumer handoff gets the same treatment: `manifest.json` hashes every
   file in the tree, `THIRD_PARTY_NOTICES.md` carries the licence list, and the
   seed is opened with foreign keys on and verified (`integrity_check`,
   `foreign_key_check`, `application_id`, `user_version`) before it is

@@ -122,7 +122,7 @@ PYTHONPATH=training python -m dossier_training.run calibrate \
 `calibrate` is pure numpy and deterministic; `train-voice`/`export-voice
 --help` work without torch. The app loads the artifact through the
 `eres2net-onnx` backend (`app/embed/voice.py`), which computes the
-Kaldi-compatible 80-dim fbank front end; the published Pensieve model keeps
+Kaldi-compatible 80-dim fbank front end; the published downstream consumer model keeps
 using sherpa's `eres2net` backend. Dataset, provenance, Apache-2.0 obligations
 and the GPU/data caveat are documented in `training/voice/README.md`.
 

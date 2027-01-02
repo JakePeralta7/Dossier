@@ -161,12 +161,12 @@ async def test_person_consent_is_normalized_and_validated(uow) -> None:  # type:
     assert created.consent == {"granted": True, "status": "granted"}
 
     updated = await people.update(
-        created.id, consent={"granted": True, "scopes": ["pensieve", "labels"]}
+        created.id, consent={"granted": True, "scopes": ["roster_export", "labels"]}
     )
     assert updated.consent == {
         "granted": True,
         "status": "granted",
-        "scopes": ["labels", "pensieve"],
+        "scopes": ["labels", "roster_export"],
     }
 
     cleared = await people.update(created.id, consent={})

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Dossier is a self-hosted workshop for building a show's roster: ingest masters, detect faces/voices, human mapping, measurement, producing a seeded roster, calibrated thresholds and ONNX weights for Pensieve. One FastAPI process serves a built React SPA, with arq workers, Postgres/pgvector and Valkey; Compose is the only supported runtime. See [docs/architecture.md](docs/architecture.md), [README.md](README.md) and [docs/README.md](docs/README.md).
+Dossier is a self-hosted workshop for building a show's roster: ingest masters, detect faces/voices, human mapping, measurement, producing a seeded roster, calibrated thresholds and ONNX weights, and exporting a Dossier-owned roster bundle for downstream consumers. One FastAPI process serves a built React SPA, with arq workers, Postgres/pgvector and Valkey; Compose is the only supported runtime. See [docs/architecture.md](docs/architecture.md), [README.md](README.md) and [docs/README.md](docs/README.md).
 
 ## Repository layout
 

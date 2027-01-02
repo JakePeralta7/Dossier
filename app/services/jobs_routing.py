@@ -152,7 +152,7 @@ class JobsRouting:
         an explicit value.
 
         A task without an ``episode_id`` parameter is untouched, so kinds such
-        as ``export_pensieve`` keep exactly the params their router built.
+        as ``export_roster_bundle`` keep exactly the params their router built.
         """
 
         # A transient None (an unrefreshed row) means "no stored params", while

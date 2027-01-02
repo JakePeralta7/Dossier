@@ -1,4 +1,4 @@
-"""Phase 5 models: download cache, fetch upload, Pensieve row resolution."""
+"""Phase 5 models: download cache, fetch upload, RosterExportBundle row resolution."""
 
 from __future__ import annotations
 
@@ -11,14 +11,15 @@ import pytest
 from app.config import Settings
 from app.core.exceptions import StorageError
 from app.repositories.unit_of_work import UnitOfWork
-from app.services.paths import pensieve_file_key
-from app.services.pensieve import PensieveExportService, export_directory
+from app.services.paths import roster_bundle_file_key
+from app.services.roster_export import RosterExportBundleService
+from app.services.roster_export_bundle import export_directory
 from app.storage.models import (
     ModelDownloadCache,
     ensure_configured_models,
 )
 from tests.fakes import FakeObjectStore
-from tests.test_pensieve import _model, _person, _show
+from tests.test_roster_export_bundle import _model, _person, _show
 
 
 @pytest.fixture
@@ -193,7 +194,7 @@ async def test_fetch_upload_includes_onnx_external_data_sidecar(
     assert store.objects["models/fake.onnx.data"] == b"weight-bytes"
 
 
-async def test_pensieve_resolves_bucket_relative_model_row(
+async def test_roster_export_bundle_resolves_bucket_relative_model_row(
     uow: UnitOfWork, tmp_path: Path, store: FakeObjectStore
 ) -> None:
     show = await _show(uow)
@@ -201,7 +202,7 @@ async def test_pensieve_resolves_bucket_relative_model_row(
     await _model(uow, "voice", name=f"bucket-voice-{uuid4().hex[:8]}", path="voice.onnx")
     store.put("models/voice.onnx", b"bucket-weight-bytes")
 
-    service = PensieveExportService(
+    service = RosterExportBundleService(
         uow,
         exports_dir=tmp_path / "exports",
         models_dir=tmp_path / "models",
@@ -212,12 +213,12 @@ async def test_pensieve_resolves_bucket_relative_model_row(
 
     assert manifest.generation is not None
     slug = export_directory(tmp_path / "exports", show.name).name
-    weight_key = pensieve_file_key(slug, manifest.generation, "weights/voice.onnx")
+    weight_key = roster_bundle_file_key(slug, manifest.generation, "weights/voice.onnx")
     assert store.objects[weight_key] == b"bucket-weight-bytes"
     assert not [w for w in manifest.warnings if "voice.onnx was not written" in w]
 
 
-async def test_pensieve_bucket_wins_over_stale_local_cache(
+async def test_roster_export_bundle_bucket_wins_over_stale_local_cache(
     uow: UnitOfWork, tmp_path: Path, store: FakeObjectStore
 ) -> None:
     """A newer bucket artifact (just trained) beats a stale local copy."""
@@ -236,7 +237,7 @@ async def test_pensieve_bucket_wins_over_stale_local_cache(
     )
     store.put("models/voice.onnx", b"fresh-trained-bytes")
 
-    service = PensieveExportService(
+    service = RosterExportBundleService(
         uow,
         exports_dir=tmp_path / "exports",
         models_dir=models_dir,
@@ -247,11 +248,11 @@ async def test_pensieve_bucket_wins_over_stale_local_cache(
 
     assert manifest.generation is not None
     slug = export_directory(tmp_path / "exports", show.name).name
-    weight_key = pensieve_file_key(slug, manifest.generation, "weights/voice.onnx")
+    weight_key = roster_bundle_file_key(slug, manifest.generation, "weights/voice.onnx")
     assert store.objects[weight_key] == b"fresh-trained-bytes"
 
 
-async def test_pensieve_absolute_legacy_row_still_resolves_locally(
+async def test_roster_export_bundle_absolute_legacy_row_still_resolves_locally(
     uow: UnitOfWork, tmp_path: Path, store: FakeObjectStore
 ) -> None:
     show = await _show(uow)
@@ -261,7 +262,7 @@ async def test_pensieve_absolute_legacy_row_still_resolves_locally(
     host_file.write_bytes(b"host-weight-bytes")
     await _model(uow, "voice", name=f"host-voice-{uuid4().hex[:8]}", path=str(host_file))
     # Bucket is empty: an absolute row must never be looked up there.
-    service = PensieveExportService(
+    service = RosterExportBundleService(
         uow,
         exports_dir=tmp_path / "exports",
         models_dir=tmp_path / "models",
@@ -272,5 +273,5 @@ async def test_pensieve_absolute_legacy_row_still_resolves_locally(
 
     assert manifest.generation is not None
     slug = export_directory(tmp_path / "exports", show.name).name
-    weight_key = pensieve_file_key(slug, manifest.generation, "weights/voice.onnx")
+    weight_key = roster_bundle_file_key(slug, manifest.generation, "weights/voice.onnx")
     assert store.objects[weight_key] == b"host-weight-bytes"

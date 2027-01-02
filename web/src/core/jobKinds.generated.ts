@@ -12,7 +12,7 @@ export const BACKEND_JOB_KIND_IDS = [
   "embed_voices",
   "eval_run",
   "export_labels",
-  "export_pensieve",
+  "export_roster_bundle",
   "filmcraft_build",
   "filmcraft_export",
   "filmcraft_render",

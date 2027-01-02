@@ -83,7 +83,7 @@ def test_naive_timestamps_are_read_as_utc() -> None:
 # --------------------------------------------------------------------------- purposes
 
 
-@pytest.mark.parametrize("purpose", ["labels", "pensieve", "anything"])
+@pytest.mark.parametrize("purpose", ["labels", "roster_export", "anything"])
 def test_legacy_grant_is_active_for_every_purpose(purpose: str) -> None:
     require_active({"granted": True}, purpose=purpose)
 
@@ -92,7 +92,7 @@ def test_scopes_restrict_purposes() -> None:
     raw = {"granted": True, "scopes": ["labels"]}
     require_active(raw, purpose="labels")
     with pytest.raises(ConsentError, match="does not cover"):
-        require_active(raw, purpose="pensieve")
+        require_active(raw, purpose="roster_export")
 
 
 @pytest.mark.parametrize(
@@ -125,7 +125,7 @@ def test_require_active_refuses_non_active_records(
             {
                 "granted": True,
                 "status": "granted",
-                "scopes": ["pensieve", "labels", "labels"],
+                "scopes": ["roster_export", "labels", "labels"],
                 "evidence": {"kind": "signed-form"},
                 "signed": True,
                 "note": "never stored",
@@ -133,7 +133,7 @@ def test_require_active_refuses_non_active_records(
             {
                 "granted": True,
                 "status": "granted",
-                "scopes": ["labels", "pensieve"],
+                "scopes": ["labels", "roster_export"],
                 "evidence": {"kind": "signed-form"},
             },
         ),
@@ -215,7 +215,7 @@ def test_minimal_export_shape_is_derived_not_trusted() -> None:
 def test_minimal_export_keeps_only_sorted_scopes() -> None:
     raw = {
         "granted": True,
-        "scopes": ["pensieve", "labels"],
+        "scopes": ["roster_export", "labels"],
         "evidence": {"signature": "SECRET"},
         "granted_at": "2026-01-01T00:00:00Z",
         "expires_at": "2999-01-01T00:00:00Z",
@@ -225,7 +225,7 @@ def test_minimal_export_keeps_only_sorted_scopes() -> None:
     assert exported == {
         "granted": True,
         "status": "active",
-        "scopes": ["labels", "pensieve"],
+        "scopes": ["labels", "roster_export"],
     }
     assert "SECRET" not in str(exported)
     assert "unknown" not in exported

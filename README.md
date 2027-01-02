@@ -5,7 +5,7 @@ a human map them, measure the result, and only then fine-tune.
 
 Dossier is a self-hosted FastAPI + Postgres/pgvector + Valkey service with a React SPA built into
 the API image. It produces a seeded roster, calibrated thresholds, and ONNX weights for
-[Pensieve](https://github.com/JakePeralta7/Pensieve). It also serves the FilmCraft browser
+[roster export bundle](https://github.com/JakePeralta7/roster export bundle). It also serves the FilmCraft browser
 editor at `/editor/` and runs FilmCraft CLI build jobs; see
 [infra.md](docs/infra.md#filmcraft-editor-served-by-the-api).
 

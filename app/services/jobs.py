@@ -98,8 +98,8 @@ class JobService(BaseService):
         failed/cancelled row is reset to ``queued`` under the same id so the
         caller can enqueue it again without creating a duplicate.
 
-        ``rerun_succeeded`` is for snapshot jobs such as label and Pensieve
-        exports: asking again after the roster changed must produce a fresh run,
+        ``rerun_succeeded`` is for snapshot jobs such as label and roster
+        export bundle exports: asking again after the roster changed must produce a fresh run,
         not the stale ``succeeded`` row.
         """
 

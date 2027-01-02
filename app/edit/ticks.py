@@ -5,8 +5,7 @@ broadcast frame rate divides that exactly, so a frame is always a whole number
 of ticks and every timestamp we write is exact - no float drift between the plan
 and what the editor sees.
 
-Ported from Pensieve's ``edit/ticks.py``; the timebase is fixed by FilmCraft and
-must not be re-derived here.
+The timebase is fixed by FilmCraft and must not be re-derived here.
 """
 
 from __future__ import annotations

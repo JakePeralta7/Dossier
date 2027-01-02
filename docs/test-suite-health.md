@@ -46,7 +46,7 @@ uv run coverage run --branch --source=app -m pytest -q -m "not slow" --junitxml=
   branch. Excluding those 13 cases, the base-commit inventory is **2,857
   collected = 2,671 passed + 185 skipped + 1 failed** (the 185 are
   environment/capability `skipif`/conditional gates, primarily
-  ffmpeg/ASR/Pensieve/Docker/S3 fixtures). The single base failure was
+  ffmpeg/ASR/Docker/S3 fixtures). The single base failure was
   `tests/test_quoin_devtools_adoption.py::test_conftest_guard_normalizes_and_accepts_disposable_urls`,
   whose internal subprocess timed out after 30s under host CPU starvation;
   the other two recorded failures were the new ratchet tests
@@ -88,7 +88,7 @@ uv run coverage run --branch --source=app -m pytest -q -m "not slow" --junitxml=
   be marked, and any `pytest.mark.slow` test must be listed.
 - Flake history: `git log --all --oneline` has no flake/quarantine fix commits
   for the suite at this baseline, and the suite's remaining `skipif`/conditional
-  skips are explicit environment/capability gates (ffmpeg/ASR model/Pensieve/
+  skips are explicit environment/capability gates (ffmpeg/ASR model/
   Docker/S3/REDIS availability), not flakes. There is no hosted 20-30 CI-run
   history in this local baseline; the quarantine register starts empty and
   the gate enforces the policy for all future flakes.
@@ -185,7 +185,7 @@ removed without an equivalent replacement green.
 | `migration_round_trip` — Alembic downgrades to base and re-upgrades head cleanly with a single head. | integration | `tests/test_migrations.py::test_downgrade_to_base_removes_tables_and_reupgrades` |
 | `backup_restore_round_trip` — Backup/restore drill verifies schema/data/bucket restoration and fails closed; CI runs the real round trip. | integration | `tests/test_backup_restore_drill.py::test_snapshot_comparison_detects_schema_data_and_alembic_drift` |
 | `export_atomic_and_clearance_gate` — Label exports are atomic, require full clearance/consent, and a failed write keeps the previous set. | integration | `tests/test_labels.py::test_export_failure_mid_write_keeps_the_previous_set` |
-| `pensieve_export_manifest_and_atomicity` — Pensieve exports publish atomically with per-file digests and verified seed integrity. | integration | `tests/test_pensieve.py::test_failed_export_keeps_the_previous_tree` |
+| `roster_export_bundle_manifest_and_atomicity` — Roster export bundles publish manifest-first with per-file digests and neutral roster data. | integration | `tests/test_roster_export_bundle.py::test_export_builds_manifest_first_bundle_with_neutral_roster` |
 | `face_cluster_constraints_and_determinism` — Face clustering respects cannot-links/operator constraints and is order-independent. | unit | `tests/test_face_clusters.py::test_compute_face_clusters_is_order_independent` |
 | `identity_writes_serialized` — Identity writes serialize per episode and conflicting writes return 409 without silent loss. | integration | `tests/test_match_write.py::test_conflict_on_retryable_maps_retryable_sqlstate_to_conflict` |
 | `critical_real_e2e_journey` — The real-backend critical journey stays unmocked and the CI job runs it against real Postgres. | e2e | `tests/test_ci_integrity.py::test_real_e2e_spec_is_unmocked_and_uses_no_fixed_sleeps` |

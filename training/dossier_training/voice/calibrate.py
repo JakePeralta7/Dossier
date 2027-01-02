@@ -29,7 +29,7 @@ A wrong name is worse than a missed one, which is why precision leads. F1 is
 reported next to EER, minDCF and Cllr: the threshold sweep optimises F1, but a
 matcher is also judged by how well it separates target from non-target trials.
 
-``thresholds.toml`` follows the Pensieve export contract in plan §11 exactly:
+``thresholds.toml`` follows the Dossier export contract in plan §11 exactly:
 measured ``[show]`` values plus the configured framing/ASD values. Nothing here
 imports torch, so ``calibrate`` is fully testable with synthetic vectors.
 """
@@ -170,9 +170,7 @@ class CalibrationResult:
                 "unknown": self.unknown,
                 "n": self.n,
             },
-            "verification": (
-                None if self.verification is None else self.verification.as_dict()
-            ),
+            "verification": (None if self.verification is None else self.verification.as_dict()),
             "folds": [fold.as_dict() for fold in self.folds],
             "identification": dict(self.identification),
             "worst_failure": self.worst_failure,
@@ -288,9 +286,7 @@ def loo_scores(samples: Sequence[ClusterSample]) -> list[SampleScore]:
             if sample.episode_id == episode_id:
                 continue
             vectors.setdefault(sample.person_id, []).append(_unit(sample.vector))
-        centroids = {
-            person: _unit(np.mean(vectors[person], axis=0)) for person in sorted(vectors)
-        }
+        centroids = {person: _unit(np.mean(vectors[person], axis=0)) for person in sorted(vectors)}
         for sample in sorted(by_episode[episode_id], key=lambda item: item.cluster):
             best_person, best_score, second_score = _best_and_second(
                 _unit(sample.vector), centroids
@@ -328,10 +324,7 @@ def _best_and_second(
     if not centroids:
         return None, -1.0, -1.0
     ranked = sorted(
-        (
-            (float(np.dot(vector, centroids[person])), person)
-            for person in sorted(centroids)
-        ),
+        ((float(np.dot(vector, centroids[person])), person) for person in sorted(centroids)),
         key=lambda item: (-item[0], item[1]),
     )
     best_score, best_person = ranked[0]
@@ -419,13 +412,10 @@ def _require_disjoint_episodes(
     selection: Sequence[ClusterSample], report: Sequence[ClusterSample]
 ) -> None:
     shared = sorted(
-        {sample.episode_id for sample in selection}
-        & {sample.episode_id for sample in report}
+        {sample.episode_id for sample in selection} & {sample.episode_id for sample in report}
     )
     if shared:
-        raise CalibrationError(
-            "selection and report episodes overlap: " + ", ".join(shared)
-        )
+        raise CalibrationError("selection and report episodes overlap: " + ", ".join(shared))
 
 
 def _score_against(
@@ -442,9 +432,7 @@ def _score_against(
     }
     scores: list[SampleScore] = []
     for sample in sorted(items, key=lambda item: (item.episode_id, item.cluster)):
-        best_person, best_score, second_score = _best_and_second(
-            _unit(sample.vector), centroids
-        )
+        best_person, best_score, second_score = _best_and_second(_unit(sample.vector), centroids)
         scores.append(
             SampleScore(
                 episode_id=sample.episode_id,
@@ -553,9 +541,7 @@ def _counts(
     return tp, fp, fn, unknown
 
 
-def _identification(
-    scores: Sequence[SampleScore], floor: float, margin: float
-) -> dict[str, Any]:
+def _identification(scores: Sequence[SampleScore], floor: float, margin: float) -> dict[str, Any]:
     """Reuse the M5 identification report on one-second synthetic segments."""
 
     reference: list[Segment] = []
@@ -567,9 +553,7 @@ def _identification(
         cluster = f"{score.episode_id}:{score.cluster}"
         hypothesis.append(Segment(start_s=start, end_s=start + 1.0, speaker=cluster))
         mapping[cluster] = predict(score, floor, margin)
-    result = compute_identification(
-        reference, hypothesis, mapping, frame_s=1.0
-    )
+    result = compute_identification(reference, hypothesis, mapping, frame_s=1.0)
     return result.as_dict()
 
 
@@ -644,9 +628,7 @@ def write_outputs(
         encoding="utf-8",
         newline="\n",
     )
-    calibration.write_text(
-        render_calibration_json(result), encoding="utf-8", newline="\n"
-    )
+    calibration.write_text(render_calibration_json(result), encoding="utf-8", newline="\n")
     return thresholds, calibration
 
 

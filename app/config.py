@@ -489,7 +489,7 @@ class Settings(BaseSettings):
         json_schema_extra={"options_registry": True},
     )
     # ``voice_backend`` selects the extractor. Keep ``eres2net`` (sherpa) for
-    # the published Pensieve model; use ``eres2net-onnx`` with
+    # the published upstream 3D-Speaker model; use ``eres2net-onnx`` with
     # ``DOSSIER_VOICE_MODEL_PATH=/data/models/voice.onnx`` for M7's fine-tune,
     # or ``ecapa-onnx`` with ``DOSSIER_VOICE_MODEL_PATH=/data/models/ecapa.onnx``
     # for the pinned SpeechBrain ECAPA-TDNN export.
@@ -516,7 +516,7 @@ class Settings(BaseSettings):
     # exist yet to validate a default threshold.
     voice_crosstalk_gate_db: float | None = None
     # Voice score calibration for the advisory identity suggester
-    # (``IdentityService`` only; the Pensieve handoff keeps raw cosine).
+    # (``IdentityService`` only; the roster export bundle keeps raw cosine).
     # ``voice_asnorm`` scores each voice candidate against an impostor
     # cohort of other people's enrolled samples and ``voice_qmf_k`` raises
     # that cluster's gate by ``k * (1 - query_quality)``. Both default off:

@@ -6,23 +6,23 @@ import { errorText } from "../../api/errors";
 export interface ShowExport {
   exporting: boolean;
   exportNote: string | null;
-  exportToPensieve: () => Promise<void>;
+  exportRosterBundle: () => Promise<void>;
 }
 
-/** ShowPage's Pensieve export: one mutation, one busy slot, one status note. */
+/** ShowPage roster export bundle: one mutation, one busy slot, one status note. */
 export function useShowExport(showId: string): ShowExport {
   const [exporting, setExporting] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
-  const exportPensieveMut = useMutation({
-    mutationFn: () => api.exportShowPensieve(showId),
+  const exportRosterBundleMut = useMutation({
+    mutationFn: () => api.exportShowRosterBundle(showId),
   });
 
-  const exportToPensieve = async () => {
+  const exportRosterBundle = async () => {
     setExportNote(null);
     setExporting(true);
     try {
-      await exportPensieveMut.mutateAsync();
-      setExportNote("Pensieve export queued.");
+      await exportRosterBundleMut.mutateAsync();
+      setExportNote("Roster export bundle queued.");
     } catch (err) {
       setExportNote(errorText(err, "Export failed."));
     } finally {
@@ -30,5 +30,5 @@ export function useShowExport(showId: string): ShowExport {
     }
   };
 
-  return { exporting, exportNote, exportToPensieve };
+  return { exporting, exportNote, exportRosterBundle };
 }

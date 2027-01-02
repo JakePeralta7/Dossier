@@ -211,7 +211,7 @@
     "exports_episode": [
       "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
     ],
-    "exports_show_pensieve": [
+    "exports_show_roster_bundle": [
       "mcp/dossier-mcp/tests/test_golden_parity.py::test_tool_schemas_match_the_golden_snapshot"
     ],
     "identity_assign_face_cluster": [
@@ -552,8 +552,8 @@
     "POST /api/v1/shows/{show_id}/episodes": [
       "tests/test_seasons.py::test_episode_create_requires_a_season_of_the_show"
     ],
-    "POST /api/v1/shows/{show_id}/export/pensieve": [
-      "tests/test_pensieve.py::test_api_enqueues_the_cpu_job"
+    "POST /api/v1/shows/{show_id}/export/roster-bundle": [
+      "tests/test_roster_export_bundle.py::test_api_enqueues_roster_export_bundle_job"
     ],
     "POST /api/v1/shows/{show_id}/resources/{resource_id}/archive": [
       "tests/test_api_resources.py::test_resource_lifecycle_over_http"

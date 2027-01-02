@@ -13,7 +13,7 @@ An episode arrives as one of four shapes:
 optional ``episode.toml`` beside them, and returns a :class:`Bundle`. Nothing is
 copied or moved; ingest does that.
 
-The discovery semantics follow Pensieve's ``media/bundle.py`` closely, but the
+The discovery semantics follow a simple folder-layout contract, but the
 value objects are Dossier's own so this package stays free of ORM models.
 """
 

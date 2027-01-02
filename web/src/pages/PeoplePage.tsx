@@ -417,7 +417,7 @@ export function PeoplePage() {
           <Card variant="bordered" padding="none">
             <CardHeader
               title="Roster"
-              description="Consent is recorded per person; the Pensieve export skips a person without it."
+              description="Consent is recorded per person; the roster export bundle skips a person without active roster_export consent."
             />
             <CardBody>
               <ul className="divide-y divide-border">

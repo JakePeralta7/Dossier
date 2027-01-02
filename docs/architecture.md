@@ -798,7 +798,7 @@ diarization, voiceprints, thumbnails and the episode timeline. M4 added the mapp
 confirmation, enrollment and confirmed-only RTTM/JSON exports. M5 added the evaluation metrics,
 training-run API and train-profile worker; M6 vendorizes Light-ASD and exports a TorchScript/ONNX
 ASD artifact; M7 vendorizes the 3D-Speaker ERes2Net recipe, exports a feature-input ONNX model and
-calibrates `match_floor`/`match_margin`. M8 writes the Pensieve seed, thresholds and weights.
+calibrates `match_floor`/`match_margin`. M8 writes the Dossier-owned roster export bundle (manifest, neutral roster mapping, thresholds and weights).
 
 Local ASR is post-M8 too: the `transcribe` task (gpu queue when
 `DOSSIER_ASR_DEVICE` requests CUDA on faster-whisper, else cpu queue) resolves the episode's program
@@ -872,6 +872,6 @@ before exposing the API beyond a trusted LAN. Single GPU (`gpu:0`) for v1.
 Face identity defaults to the bundled Apache-2.0 SFace backend; ArcFace is optional and
 non-commercial. Seats plus manual mapping remain the v1 path.
 Speech recognition is local (faster-whisper default, sherpa-onnx fallback) and writes
-`analysis/transcript.json` + `analysis/captions.srt`; importing a Pensieve transcript remains
+`analysis/transcript.json` + `analysis/captions.srt`; importing an external transcript remains
 the way to bring in an existing one. Content-addressed storage is not in v1; dedupe uses the
 partial unique `(show_id, source_hash)` index.

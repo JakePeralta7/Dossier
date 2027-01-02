@@ -206,10 +206,10 @@
       "test": "tests/test_labels.py::test_export_failure_mid_write_keeps_the_previous_set"
     },
     {
-      "id": "pensieve_export_manifest_and_atomicity",
-      "property": "Pensieve exports publish atomically with per-file digests and verified seed integrity.",
+      "id": "roster_export_bundle_manifest_and_atomicity",
+      "property": "Roster export bundles publish manifest-first with per-file digests and neutral roster data.",
       "layer": "integration",
-      "test": "tests/test_pensieve.py::test_failed_export_keeps_the_previous_tree"
+      "test": "tests/test_roster_export_bundle.py::test_export_builds_manifest_first_bundle_with_neutral_roster"
     },
     {
       "id": "face_cluster_constraints_and_determinism",

@@ -105,7 +105,7 @@ export function ShowPage() {
   const data = useShowPageData(id);
   const { show, seasons, loading, error, load } = data;
   const search = useEpisodeSearch(data.episodes, data.seasons);
-  const { exporting, exportNote, exportToPensieve } = useShowExport(id);
+  const { exporting, exportNote, exportRosterBundle } = useShowExport(id);
   const dialogs = useShowDialogs({ showId: id, reload: data.load, navigate });
   const {
     upload: {
@@ -158,8 +158,8 @@ export function ShowPage() {
       breadcrumbs={<Breadcrumbs items={showTrail(show)} />}
       actions={
         <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-          <Button variant="secondary" onClick={() => void exportToPensieve()} loading={exporting}>
-            <Download size={16} /> Export to Pensieve
+          <Button variant="secondary" onClick={() => void exportRosterBundle()} loading={exporting}>
+            <Download size={16} /> Export roster bundle
           </Button>
           <Button onClick={() => dialogs.openUpload()}>
             <Plus size={16} /> New episode

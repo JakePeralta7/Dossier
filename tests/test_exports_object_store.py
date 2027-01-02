@@ -56,15 +56,16 @@ from app.services.paths import (
     audio_cache_sidecar_key,
     export_marker_key,
     export_media_key,
-    pensieve_current_key,
-    pensieve_file_key,
     qc_current_key,
     qc_file_key,
     qc_manifest_key,
+    roster_bundle_current_key,
+    roster_bundle_file_key,
     workspace_prefix_for,
 )
-from app.services.pensieve import PensieveExportService, export_directory
 from app.services.resources import ResourceService
+from app.services.roster_export import RosterExportBundleService
+from app.services.roster_export_bundle import export_directory
 from app.services.shows import ShowService
 from app.storage.base import (
     ObjectStore,
@@ -494,38 +495,38 @@ async def test_build_qc_publish_to_store_is_best_effort(
     assert not broken.exists()
 
 
-# ------------------------------------------------------------------ Pensieve
+# ------------------------------------------------------------------ RosterExportBundle
 
 
-async def test_pensieve_generation_invisible_until_marker(
+async def test_roster_export_bundle_generation_invisible_until_marker(
     uow: UnitOfWork, tmp_path: Path, store: FakeObjectStore
 ) -> None:
-    show = await ShowService(uow).create(f"Pensieve {uuid4().hex[:8]}")
+    show = await ShowService(uow).create(f"RosterExportBundle {uuid4().hex[:8]}")
     from app.services.people import PersonService
 
     await PersonService(uow).create(show.id, "Dana", role="host", consent={"granted": True})
     exports = tmp_path / "exports"
-    service = PensieveExportService(uow, exports_dir=exports, exports_store=store)
+    service = RosterExportBundleService(uow, exports_dir=exports, exports_store=store)
 
     manifest = await service.export(show.id, include_weights=False)
 
     assert manifest.generation is not None
     generation = manifest.generation
     slug = export_directory(exports, show.name).name
-    assert store.objects[pensieve_current_key(slug)].decode() == generation
-    payload = json.loads(store.objects[pensieve_file_key(slug, generation, "manifest.json")])
+    assert store.objects[roster_bundle_current_key(slug)].decode() == generation
+    payload = json.loads(store.objects[roster_bundle_file_key(slug, generation, "manifest.json")])
     for relative, entry in payload["files"].items():
-        body = store.objects[pensieve_file_key(slug, generation, relative)]
+        body = store.objects[roster_bundle_file_key(slug, generation, relative)]
         assert hashlib.sha256(body).hexdigest() == entry["sha256"]
     assert not (exports / slug).exists()
 
     # A torn generation (files without the manifest marker) stays invisible:
     # the pointer still names the complete generation.
     torn = uuid4().hex
-    torn_key = pensieve_file_key(slug, torn, "README.md")
+    torn_key = roster_bundle_file_key(slug, torn, "README.md")
     store.objects[torn_key] = b"torn"
-    assert pensieve_file_key(slug, torn, "manifest.json") not in store.objects
-    assert store.objects[pensieve_current_key(slug)].decode() == generation
+    assert roster_bundle_file_key(slug, torn, "manifest.json") not in store.objects
+    assert store.objects[roster_bundle_current_key(slug)].decode() == generation
 
 
 # ------------------------------------------------------------------ GC

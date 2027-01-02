@@ -85,7 +85,7 @@ class PersonRepository(BaseRepository[Person]):
     async def list_by_show(self, show_id: UUID) -> list[Person]:
         """Every roster member of one show, without pagination.
 
-        The Pensieve export hands off the whole roster; a 100-row page would
+        The roster export bundle hands off the whole roster; a 100-row page would
         silently drop the tail of a large ensemble.
         """
 

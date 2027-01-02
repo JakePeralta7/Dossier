@@ -3,9 +3,9 @@
 Three registered backends share the 192-d speaker contract:
 
 ``eres2net``
-    sherpa-onnx's speaker-embedding extractor, the same model Pensieve uses
-    (``3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx``). sherpa
-    owns the waveform front end.
+    sherpa-onnx's speaker-embedding extractor, the same upstream 3D-Speaker
+    model (``3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx``).
+    sherpa owns the waveform front end.
 
 ``eres2net-onnx``
     Dossier's own fine-tuned ``voice.onnx`` export from M7. The 3D-Speaker
@@ -13,7 +13,7 @@ Three registered backends share the 192-d speaker contract:
     sherpa-onnx does not read; this backend computes the Kaldi-compatible fbank
     front end locally, honours the graph's metadata (``sample_rate``,
     ``fbank_dim``, ``mean_norm``, ``input_frames``, ``output_dim``) and
-    unit-normalises the output. The published Pensieve model keeps using
+    unit-normalises the output. The published upstream model keeps using
     ``eres2net``.
 
 ``ecapa-onnx``

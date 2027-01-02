@@ -1195,7 +1195,7 @@ async def test_enqueue_kwargs_defaults_to_stored_params(
             {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"},
         ),
         (
-            "export_pensieve",
+            "export_roster_bundle",
             {
                 "show_id": "01a251e0-0000-7000-8000-000000000002",
                 "voice_model_id": "01a251e0-0000-7000-8000-000000000003",

@@ -13,7 +13,7 @@ A record's state is derived, never trusted, with this precedence:
 - ``missing``: no record, or nothing that grants consent.
 
 Withdrawal therefore beats a stale ``granted: true``, and an expiry beats it
-too. Purposes in use are ``labels`` and ``pensieve``; when ``scopes`` is present
+too. Purposes in use are ``labels`` and ``roster_export``; when ``scopes`` is present
 a purpose must be listed in it. The legacy ``{"granted": true}`` record has no
 scopes and stays active for every purpose.
 """
