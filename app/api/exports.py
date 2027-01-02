@@ -76,7 +76,7 @@ async def export_show_roster_bundle(
     failed or cancelled one is reset so a re-export can run under the same id.
     """
 
-    await service.require_show(show_id)
+    await service.require_exportable(show_id)
     request = payload or RosterExportBundleRequest()
     params = {
         "show_id": str(show_id),

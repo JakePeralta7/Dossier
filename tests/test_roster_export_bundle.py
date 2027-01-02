@@ -215,6 +215,7 @@ async def test_api_enqueues_roster_export_bundle_job(client: AsyncClient, uow: U
     Failure: API route regresses to old name or fails to enqueue the neutral export job.
     """
     show = await _show(uow)
+    await _person(uow, show.id, "Alice", consent={"granted": True, "scopes": ["roster_export"]})
     queue = FakeJobQueue()
     client._transport.app.dependency_overrides[get_job_queue] = lambda: queue  # type: ignore[attr-defined]
     try:
@@ -226,6 +227,85 @@ async def test_api_enqueues_roster_export_bundle_job(client: AsyncClient, uow: U
     assert body["kind"] == "export_roster_bundle"
     assert body["params"]["show_id"] == str(show.id)
     assert queue.enqueued and queue.enqueued[0]["kind"] == "export_roster_bundle"
+
+
+@pytest.mark.asyncio
+async def test_export_hard_fails_when_no_people_exportable(uow: UnitOfWork, tmp_path: Path) -> None:
+    """Behavior: roster export fails before publish when no person is exportable for roster_export.
+    Failure: an authoritative-looking empty bundle is written or the failure is silent.
+    """
+    from app.core.exceptions import InvalidOperationError
+
+    show = await _show(uow)
+    await _person(uow, show.id, "Bob", consent={"granted": False})
+    store = FakeObjectStore()
+    service = RosterExportBundleService(
+        uow,
+        exports_dir=tmp_path / "exports",
+        exports_store=store,
+        models_dir=tmp_path / "models",
+        models_store=FakeObjectStore(),
+    )
+
+    with pytest.raises(InvalidOperationError) as raised:
+        await service.export(show.id, include_weights=False)
+
+    message = str(raised.value)
+    assert "roster_export" in message
+    assert "Bob" in message
+    assert "skipped 1 person" in message
+    assert store.objects == {}
+
+
+@pytest.mark.asyncio
+async def test_export_hard_fails_when_show_has_no_people(uow: UnitOfWork, tmp_path: Path) -> None:
+    """Behavior: roster export fails when the show has no people to export.
+    Failure: an empty bundle is published for a show with no roster consent evidence.
+    """
+    from app.core.exceptions import InvalidOperationError
+
+    show = await _show(uow)
+    store = FakeObjectStore()
+    service = RosterExportBundleService(
+        uow,
+        exports_dir=tmp_path / "exports",
+        exports_store=store,
+        models_dir=tmp_path / "models",
+        models_store=FakeObjectStore(),
+    )
+
+    with pytest.raises(InvalidOperationError) as raised:
+        await service.export(show.id, include_weights=False)
+
+    message = str(raised.value)
+    assert "roster_export" in message
+    assert "no people" in message
+    assert store.objects == {}
+
+
+@pytest.mark.asyncio
+async def test_api_rejects_roster_export_when_none_exportable(
+    client: AsyncClient, uow: UnitOfWork
+) -> None:
+    """Behavior: API refuses to enqueue roster export when no person is exportable for roster_export.
+    Failure: a doomed export job is enqueued or an empty bundle path is accepted.
+    """
+    show = await _show(uow)
+    await _person(uow, show.id, "Bob", consent={"granted": False})
+    queue = FakeJobQueue()
+    client._transport.app.dependency_overrides[get_job_queue] = lambda: queue  # type: ignore[attr-defined]
+    try:
+        response = await client.post(f"/api/shows/{show.id}/export/roster-bundle", json={})
+    finally:
+        client._transport.app.dependency_overrides.pop(get_job_queue, None)  # type: ignore[attr-defined]
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "InvalidOperationError"
+    assert "roster_export" in body["detail"]
+    assert "Bob" in body["detail"]
+    assert "skipped 1 person" in body["detail"]
+    assert queue.enqueued == []
 
 
 @pytest.mark.asyncio

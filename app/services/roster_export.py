@@ -142,6 +142,36 @@ class RosterExportBundleService(BaseService):
     async def require_show(self, show_id: UUID) -> Show:
         return await self._uow.repository(Show).require(show_id)
 
+    async def require_exportable(self, show_id: UUID) -> None:
+        """Refuse export when nobody can be exported for ``roster_export`` consent.
+
+        Loads the roster and raises before any job is enqueued or any bundle is
+        written. The error carries actionable skipped evidence so the operator
+        knows who was excluded and why.
+        """
+
+        await self.require_show(show_id)
+        people = await self._uow.repo(PersonRepository).list_by_show(show_id)
+        self._raise_if_none_exportable(people)
+
+    @staticmethod
+    def _raise_if_none_exportable(people: list[Person]) -> tuple[list[Person], list[str]]:
+        exported, skipped = split_by_consent(people, purpose="roster_export")
+        if exported:
+            return exported, skipped
+
+        if skipped:
+            evidence = (
+                f"skipped {len(skipped)} person(s) without active consent for "
+                "roster_export: " + ", ".join(skipped)
+            )
+        else:
+            evidence = "the show has no people to export for roster_export consent"
+        raise InvalidOperationError(
+            "roster export requires at least one person with active consent for "
+            "roster_export; " + evidence
+        )
+
     async def export(
         self,
         show_id: UUID,
@@ -159,7 +189,7 @@ class RosterExportBundleService(BaseService):
         seats = await self._uow.repo(SeatRepository).list_for_show(show_id)
         mics = await self._uow.repo(MicRepository).list_for_show(show_id)
 
-        exported, skipped = split_by_consent(people, purpose="roster_export")
+        exported, skipped = self._raise_if_none_exportable(people)
         exported_ids = {person.id for person in exported}
         exported_seats = [seat for seat in seats if seat.person_id in exported_ids]
         exported_mics = [mic for mic in mics if mic.person_id in exported_ids]
