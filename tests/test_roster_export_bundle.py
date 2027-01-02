@@ -96,6 +96,9 @@ async def service(uow: UnitOfWork, tmp_path: Path) -> RosterExportBundleService:
 async def test_export_builds_manifest_first_bundle_with_neutral_roster(
     uow: UnitOfWork, service: RosterExportBundleService
 ) -> None:
+    """Behavior: export writes a manifest-first Dossier-owned roster bundle with neutral data.
+    Failure: export leaks biometrics, uses a foreign schema, or omits manifest/checksum inventory.
+    """
     show = await _show(uow)
     p = await _person(uow, show.id, "Alice", consent={"granted": True, "scopes": ["roster_export"]})
     await _seat(uow, p.id)
@@ -147,6 +150,9 @@ async def test_export_builds_manifest_first_bundle_with_neutral_roster(
 
 @pytest.mark.asyncio
 async def test_export_includes_selected_weights(uow: UnitOfWork, tmp_path: Path) -> None:
+    """Behavior: export copies selected voice/asd weight files and records them in manifest.
+    Failure: requested model weights are missing from the bundle or not declared in manifest.
+    """
     models_dir = tmp_path / "models"
     models_dir.mkdir()
     voice = models_dir / "voice.onnx"
@@ -185,6 +191,9 @@ async def test_export_includes_selected_weights(uow: UnitOfWork, tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_export_missing_weights_warns_but_succeeds(uow: UnitOfWork, tmp_path: Path) -> None:
+    """Behavior: missing requested weights produce warnings but the roster bundle still exports.
+    Failure: absent weight files abort export or silently drop the warning.
+    """
     show = await _show(uow)
     await _person(uow, show.id, "Alice", consent={"granted": True, "scopes": ["roster_export"]})
     service = RosterExportBundleService(
@@ -202,6 +211,9 @@ async def test_export_missing_weights_warns_but_succeeds(uow: UnitOfWork, tmp_pa
 
 @pytest.mark.asyncio
 async def test_api_enqueues_roster_export_bundle_job(client: AsyncClient, uow: UnitOfWork) -> None:
+    """Behavior: POST roster-bundle route enqueues export_roster_bundle job with show params.
+    Failure: API route regresses to old name or fails to enqueue the neutral export job.
+    """
     show = await _show(uow)
     queue = FakeJobQueue()
     client._transport.app.dependency_overrides[get_job_queue] = lambda: queue  # type: ignore[attr-defined]

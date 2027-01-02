@@ -197,6 +197,9 @@ async def test_fetch_upload_includes_onnx_external_data_sidecar(
 async def test_roster_export_bundle_resolves_bucket_relative_model_row(
     uow: UnitOfWork, tmp_path: Path, store: FakeObjectStore
 ) -> None:
+    """Behavior: roster export resolves bucket-relative model rows from object store.
+    Failure: bucket-stored model weights are missed and bundle export loses the weight file.
+    """
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
     await _model(uow, "voice", name=f"bucket-voice-{uuid4().hex[:8]}", path="voice.onnx")
@@ -221,7 +224,9 @@ async def test_roster_export_bundle_resolves_bucket_relative_model_row(
 async def test_roster_export_bundle_bucket_wins_over_stale_local_cache(
     uow: UnitOfWork, tmp_path: Path, store: FakeObjectStore
 ) -> None:
-    """A newer bucket artifact (just trained) beats a stale local copy."""
+    """Behavior: roster export prefers fresh bucket model artifact over stale local cache.
+    Failure: export packages an outdated local model instead of the trained bucket artifact.
+    """
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
     models_dir = tmp_path / "models"
@@ -255,6 +260,9 @@ async def test_roster_export_bundle_bucket_wins_over_stale_local_cache(
 async def test_roster_export_bundle_absolute_legacy_row_still_resolves_locally(
     uow: UnitOfWork, tmp_path: Path, store: FakeObjectStore
 ) -> None:
+    """Behavior: roster export resolves legacy absolute-path model rows from local filesystem.
+    Failure: legacy configured model rows break export after bundle path refactor.
+    """
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
     host_file = tmp_path / "host" / "voice.onnx"

@@ -19,6 +19,9 @@ from app.services.roster_export_bundle import (
 
 
 def test_bundle_contract_constants_are_dossier_owned() -> None:
+    """Behavior: bundle constants name Dossier-owned artifacts and schema.
+    Failure: export contract drifts back to foreign names or wrong bundle layout.
+    """
     assert BUNDLE_KIND == "dossier.roster_export_bundle"
     assert BUNDLE_SCHEMA_VERSION == "1.0.0"
     assert MANIFEST_NAME == "manifest.json"
@@ -31,6 +34,9 @@ def test_bundle_contract_constants_are_dossier_owned() -> None:
 
 
 def test_manifest_shape_is_dossier_owned() -> None:
+    """Behavior: manifest builder emits Dossier-owned bundle kind/version/provenance.
+    Failure: manifest loses required identity/provenance fields or reintroduces foreign branding.
+    """
     # Minimal smoke on shape (full behavior covered in service tests).
     manifest = build_manifest(
         bundle_id="bundle-1",
@@ -58,6 +64,9 @@ def test_manifest_shape_is_dossier_owned() -> None:
 
 
 def test_thresholds_and_roster_payload_are_neutral() -> None:
+    """Behavior: thresholds/roster payloads contain only neutral Dossier-owned fields.
+    Failure: exported payloads leak foreign schema names or omit required neutral sections.
+    """
     thresholds = render_thresholds(floor=0.6, margin=0.1)
     assert thresholds["match"]["match_floor"] == 0.6
     assert "framing" in thresholds and "asd" in thresholds

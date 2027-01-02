@@ -501,6 +501,9 @@ async def test_build_qc_publish_to_store_is_best_effort(
 async def test_roster_export_bundle_generation_invisible_until_marker(
     uow: UnitOfWork, tmp_path: Path, store: FakeObjectStore
 ) -> None:
+    """Behavior: roster export generation stays invisible until marker/manifest publish completes.
+    Failure: partially uploaded export bundle becomes visible or overwrites current pointer early.
+    """
     show = await ShowService(uow).create(f"RosterExportBundle {uuid4().hex[:8]}")
     from app.services.people import PersonService
 
