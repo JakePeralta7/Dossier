@@ -9,7 +9,7 @@ dependencies = [
     # First-party client pinned exactly; the path source keeps the monorepo
     # checkout resolvable until the PyPI release is published.
     "dossier-client==0.1.0",
-    "mcp>=2.3,<3",
+    "mcp>=2.4.1,<3",
     "httpx>=0.28.1,<1",
     "pydantic>=2.14.4,<3",
 ]
