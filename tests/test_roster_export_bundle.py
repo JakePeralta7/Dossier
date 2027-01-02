@@ -217,7 +217,7 @@ async def test_api_enqueues_roster_export_bundle_job(client: AsyncClient, uow: U
 
 
 @pytest.mark.asyncio
-async def test_old_pensieve_route_is_gone(client: AsyncClient, uow: UnitOfWork) -> None:
+async def test_old_show_export_route_is_gone(client: AsyncClient, uow: UnitOfWork) -> None:
     show = await _show(uow)
     response = await client.post(f"/api/shows/{show.id}/export/pensieve", json={})
     assert response.status_code in {404, 405}
