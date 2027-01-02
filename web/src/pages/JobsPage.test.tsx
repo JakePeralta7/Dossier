@@ -491,6 +491,65 @@ describe("JobsPage pagination", () => {
     expect(screen.getByRole("button", { name: "Previous" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Load more" })).toBeEnabled();
   });
+
+  it("resets offset in filter handlers without a stale-offset request", async () => {
+    const user = userEvent.setup();
+    const jobs = Array.from({ length: 101 }, (_, index) =>
+      makeJob({
+        id: `job-${index + 1}`,
+        kind: "detect_faces",
+        status: "succeeded",
+        episode_id: EPISODE_ID,
+      }),
+    );
+    const state = serveJobsApi(jobs);
+    renderJobsPage();
+
+    expect((await screen.findAllByText("Detect faces")).length).toBe(100);
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => {
+      expect(state.listRequests.at(-1)).toMatchObject({ status: null, offset: 100 });
+    });
+
+    await user.click(screen.getByRole("button", { name: "Failed" }));
+    await waitFor(() => {
+      expect(state.listRequests.at(-1)).toMatchObject({ status: "failed", offset: 0 });
+    });
+    expect(state.listRequests.some((r) => r.status === "failed" && r.offset === 100)).toBe(false);
+  });
+
+  it("clamps offset back to first page when a settled response is past the end", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get("/api/jobs", ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        const offset = Number(params.get("offset") ?? "0");
+        const limit = Number(params.get("limit") ?? "100");
+        if (offset > 0) {
+          return HttpResponse.json({ items: [], total: 101, limit, offset });
+        }
+        const items = Array.from({ length: 100 }, (_, index) =>
+          makeJob({
+            id: `job-${index + 1}`,
+            kind: "detect_faces",
+            status: "succeeded",
+            episode_id: EPISODE_ID,
+            created_at: `2026-01-01T00:${String(index % 60).padStart(2, "0")}:00Z`,
+          }),
+        );
+        return HttpResponse.json({ items, total: 101, limit, offset });
+      }),
+    );
+    renderJobsPage();
+
+    expect((await screen.findAllByText("Detect faces")).length).toBe(100);
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Showing 1–100 of 101/)).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "Previous" })).toBeDisabled();
+  });
 });
 
 describe("JobsPage cancel failure", () => {

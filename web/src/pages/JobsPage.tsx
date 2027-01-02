@@ -53,10 +53,6 @@ export function JobsPage() {
   const [cancelling, setCancelling] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
 
-  useEffect(() => {
-    setOffset(0);
-  }, [status, episodeFilter]);
-
   const filters = {
     episodeId: episodeFilter || undefined,
     status: status || undefined,
@@ -67,7 +63,7 @@ export function JobsPage() {
     queryKey: QUERY_KEYS.jobs.list(filters),
     queryFn: ({ signal }) => api.listJobs(filters, signal),
     // Keep the previous page visible while loading the next/previous offset.
-    // Do not keep stale data across filter changes (offset resets to 0).
+    // Do not keep stale data across filter changes (offset is reset in handlers).
     placeholderData: offset > 0 ? keepPreviousData : undefined,
     // Two-tier preset computed from this query's FILTERED items only: 4s
     // while a listed job is queued/running, else the 10s discovery tier.
@@ -85,6 +81,21 @@ export function JobsPage() {
   const error = jobsQuery.error;
   const hasNextPage = offset + jobs.length < total;
   const hasPreviousPage = offset > 0;
+
+  // Clamp offset when a settled page is past the end (e.g. jobs removed after
+  // refresh). Guarded to avoid loops: only when data is settled and empty.
+  useEffect(() => {
+    if (jobsQuery.isFetching || jobsQuery.error) return;
+    if (
+      offset > 0 &&
+      jobsQuery.data &&
+      jobsQuery.data.items.length === 0 &&
+      jobsQuery.data.total > 0
+    ) {
+      setOffset(0);
+    }
+  }, [jobsQuery.isFetching, jobsQuery.error, jobsQuery.data, offset]);
+
   const cancelJob = useMutation({
     mutationFn: (jobId: string) => api.cancelJob(jobId),
     onSuccess: (updated) => {
@@ -109,17 +120,22 @@ export function JobsPage() {
     }
     setEpisodeError(null);
     setEpisodeFilter(trimmed);
+    setOffset(0);
   };
 
   const clearEpisodeFilter = () => {
     setEpisodeInput("");
     setEpisodeFilter("");
     setEpisodeError(null);
+    setOffset(0);
   };
 
   const clearAllFilters = () => {
     setStatus("");
-    clearEpisodeFilter();
+    setEpisodeInput("");
+    setEpisodeFilter("");
+    setEpisodeError(null);
+    setOffset(0);
   };
 
   const toggleJob = (job: Job) => {
@@ -152,7 +168,10 @@ export function JobsPage() {
             size="sm"
             className="touch-target"
             variant={status === filter.value ? "primary" : "ghost"}
-            onClick={() => setStatus(filter.value)}
+            onClick={() => {
+              setStatus(filter.value);
+              setOffset(0);
+            }}
           >
             {filter.label}
           </Button>
@@ -307,10 +326,15 @@ export function JobsPage() {
               })}
             </ul>
           )}
-          {jobs.length > 0 && (hasPreviousPage || hasNextPage) ? (
+          {(jobs.length > 0 || offset > 0) &&
+          !loading &&
+          !error &&
+          (hasPreviousPage || hasNextPage || offset > 0) ? (
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
               <p className="text-xs text-fg-muted">
-                Showing {offset + 1}–{offset + jobs.length} of {total}
+                {jobs.length > 0
+                  ? `Showing ${offset + 1}–${offset + jobs.length} of ${total}`
+                  : `No results on this page · ${total} total`}
               </p>
               <div className="flex items-center gap-2">
                 <Button
@@ -323,16 +347,38 @@ export function JobsPage() {
                 >
                   Previous
                 </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  className="touch-target"
-                  disabled={!hasNextPage}
-                  onClick={() => setOffset((current) => current + PAGE_SIZE)}
-                >
-                  Load more
-                </Button>
+                {hasNextPage ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="touch-target"
+                    onClick={() => setOffset((current) => current + PAGE_SIZE)}
+                  >
+                    Load more
+                  </Button>
+                ) : jobs.length === 0 && offset > 0 ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="touch-target"
+                    onClick={() => setOffset(0)}
+                  >
+                    First page
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="touch-target"
+                    disabled
+                    onClick={() => setOffset((current) => current + PAGE_SIZE)}
+                  >
+                    Load more
+                  </Button>
+                )}
               </div>
             </div>
           ) : null}
