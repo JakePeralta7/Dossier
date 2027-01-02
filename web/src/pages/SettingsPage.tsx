@@ -711,21 +711,25 @@ export function SettingsPage() {
     }
   }, [pendingFocus]);
 
-  const clearNotices = () => {
+  const clearNotices = (options?: { keepConflict?: boolean }) => {
     setFieldErrors({});
     setSummary([]);
-    setConflict(false);
+    if (!options?.keepConflict) {
+      setConflict(false);
+    }
     setSaveMessage(null);
   };
 
   const setDraftValue = (key: string, value: DraftValue) => {
     setDraft((current) => ({ ...current, [key]: value }));
-    clearNotices();
+    // Keep a 409 conflict banner visible until reload/reset/successful save;
+    // field-level validation is cleared as the operator edits.
+    clearNotices({ keepConflict: true });
   };
 
   const setSecretValue = (key: string, value: SecretDraft) => {
     setSecrets((current) => ({ ...current, [key]: value }));
-    clearNotices();
+    clearNotices({ keepConflict: true });
   };
 
   // The draft S3 probe shared with the setup wizard's form: current draft

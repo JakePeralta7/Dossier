@@ -2,7 +2,8 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { toast } from "sonner";
+import { describe, expect, it, vi } from "vitest";
 import type { Job } from "../api/types";
 import { EPISODE_ID, makeJob } from "../test/fixtures";
 import { renderWithQuery as render } from "../test/query";
@@ -15,7 +16,12 @@ const FINISHED_AT = "2026-01-01T00:02:00Z";
 
 interface JobsApiState {
   jobs: Job[];
-  listRequests: Array<{ episodeId: string | null; status: string | null }>;
+  listRequests: Array<{
+    episodeId: string | null;
+    status: string | null;
+    limit: number;
+    offset: number;
+  }>;
   cancels: string[];
 }
 
@@ -31,15 +37,18 @@ function serveJobsApi(jobs: Job[]): JobsApiState {
       const params = new URL(request.url).searchParams;
       const episodeId = params.get("episode_id");
       const status = params.get("status");
-      state.listRequests.push({ episodeId, status });
-      const items = state.jobs.filter(
+      const limit = Number(params.get("limit") ?? "100");
+      const offset = Number(params.get("offset") ?? "0");
+      state.listRequests.push({ episodeId, status, limit, offset });
+      const filtered = state.jobs.filter(
         (job) => (!episodeId || job.episode_id === episodeId) && (!status || job.status === status),
       );
+      const items = filtered.slice(offset, offset + limit);
       return HttpResponse.json({
         items,
-        total: items.length,
-        limit: 100,
-        offset: 0,
+        total: filtered.length,
+        limit,
+        offset,
       });
     }),
     http.post("/api/jobs/:jobId/cancel", ({ params }) => {
@@ -91,7 +100,12 @@ describe("JobsPage episode filter", () => {
     await user.type(input, `${EPISODE_ID}{Enter}`);
 
     await waitFor(() => {
-      expect(state.listRequests.at(-1)).toEqual({ episodeId: EPISODE_ID, status: null });
+      expect(state.listRequests.at(-1)).toEqual({
+        episodeId: EPISODE_ID,
+        status: null,
+        limit: 100,
+        offset: 0,
+      });
     });
     expect(screen.getByText("Detect faces")).toBeInTheDocument();
     expect(screen.queryByText("Diarize episode")).not.toBeInTheDocument();
@@ -101,6 +115,8 @@ describe("JobsPage episode filter", () => {
       expect(state.listRequests.at(-1)).toEqual({
         episodeId: EPISODE_ID,
         status: "succeeded",
+        limit: 100,
+        offset: 0,
       });
     });
     expect(await screen.findByText("Analyze episode")).toBeInTheDocument();
@@ -109,7 +125,12 @@ describe("JobsPage episode filter", () => {
     await user.click(screen.getByRole("button", { name: "Clear" }));
     expect((input as HTMLInputElement).value).toBe("");
     await waitFor(() => {
-      expect(state.listRequests.at(-1)).toEqual({ episodeId: null, status: "succeeded" });
+      expect(state.listRequests.at(-1)).toEqual({
+        episodeId: null,
+        status: "succeeded",
+        limit: 100,
+        offset: 0,
+      });
     });
   });
 
@@ -414,5 +435,93 @@ describe("JobsPage legibility", () => {
     expect(await screen.findByText("No jobs match these filters")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(await screen.findByText("Detect faces")).toBeInTheDocument();
+  });
+});
+
+describe("JobsPage pagination", () => {
+  it("loads more jobs with offset while preserving filters and total count", async () => {
+    const user = userEvent.setup();
+    const jobs = Array.from({ length: 101 }, (_, index) =>
+      makeJob({
+        id: `job-${index + 1}`,
+        kind: "detect_faces",
+        status: index === 0 ? "failed" : "succeeded",
+        episode_id: EPISODE_ID,
+        created_at: `2026-01-01T00:${String(index % 60).padStart(2, "0")}:00Z`,
+      }),
+    );
+    const state = serveJobsApi(jobs);
+    renderJobsPage();
+
+    expect((await screen.findAllByText("Detect faces")).length).toBe(100);
+    expect(screen.getByText(/Showing 1–100 of 101/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Load more" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Previous" })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "Failed" }));
+    await waitFor(() => {
+      expect(state.listRequests.at(-1)).toEqual({
+        episodeId: null,
+        status: "failed",
+        limit: 100,
+        offset: 0,
+      });
+    });
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "All" }));
+    expect(await screen.findByText(/Showing 1–100 of 101/)).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Load more" })).toBeEnabled();
+
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => {
+      expect(state.listRequests.at(-1)).toEqual({
+        episodeId: null,
+        status: null,
+        limit: 100,
+        offset: 100,
+      });
+    });
+    expect(await screen.findByText(/Showing 101–101 of 101/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Load more" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Previous" })).toBeEnabled();
+
+    await user.click(screen.getByRole("button", { name: "Previous" }));
+    expect(await screen.findByText(/Showing 1–100 of 101/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Previous" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Load more" })).toBeEnabled();
+  });
+});
+
+describe("JobsPage cancel failure", () => {
+  it("shows actionable feedback when cancel fails", async () => {
+    const user = userEvent.setup();
+    const toastError = vi.spyOn(toast, "error").mockImplementation(() => "toast-1");
+    server.use(
+      http.get("/api/jobs", () =>
+        HttpResponse.json({
+          items: [makeJob({ id: "job-1", kind: "detect_faces", status: "running" })],
+          total: 1,
+          limit: 100,
+          offset: 0,
+        }),
+      ),
+      http.post("/api/jobs/:jobId/cancel", () =>
+        HttpResponse.json(
+          { detail: "Cannot cancel a succeeded job", code: "conflict" },
+          { status: 409 },
+        ),
+      ),
+    );
+
+    renderJobsPage();
+    expect(await screen.findByText("Detect faces")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    expect(String(toastError.mock.calls[0]?.[0])).toMatch(
+      /could not cancel|cannot cancel|try again/i,
+    );
+    toastError.mockRestore();
   });
 });

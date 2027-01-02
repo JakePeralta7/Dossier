@@ -219,6 +219,40 @@ describe("auth-enabled mode", () => {
     expect(screen.queryByRole("heading", { name: "Shows" })).not.toBeInTheDocument();
   });
 
+  it("shows actionable feedback when logout fails and keeps the session", async () => {
+    const user = userEvent.setup();
+    let logoutCalls = 0;
+    server.use(
+      http.get("/api/auth/session", () =>
+        HttpResponse.json({
+          auth_enabled: true,
+          authenticated: true,
+          user: {
+            email: "ada@example.test",
+            name: "Ada Lovelace",
+            preferred_username: "ada",
+          },
+          csrf_token: "csrf-123",
+        }),
+      ),
+      http.get("/api/shows", () => HttpResponse.json(EMPTY_SHOWS)),
+      http.post("/api/auth/logout", () => {
+        logoutCalls += 1;
+        return HttpResponse.json({ code: "internal_error", detail: "boom" }, { status: 500 });
+      }),
+    );
+
+    renderAt("/shows");
+
+    expect(await screen.findByRole("heading", { name: "Shows" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+
+    await waitFor(() => expect(logoutCalls).toBe(1));
+    expect(await screen.findByText(/could not sign out/i)).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Shows" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Sign in" })).not.toBeInTheDocument();
+  });
+
   it("lets setup incomplete win over login and keeps the wizard reachable", async () => {
     vi.mocked(api.setupStatus).mockRestore();
     server.use(

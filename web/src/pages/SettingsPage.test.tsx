@@ -556,6 +556,38 @@ describe("SettingsPage validation and conflicts", () => {
     expect(screen.queryByText(/revision conflict/i)).not.toBeInTheDocument();
   });
 
+  it("keeps the 409 conflict banner visible across field edits until reset", async () => {
+    const user = userEvent.setup();
+    const stale = makeView();
+    server.use(
+      http.get("/api/settings", () => HttpResponse.json(stale)),
+      http.get("/api/settings/s3", () => HttpResponse.json(makeSetupStatus())),
+      http.get("/api/settings/operator", () => HttpResponse.json(makeOperator())),
+      http.put("/api/settings", () =>
+        HttpResponse.json(
+          { code: "settings_conflict", detail: "settings revision conflict" },
+          { status: 409 },
+        ),
+      ),
+    );
+    renderSettings();
+
+    const input = await screen.findByLabelText("Voice match floor");
+    await user.clear(input);
+    await user.type(input, "0.7");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText(/revision conflict/i)).toBeVisible();
+
+    // Editing a field must not hide the conflict banner.
+    await user.type(input, "1");
+    expect(screen.getByText(/revision conflict/i)).toBeVisible();
+
+    // Discard/reset clears the conflict.
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.queryByText(/revision conflict/i)).not.toBeInTheDocument();
+  });
+
   it("banners saved restart-required fields with their process", async () => {
     const user = userEvent.setup();
     serveSettings();

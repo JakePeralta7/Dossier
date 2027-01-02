@@ -11,6 +11,7 @@ import { Toaster } from "@ui/adapters/sonner";
 import { ExternalLink, Moon, Sun } from "lucide-react";
 import { useLayoutEffect } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
+import { toast } from "sonner";
 import { api } from "./api/client";
 import { QUERY_KEYS } from "./api/query-keys";
 import type { AuthSession, AuthUser } from "./api/types";
@@ -222,6 +223,9 @@ export function AppShell() {
           : { auth_enabled: true, authenticated: false, user: null, csrf_token: null },
       );
       void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.auth.session() });
+    },
+    onError: () => {
+      toast.error("Could not sign out. Try again.");
     },
   });
   const session = sessionQuery.data;

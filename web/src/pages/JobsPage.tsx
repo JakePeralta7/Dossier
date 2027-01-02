@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Breadcrumbs,
   Button,
@@ -13,8 +13,9 @@ import {
   PageLayout,
 } from "@ui";
 import { ChevronDown, ChevronRight, ListChecks, X } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { toast } from "sonner";
 import { api } from "../api/client";
 import { operatorMessage } from "../api/errors";
 import { formatDateTime, isEpisodeUuid, jobStatusLabel } from "../api/format";
@@ -40,6 +41,8 @@ const STATUS_FILTERS: Array<{ label: string; value: JobStatus | "" }> = [
   { label: jobStatusLabel("cancelled"), value: "cancelled" },
 ];
 
+const PAGE_SIZE = 100;
+
 export function JobsPage() {
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<JobStatus | "">("");
@@ -48,14 +51,24 @@ export function JobsPage() {
   const [episodeError, setEpisodeError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState<string | null>(null);
+  const [offset, setOffset] = useState(0);
+
+  useEffect(() => {
+    setOffset(0);
+  }, [status, episodeFilter]);
+
   const filters = {
     episodeId: episodeFilter || undefined,
     status: status || undefined,
-    limit: 100,
+    limit: PAGE_SIZE,
+    offset,
   };
   const jobsQuery = useQuery({
     queryKey: QUERY_KEYS.jobs.list(filters),
     queryFn: ({ signal }) => api.listJobs(filters, signal),
+    // Keep the previous page visible while loading the next/previous offset.
+    // Do not keep stale data across filter changes (offset resets to 0).
+    placeholderData: offset > 0 ? keepPreviousData : undefined,
     // Two-tier preset computed from this query's FILTERED items only: 4s
     // while a listed job is queued/running, else the 10s discovery tier.
     // Accepted edge: a status/episode filter excluding active jobs stays
@@ -70,6 +83,8 @@ export function JobsPage() {
   const total = jobsQuery.data?.total ?? 0;
   const loading = jobsQuery.isPending;
   const error = jobsQuery.error;
+  const hasNextPage = offset + jobs.length < total;
+  const hasPreviousPage = offset > 0;
   const cancelJob = useMutation({
     mutationFn: (jobId: string) => api.cancelJob(jobId),
     onSuccess: (updated) => {
@@ -116,6 +131,7 @@ export function JobsPage() {
     try {
       await cancelJob.mutateAsync(job.id);
     } catch {
+      toast.error("Could not cancel the job. Try again.");
       await jobsQuery.refetch();
     } finally {
       setCancelling(null);
@@ -291,6 +307,35 @@ export function JobsPage() {
               })}
             </ul>
           )}
+          {jobs.length > 0 && (hasPreviousPage || hasNextPage) ? (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+              <p className="text-xs text-fg-muted">
+                Showing {offset + 1}–{offset + jobs.length} of {total}
+              </p>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="touch-target"
+                  disabled={!hasPreviousPage}
+                  onClick={() => setOffset((current) => Math.max(0, current - PAGE_SIZE))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="touch-target"
+                  disabled={!hasNextPage}
+                  onClick={() => setOffset((current) => current + PAGE_SIZE)}
+                >
+                  Load more
+                </Button>
+              </div>
+            </div>
+          ) : null}
         </CardBody>
       </Card>
     </PageLayout>
