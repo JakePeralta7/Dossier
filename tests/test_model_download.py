@@ -122,6 +122,9 @@ async def test_second_run_skips_download_and_upload_on_head_size(
 async def test_same_size_wrong_remote_object_is_replaced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Behavior: same-size but wrong remote object is re-uploaded from verified local bytes.
+    Failure: digest-proof skip accepts a corrupted/tampered object and leaves bad bytes in store.
+    """
     store = FakeObjectStore()
     models_dir = tmp_path / "models"
     models_dir.mkdir(parents=True)
@@ -140,6 +143,9 @@ async def test_same_size_wrong_remote_object_is_replaced(
 
 
 async def test_same_size_unverifiable_remote_object_is_replaced(tmp_path: Path) -> None:
+    """Behavior: same-size remote object is replaced when its digest cannot be verified.
+    Failure: unverifiable remote content is silently trusted, leaving wrong bytes in store.
+    """
     store = FakeObjectStore()
     models_dir = tmp_path / "models"
     models_dir.mkdir(parents=True)
@@ -274,6 +280,9 @@ async def test_download_failure_code(tmp_path: Path, monkeypatch: pytest.MonkeyP
 async def test_oversized_stream_aborts_early(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Behavior: download stream aborts once bytes exceed pinned size plus slack.
+    Failure: oversized response is written to disk or accepted, risking disk-fill/invalid artifact.
+    """
     store = FakeObjectStore()
     models_dir = tmp_path / "models"
     data = b"ok"
