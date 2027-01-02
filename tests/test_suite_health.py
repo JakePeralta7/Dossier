@@ -74,7 +74,8 @@ def test_quarantine_requires_owner_reason_future_expiry_and_existing_test() -> N
 
 def test_unregistered_unconditional_skip_and_xfail_fail_closed(tmp_path: Path) -> None:
     """Protects the zero-new-flake budget by rejecting unconditional skip/xfail
-    and reasonless skipif markers unless quarantined."""
+    and reasonless skipif markers unless quarantined, including module/class
+    markers and unittest skip/expectedFailure forms."""
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     source = (
@@ -91,27 +92,82 @@ def test_unregistered_unconditional_skip_and_xfail_fail_closed(tmp_path: Path) -
         "        pytest.skip('conditional environment gate')\n"
     )
     (tests_dir / "test_marks.py").write_text(source, encoding="utf-8")
+    module_source = (
+        "import pytest\n"
+        "pytestmark = pytest.mark.skip(reason='module skip')\n"
+        "def test_module_level():\n"
+        "    pass\n"
+    )
+    (tests_dir / "test_module_marks.py").write_text(module_source, encoding="utf-8")
+    class_source = (
+        "import pytest\n"
+        "import unittest\n"
+        "@pytest.mark.skip(reason='class skip')\n"
+        "class TestSkipped:\n"
+        "    def test_method(self):\n"
+        "        pass\n"
+        "@unittest.skip('unittest skip')\n"
+        "def test_unittest_skip():\n"
+        "    pass\n"
+        "import pytest as pytest2\n"
+        "pytest2mark = 1\n"
+        "@pytest.mark.skip(reason='body')\n"
+        "def test_skip_test_call(self):\n"
+        "    self.skipTest('unconditional')\n"
+    )
+    (tests_dir / "test_class_marks.py").write_text(class_source, encoding="utf-8")
     index = check_test_suite.discover_tests(tmp_path, directories=("tests",))
-    errors = check_test_suite.validate_unregistered_skips(index, [])
+    errors = check_test_suite.validate_unregistered_skips(index, [], root=tmp_path)
     joined = "\n".join(errors)
     assert "test_skipped uses an unconditional skip" in joined
     assert "test_no_reason has a conditional skipif without a reason" in joined
+    assert "test_module_level uses an unconditional skip marker (module pytestmark)" in joined
+    assert "test_method uses an unconditional skip marker (class TestSkipped)" in joined
+    assert "test_unittest_skip uses an unconditional unittest skip" in joined
+    assert "test_skip_test_call calls pytest.skip/xfail/unittest skip unconditionally" in joined
     assert "test_conditional" not in joined
     quarantined = [
         {
-            "test": "tests/test_marks.py::test_skipped",
+            "test": node_id,
             "owner": "operator",
             "expires": "2027-12-31",
             "reason": "tracked",
-        },
-        {
-            "test": "tests/test_marks.py::test_no_reason",
-            "owner": "operator",
-            "expires": "2027-12-31",
-            "reason": "tracked",
-        },
+        }
+        for node_id in (
+            "tests/test_marks.py::test_skipped",
+            "tests/test_marks.py::test_no_reason",
+            "tests/test_module_marks.py::test_module_level",
+            "tests/test_class_marks.py::TestSkipped::test_method",
+            "tests/test_class_marks.py::test_unittest_skip",
+            "tests/test_class_marks.py::test_skip_test_call",
+        )
     ]
-    assert check_test_suite.validate_unregistered_skips(index, quarantined) == []
+    assert check_test_suite.validate_unregistered_skips(index, quarantined, root=tmp_path) == []
+
+
+def test_new_test_justification_gate_covers_mcp_and_client_trees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Protects the new-test gate across the MCP and Python client test trees,
+    not only root tests/."""
+    mcp = tmp_path / "mcp" / "dossier-mcp" / "tests" / "test_new.py"
+    client = tmp_path / "clients" / "python" / "tests" / "test_new.py"
+    mcp.parent.mkdir(parents=True)
+    client.parent.mkdir(parents=True)
+    mcp.write_text("def test_mcp_new():\n    assert 1 == 2\n", encoding="utf-8")
+    client.write_text("def test_client_new():\n    assert 1 == 2\n", encoding="utf-8")
+    monkeypatch.setattr(
+        check_test_suite.suite_health,
+        "changed_lines",
+        lambda *_args, **_kwargs: {
+            "mcp/dossier-mcp/tests/test_new.py": {1},
+            "clients/python/tests/test_new.py": {1},
+        },
+    )
+    errors = check_test_suite.validate_new_tests("base", root=tmp_path)
+    joined = "\n".join(errors)
+    assert "test_mcp_new" in joined
+    assert "test_client_new" in joined
 
 
 def test_contract_surface_map_matches_public_sources() -> None:
@@ -155,21 +211,19 @@ def test_runtime_ratchet_enforces_budget_cap_ceiling_leak_and_quarantine(
     parametrized and class node ids) and expired quarantine entries fail."""
     config = json.loads((ROOT / "tests" / "suite_health.json").read_text(encoding="utf-8"))
     ratchets = config["ratchets"]
-    ok_report = _junit(
-        tmp_path / "ok.xml",
-        total=1.0,
-        tests=[("tests.test_api", "test_ok", 0.1)],
-    )
+    minimum = int(ratchets["min_pr_lane_tests"])
+    full_cases = [("tests.test_api", f"test_ok_{index}", 0.1) for index in range(minimum)]
+    ok_report = _junit(tmp_path / "ok.xml", total=1.0, tests=full_cases)
     errors, summary = check_runtime_budget.check_report(
         ok_report, config, root=ROOT, today=dt.date(2027, 1, 2)
     )
     assert errors == []
-    assert summary["tests"] == 1
+    assert summary["tests"] == minimum
 
     over = _junit(
         tmp_path / "over.xml",
         total=float(ratchets["backend_pr_runtime_budget_seconds"]) + 1.0,
-        tests=[("tests.test_api", "test_ok", 0.1)],
+        tests=full_cases,
     )
     errors, _ = check_runtime_budget.check_report(
         over, config, root=ROOT, today=dt.date(2027, 1, 2)
@@ -180,11 +234,12 @@ def test_runtime_ratchet_enforces_budget_cap_ceiling_leak_and_quarantine(
         tmp_path / "slow.xml",
         total=1.0,
         tests=[
+            *full_cases,
             (
                 "tests.test_api",
-                "test_ok",
+                "test_ok_slow",
                 float(ratchets["per_test_wall_cap_seconds"]) + 1.0,
-            )
+            ),
         ],
     )
     errors, _ = check_runtime_budget.check_report(
@@ -199,7 +254,7 @@ def test_runtime_ratchet_enforces_budget_cap_ceiling_leak_and_quarantine(
     leaked_param = _junit(
         tmp_path / "leaked_param.xml",
         total=1.0,
-        tests=[(classname, f"{function}[one-two]", 0.1)],
+        tests=[*full_cases, (classname, f"{function}[one-two]", 0.1)],
     )
     errors, _ = check_runtime_budget.check_report(
         leaked_param, config, root=ROOT, today=dt.date(2027, 1, 2)
@@ -211,7 +266,7 @@ def test_runtime_ratchet_enforces_budget_cap_ceiling_leak_and_quarantine(
     leaked_class = _junit(
         tmp_path / "leaked_class.xml",
         total=1.0,
-        tests=[("tests.test_suite_health.TestLeak", "test_method[param]", 0.1)],
+        tests=[*full_cases, ("tests.test_suite_health.TestLeak", "test_method[param]", 0.1)],
     )
     errors, _ = check_runtime_budget.check_report(
         leaked_class, class_config, root=ROOT, today=dt.date(2027, 1, 2)
@@ -247,9 +302,12 @@ def test_runtime_ratchet_enforces_budget_cap_ceiling_leak_and_quarantine(
     assert any("expired" in error for error in errors)
 
 
-def test_runtime_checker_fails_closed_on_missing_or_empty_report(tmp_path: Path) -> None:
-    """Protects fail-closed runtime checking when the JUnit report is missing
-    or contains no tests."""
+def test_runtime_checker_fails_closed_on_missing_empty_or_truncated_report(
+    tmp_path: Path,
+) -> None:
+    """Protects fail-closed runtime checking when the JUnit report is missing,
+    contains no tests, or is a focused/truncated report below the expected
+    PR-lane case count."""
     config = json.loads((ROOT / "tests" / "suite_health.json").read_text(encoding="utf-8"))
     missing = tmp_path / "missing.xml"
     errors, _ = check_runtime_budget.check_report(missing, config, root=ROOT)
@@ -257,6 +315,15 @@ def test_runtime_checker_fails_closed_on_missing_or_empty_report(tmp_path: Path)
     empty = _junit(tmp_path / "empty.xml", total=0.0, tests=[])
     errors, _ = check_runtime_budget.check_report(empty, config, root=ROOT)
     assert any("lists no tests" in error for error in errors)
+    focused = _junit(
+        tmp_path / "focused.xml",
+        total=29.4,
+        tests=[("tests.test_suite_health", f"test_focused_{index}", 0.1) for index in range(13)],
+    )
+    errors, _ = check_runtime_budget.check_report(
+        focused, config, root=ROOT, today=dt.date(2027, 1, 2)
+    )
+    assert any("below minimum expected" in error and "truncated" in error for error in errors)
 
 
 def test_diff_coverage_evaluator_reports_percent_and_uncovered_changed_lines() -> None:
@@ -384,13 +451,36 @@ def test_mutation_runner_fails_closed_on_unknown_module_and_unhealthy_baseline(
     assert module.read_text(encoding="utf-8") == "def value() -> int:\n    return 1\n"
 
 
+def test_slow_lane_rejects_marked_test_missing_from_manifest(tmp_path: Path) -> None:
+    """Protects marked->listed slow-lane drift: a pytest.mark.slow test not
+    listed in slow_lane.tests fails the static gate."""
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_slow_drift.py").write_text(
+        "import pytest\n@pytest.mark.slow\ndef test_marked():\n    pass\n",
+        encoding="utf-8",
+    )
+    index = check_test_suite.discover_tests(tmp_path, directories=("tests",))
+    config = {
+        "slow_lane": {
+            "marker": "slow",
+            "command": "uv run pytest -q -m slow",
+            "tests": [],
+        }
+    }
+    errors = check_test_suite.validate_slow_lane(config, index)
+    assert any("not listed in slow_lane.tests" in error for error in errors)
+
+
 def test_slow_lane_and_ci_wiring_are_pinned() -> None:
-    """Protects slow-lane wiring and CI enforcement of runtime, diff-coverage
-    and test-suite ratchets."""
+    """Protects slow-lane wiring/count documentation and CI enforcement of
+    runtime, diff-coverage and test-suite ratchets."""
     config = json.loads((ROOT / "tests" / "suite_health.json").read_text(encoding="utf-8"))
     assert config["slow_lane"]["marker"] == "slow"
     assert "-m slow" in config["slow_lane"]["command"]
     assert config["slow_lane"]["tests"]
+    assert config["slow_lane"]["baseline_test_functions"] == len(config["slow_lane"]["tests"]) == 15
+    assert config["slow_lane"]["baseline_collected_cases"] == 24
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert 'addopts = ["-m", "not slow"]' in pyproject
     ci_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")

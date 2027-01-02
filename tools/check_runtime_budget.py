@@ -92,6 +92,7 @@ def check_report(
     budget = float(ratchets["backend_pr_runtime_budget_seconds"])
     per_test_cap = float(ratchets["per_test_wall_cap_seconds"])
     ceiling = int(ratchets["soft_test_count_ceiling"])
+    minimum = int(ratchets["min_pr_lane_tests"])
     slow = {_normalize_nodeid(key) for key in config["slow_lane"]["tests"]}
     entries = (
         quarantine
@@ -103,6 +104,11 @@ def check_report(
     count = sum(int(suite.attrib.get("tests", "0")) for suite in suites)
     if count == 0:
         errors.append("JUnit report lists no tests")
+    if count < minimum:
+        errors.append(
+            f"JUnit PR-lane test count {count} is below minimum expected {minimum}; "
+            "the report is truncated or missing tests"
+        )
     if total > budget:
         errors.append(
             f"JUnit PR suite wall time {total:.1f}s exceeds budget {budget:.0f}s "
@@ -128,8 +134,8 @@ def check_report(
     summary = {"tests": count, "wall_seconds": round(total, 2)}
     print(
         f"backend PR lane: {count} tests, JUnit suite wall time {total:.1f}s "
-        f"(budget {budget:.0f}s, per-test wall cap {per_test_cap:.0f}s, "
-        f"soft ceiling {ceiling})"
+        f"(minimum {minimum}, budget {budget:.0f}s, per-test wall cap "
+        f"{per_test_cap:.0f}s, soft ceiling {ceiling})"
     )
     return errors, summary
 

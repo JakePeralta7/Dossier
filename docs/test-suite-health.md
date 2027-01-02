@@ -41,39 +41,51 @@ uv run coverage run --branch --source=app -m pytest -q -m "not slow" --junitxml=
   parallel, each against its own disposable `*_test` database (`tests/test_*.py`
   partitioned by test-definition count; JUnit reports
   `baseline-p{1..4}-junit.xml`). Per ADR 0023 the fixed commit is `ed3f79b`;
-  the base-commit inventory is **2,858 collected, 2,673 passed, 185 skipped**
-  (the 185 are environment/capability `skipif`/conditional gates, primarily
-  ffmpeg/ASR/Pensieve/Docker/S3 fixtures). The four-chunk JUnit suite wall-time
-  sum was **4,044.97s**, but total user CPU time was only **273.9s**
-  (`/usr/bin/time -v`): wall time includes severe CPU-starvation waits, not
-  test work, so the numeric budget below is set from the CPU-time baseline
-  with headroom rather than that contended wall sum. During that run one base
-  subprocess test (`test_conftest_guard_normalizes_and_accepts_disposable_urls`)
-  hit its internal 30s subprocess timeout and the uncommitted ratchet tests
-  added by this change accounted for three expected failures; no base test
-  otherwise failed. Environment/working-tree drift is reported separately
-  from repository failure here.
-- Slowest baseline cases by JUnit testcase wall time under that contention
-  (includes setup/call/teardown; values are contended wall time, not call-time
-  comparisons on an idle runner):
-    - `tests/test_migrations.py::test_show_resource_schema`: 232.75s
+  the four JUnit files contain 2,870 cases total, which includes all **13**
+  uncommitted `tests/test_suite_health.py` ratchet tests added in this
+  branch. Excluding those 13 cases, the base-commit inventory is **2,857
+  collected = 2,671 passed + 185 skipped + 1 failed** (the 185 are
+  environment/capability `skipif`/conditional gates, primarily
+  ffmpeg/ASR/Pensieve/Docker/S3 fixtures). The single base failure was
+  `tests/test_quoin_devtools_adoption.py::test_conftest_guard_normalizes_and_accepts_disposable_urls`,
+  whose internal subprocess timed out after 30s under host CPU starvation;
+  the other two recorded failures were the new ratchet tests
+  `test_runtime_ratchet_enforces_budget_cap_ceiling_leak_and_quarantine` and
+  `test_slow_lane_and_ci_wiring_are_pinned` before this branch's manifest was
+  finalized (the third failure was the base subprocess timeout, not a ratchet
+  test). Environment/working-tree drift is reported separately from repository
+  failure here. The four-chunk JUnit suite wall-time sum was **4,044.97s**,
+  while the four chunk logs' user CPU times sum to **279.0s**
+  (`86.21 + 60.24 + 66.25 + 66.30`, including the 13 ratchet tests; the
+  earlier handoff's 273.9s omitted `lib`/child user time or mis-summed — this
+  is the direct chunk-log sum). Wall time includes severe CPU-starvation
+  waits, not test work, so the numeric budget below is set from the CPU-time
+  baseline with headroom rather than that contended wall sum.
+- Slowest base-commit cases by JUnit testcase wall time under that contention
+  (includes setup/call/teardown; excludes the 13 new ratchet tests; values are
+  contended wall time, not call-time comparisons on an idle runner):
+  - `tests/test_migrations.py::test_show_resource_schema`: 232.75s
+  - `tests/test_setup_auth_state.py::test_router_source_has_no_lock_call_or_removed_globals`: 189.9s
+  - `tests/test_asr.py::test_split_text_respects_the_cap_and_prefers_sentence_ends`: 116.4s
+  - `tests/test_settings_store.py::test_first_request_lazy_legacy_import_and_s3_settings_endpoint`: 94.78s
+  - `tests/test_tracks.py::test_analysis_tasks_are_registered_on_expected_queues`: 92.59s
+  - `tests/test_api_setup.py::test_trusted_hosts_parsing_defaults_and_persisted_exclusion`: 89.78s
+  - `tests/test_settings_api.py::test_legacy_settings_get_endpoints_stay_compatible_with_shared_data`: 89.44s
   - `tests/test_migrations.py::test_head_tables_extensions_vectors_and_uuid`: 82.88s
   - `tests/test_migrations.py::test_transcript_pointer_columns_on_a_populated_database`: 68.79s
   - `tests/test_migrations.py::test_face_track_provenance_shape_0016`: 68.35s
-  - `tests/test_backends.py::test_face_affine_maps_landmarks_onto_the_arcface_template`: 52.75s
-  - `tests/test_settings_store.py::test_first_request_lazy_legacy_import_and_s3_settings_endpoint`: 94.78s
-  - `tests/test_setup_auth_state.py::test_router_source_has_no_lock_call_or_removed_globals`: 189.9s
-  - `tests/test_asr.py::test_split_text_respects_the_cap_and_prefers_sentence_ends`: 116.4s
 - Full-suite coverage percentage was **not measured** in this local baseline
   (explicitly incomplete, not silently passed); the critical-module focused
   statement+branch coverage table below is the recorded coverage baseline, and
   the enforced coverage ratchet is changed-line diff coverage.
 - Slow-lane selection: tests with the highest baseline JUnit wall time, plus
   migration/subprocess/import-heavy cases, are marked `pytest.mark.slow`
-  (14 tests at baseline) so the PR lane excludes them; the nightly workflow
-  runs the slow lane. The admission threshold (`slow_lane_threshold_seconds`
-  4.0s) is advisory guidance for future additions, while the enforced
-  per-test JUnit wall cap is 60s for any non-slow testcase.
+  (**15 test functions / 24 collected cases** at baseline) so the PR lane
+  excludes them; the nightly workflow runs the slow lane. The admission
+  threshold (`slow_lane_threshold_seconds` 4.0s) is advisory guidance for
+  future additions, while the enforced per-test JUnit wall cap is 60s for any
+  non-slow testcase. The static gate checks both directions: listed tests must
+  be marked, and any `pytest.mark.slow` test must be listed.
 - Flake history: `git log --all --oneline` has no flake/quarantine fix commits
   for the suite at this baseline, and the suite's remaining `skipif`/conditional
   skips are explicit environment/capability gates (ffmpeg/ASR model/Pensieve/
@@ -111,7 +123,8 @@ Global line coverage is a secondary observation, never a KPI or gate.
 The offline toolchain has no `mutmut`/`cosmic-ray` dependency, so Dossier uses
 the deterministic sampled AST-operator probe `tools/mutation_probe.py`
 (comparison swaps, `and`/`or` swaps and boolean-constant flips, excluding
-keyword-argument flags; 4 sampled mutants per critical module across the
+keyword-argument flags; up to 4 sampled mutants per critical module (2 for
+`app/core/settings_crypto.py`, which has only 2 operator candidates) across the
 module's focused test targets; original source bytes restored after every run;
 fail-closed on an unknown module, missing module/targets or a non-green
 unmutated baseline). This is a sampled, tool-relative baseline; compare only
@@ -142,15 +155,15 @@ when available; floors must then be re-baselined, not carried over.
 
 | Ratchet | Threshold/config | Enforcement |
 | --- | --- | --- |
-| PR-suite runtime budget | 900s for the Python PR lane (`coverage run --branch --source=app -m pytest -q -m "not slow" --junitxml=pytest-report.xml`); JUnit per-test wall cap 60s | `tools/check_runtime_budget.py` reads the JUnit report (wall time, including setup/call/teardown); fails over budget, over per-test cap, over test-count ceiling, on a leaked slow test, or on ownerless/expired quarantine |
-| Slow lane | `pytest.mark.slow`; PR `addopts = ["-m", "not slow"]`; slow-lane command `uv run pytest -q -m slow`; current slow tests: `test_migrations.py::test_show_resource_schema`, `test_migrations.py::test_head_tables_extensions_vectors_and_uuid`, `test_migrations.py::test_transcript_pointer_columns_on_a_populated_database`, `test_migrations.py::test_face_track_provenance_shape_0016`, `test_migrations.py::test_edit_project_schema_0013`, `test_backends.py::test_face_affine_maps_landmarks_onto_the_arcface_template`, `test_backends.py::test_import_laziness_harness`, `test_settings_store.py::test_first_request_lazy_legacy_import_and_s3_settings_endpoint`, `test_settings_api.py::test_legacy_settings_get_endpoints_stay_compatible_with_shared_data`, `test_tracks.py::test_analysis_tasks_are_registered_on_expected_queues`, `test_setup_auth_state.py::test_router_source_has_no_lock_call_or_removed_globals`, `test_asr.py::test_split_text_respects_the_cap_and_prefers_sentence_ends`, `test_log_redaction.py::test_log_redaction_is_the_only_definition_site`, `test_quoin_devtools_adoption.py::test_conftest_guard_normalizes_and_accepts_disposable_urls`, `test_quoin_devtools_adoption.py::test_conftest_guard_rejects_non_postgres_urls_without_echoing_credentials` | Nightly workflow `slow-lane` job and local verification run the slow-lane command; `tests/suite_health.json` `slow_lane` |
-| Flake budget / quarantine | 0 new flaky tests; every quarantine entry requires `test`, `owner`, `reason`, future ISO `expires`; unregistered unconditional `skip`/`xfail` rejected (conditional `skipif` needs a reason) | `tests/quarantine.json` validated by `tests/test_suite_health.py` on every run and by `tools/check_test_suite.py` + `tools/check_runtime_budget.py` in CI |
+| PR-suite runtime budget | 900s for the Python PR lane (`coverage run --branch --source=app -m pytest -q -m "not slow" --junitxml=pytest-report.xml`); minimum expected PR-lane count 2,833 cases (baseline 2,857 total minus 24 slow cases); JUnit per-test wall cap 60s | `tools/check_runtime_budget.py` reads the JUnit report (wall time, including setup/call/teardown); fails over budget, below minimum/truncated count, over per-test cap, over test-count ceiling, on a leaked slow test, or on ownerless/expired quarantine |
+| Slow lane | `pytest.mark.slow`; PR `addopts = ["-m", "not slow"]`; slow-lane command `uv run pytest -q -m slow`; 15 slow test functions / 24 collected cases at baseline: `test_migrations.py::test_show_resource_schema`, `test_migrations.py::test_head_tables_extensions_vectors_and_uuid`, `test_migrations.py::test_transcript_pointer_columns_on_a_populated_database`, `test_migrations.py::test_face_track_provenance_shape_0016`, `test_migrations.py::test_edit_project_schema_0013`, `test_backends.py::test_face_affine_maps_landmarks_onto_the_arcface_template`, `test_backends.py::test_import_laziness_harness`, `test_settings_store.py::test_first_request_lazy_legacy_import_and_s3_settings_endpoint`, `test_settings_api.py::test_legacy_settings_get_endpoints_stay_compatible_with_shared_data`, `test_tracks.py::test_analysis_tasks_are_registered_on_expected_queues`, `test_setup_auth_state.py::test_router_source_has_no_lock_call_or_removed_globals`, `test_asr.py::test_split_text_respects_the_cap_and_prefers_sentence_ends`, `test_log_redaction.py::test_log_redaction_is_the_only_definition_site`, `test_quoin_devtools_adoption.py::test_conftest_guard_normalizes_and_accepts_disposable_urls`, `test_quoin_devtools_adoption.py::test_conftest_guard_rejects_non_postgres_urls_without_echoing_credentials` | Nightly workflow `slow-lane` job and local verification run the slow-lane command; `tests/suite_health.json` `slow_lane`; static gate checks listed->marked and marked->listed drift |
+| Flake budget / quarantine | 0 new flaky tests; every quarantine entry requires `test`, `owner`, `reason`, future ISO `expires`; unregistered unconditional `skip`/`xfail` rejected at function, class and module `pytestmark` level plus `unittest.skip`/`expectedFailure`/`skipTest` (conditional `skipif` needs a reason) | `tests/quarantine.json` validated by `tests/test_suite_health.py` on every run and by `tools/check_test_suite.py` + `tools/check_runtime_budget.py` in CI |
 | Diff coverage | 80% of changed executable `app/` lines (not a global percentage) | `tools/check_diff_coverage.py` reads `.coverage` and resolves the merge-base from CI base SHA / `origin/main` (zero-SHA and invalid bases handled fail-closed); changed `app/` files absent from coverage count as uncovered |
 | Mutation floors | Floors on the 4 critical modules above | `tests/suite_health.json` `mutation_floors`; config gate validates module existence, floor <= measured baseline and targets; nightly workflow runs `tools/mutation_probe.py --check` |
 | Invariants register | named test per invariant in `tests/suite_health.json` | `tools/check_test_suite.py` checks every invariant test resolves and layer is valid; `tests/test_suite_health.py` validates committed register |
 | Contract-surface map | `tests/contract_surface.json`: every OpenAPI v1 operation (64), MCP tool (64), error-envelope table entry (6) and `dossier_client` export (54) mapped to a test | gate compares map against `contracts/openapi-v1.json`, `mcp/dossier-mcp/tests/golden/tools.json`, `web/src/test/error-envelopes.contract.json` and `clients/python/src/dossier_client/__init__.py`; missing/stale entries or missing tests fail |
-| New-test justification | every diff-added test function has a docstring naming the behaviour/failure mode it protects; constant/self-comparison tautologies rejected | `tools/check_test_suite.py --base` inspects diff-added tests since merge-base; PR checklist and review reject snapshot-only/mock-call-only tests |
-| Soft test-count ceiling | 3200 collected backend tests (baseline 2858); observed only, never a KPI | `tools/check_runtime_budget.py` hard-caps the JUnit test count; `tests/test_suite_health.py` validates the configured ceiling is positive; never used to delete coverage |
+| New-test justification | every diff-added test function in `tests/`, `mcp/dossier-mcp/tests/` and `clients/python/tests/` has a docstring naming the behaviour/failure mode it protects; constant/self-comparison tautologies rejected | `tools/check_test_suite.py --base` inspects diff-added tests since merge-base across all three test trees; PR checklist and review reject snapshot-only/mock-call-only tests |
+| Soft test-count ceiling | 3200 collected backend tests (baseline 2857; minimum PR-lane count 2833); observed only, never a KPI | `tools/check_runtime_budget.py` hard-caps the JUnit test count and enforces the minimum PR-lane count; `tests/test_suite_health.py` validates the configured ceiling/minimum bounds; never used to delete coverage |
 
 ### Invariants register
 

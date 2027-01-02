@@ -43,6 +43,7 @@ _TEST_FUNCTION_PREFIX = "test_"
 _ALLOWED_LAYERS = frozenset({"unit", "api", "contract", "integration", "e2e"})
 _HTTP_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"})
 _TEST_DIRS = ("tests", "mcp/dossier-mcp/tests", "clients/python/tests")
+_NEW_TEST_PATHS = _TEST_DIRS
 
 
 def discover_tests(
@@ -94,8 +95,37 @@ def _decorator_texts(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
     return [ast.unparse(decorator) for decorator in node.decorator_list]
 
 
+def _mark_text_errors(text: str, node_id: str, *, scope: str = "") -> list[str]:
+    suffix = f" ({scope})" if scope else ""
+    errors: list[str] = []
+    if re.search(r"mark\.skip\b", text):
+        errors.append(
+            f"{node_id} uses an unconditional skip marker{suffix}; fix the test or add a "
+            "quarantine entry with owner and expiry"
+        )
+    elif "mark.xfail" in text:
+        errors.append(
+            f"{node_id} uses xfail{suffix}; fix the test or add a quarantine entry with "
+            "owner and expiry"
+        )
+    elif "mark.skipif" in text and "reason" not in text:
+        errors.append(f"{node_id} has a conditional skipif without a reason string{suffix}")
+    if re.search(r"\bunittest\.skip\b", text) or re.search(r"\bunittest\.expectedFailure\b", text):
+        errors.append(
+            f"{node_id} uses an unconditional unittest skip/expectedFailure marker{suffix}; "
+            "fix the test or add a quarantine entry with owner and expiry"
+        )
+    stripped = text.strip().lstrip("@")
+    if re.match(r"^(?:unittest\.)?(?:skip|expectedFailure)\(", stripped):
+        errors.append(
+            f"{node_id} uses an unconditional unittest skip/expectedFailure marker{suffix}; "
+            "fix the test or add a quarantine entry with owner and expiry"
+        )
+    return errors
+
+
 class _UnconditionalSkipFinder(ast.NodeVisitor):
-    """Find top-level ``pytest.skip``/``xfail`` calls not guarded by a branch."""
+    """Find top-level skip/xfail calls not guarded by a branch."""
 
     _CONDITIONAL = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Match)
 
@@ -123,17 +153,46 @@ class _UnconditionalSkipFinder(ast.NodeVisitor):
             for statement in node.finalbody:
                 self.visit(statement)
             return
-        if isinstance(node, ast.Call):
-            func = node.func
-            if (
-                self.conditional_depth == 0
-                and isinstance(func, ast.Attribute)
-                and func.attr in {"skip", "xfail"}
-                and isinstance(func.value, ast.Name)
-                and func.value.id == "pytest"
-            ):
-                self.found = True
+        if self.conditional_depth == 0:
+            if isinstance(node, ast.Call):
+                func = node.func
+                if (
+                    isinstance(func, ast.Attribute)
+                    and func.attr in {"skip", "xfail"}
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id == "pytest"
+                ) or (isinstance(func, ast.Attribute) and func.attr == "skipTest"):
+                    self.found = True
+            if isinstance(node, ast.Raise) and node.exc is not None:
+                exc = node.exc
+                if (isinstance(exc, ast.Name) and exc.id == "SkipTest") or (
+                    isinstance(exc, ast.Call)
+                    and isinstance(exc.func, ast.Attribute)
+                    and exc.func.attr == "SkipTest"
+                ):
+                    self.found = True
         self.generic_visit(node)
+
+
+def _pytestmark_texts(tree: ast.Module) -> list[str]:
+    texts: list[str] = []
+    for node in tree.body:
+        target_names: list[str] = []
+        value: ast.expr | None = None
+        if isinstance(node, ast.Assign):
+            target_names = [target.id for target in node.targets if isinstance(target, ast.Name)]
+            value = node.value
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name):
+                target_names = [node.target.id]
+            value = node.value
+        if "pytestmark" not in target_names or value is None:
+            continue
+        if isinstance(value, (ast.List, ast.Tuple)):
+            texts.extend(ast.unparse(element) for element in value.elts)
+        else:
+            texts.append(ast.unparse(value))
+    return texts
 
 
 def skip_xfail_errors(
@@ -143,25 +202,14 @@ def skip_xfail_errors(
     """Report unconditional skip/xfail markers or a reasonless ``skipif``."""
     errors: list[str] = []
     for text in _decorator_texts(node):
-        if re.search(r"mark\.skip\b", text):
-            errors.append(
-                f"{node_id} uses an unconditional skip marker; fix the test or add a "
-                "quarantine entry with owner and expiry"
-            )
-        elif "mark.xfail" in text:
-            errors.append(
-                f"{node_id} uses xfail; fix the test or add a quarantine entry with "
-                "owner and expiry"
-            )
-        elif "mark.skipif" in text and "reason" not in text:
-            errors.append(f"{node_id} has a conditional skipif without a reason string")
+        errors.extend(_mark_text_errors(text, node_id))
     finder = _UnconditionalSkipFinder()
     for statement in node.body:
         finder.visit(statement)
     if finder.found:
         errors.append(
-            f"{node_id} calls pytest.skip/xfail unconditionally; fix the test or add a "
-            "quarantine entry with owner and expiry"
+            f"{node_id} calls pytest.skip/xfail/unittest skip unconditionally; fix the "
+            "test or add a quarantine entry with owner and expiry"
         )
     return errors
 
@@ -169,6 +217,8 @@ def skip_xfail_errors(
 def validate_unregistered_skips(
     index: dict[str, Any],
     quarantine_entries: Any,
+    *,
+    root: Path = ROOT,
 ) -> list[str]:
     quarantined = {
         _strip_params(str(entry.get("test", "")))
@@ -180,6 +230,35 @@ def validate_unregistered_skips(
         if _strip_params(node_id) in quarantined:
             continue
         errors.extend(skip_xfail_errors(node_id, node))
+    by_file: dict[str, list[str]] = {}
+    for node_id in index:
+        by_file.setdefault(node_id.split("::", 1)[0], []).append(node_id)
+    for relative, node_ids in sorted(by_file.items()):
+        path = root / relative
+        if not path.is_file():
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
+        for text in _pytestmark_texts(tree):
+            targets = node_ids or [relative]
+            for node_id in targets:
+                if _strip_params(node_id) in quarantined:
+                    continue
+                errors.extend(_mark_text_errors(text, node_id, scope="module pytestmark"))
+        for class_node in tree.body:
+            if not (isinstance(class_node, ast.ClassDef) and class_node.name.startswith("Test")):
+                continue
+            class_texts = [ast.unparse(decorator) for decorator in class_node.decorator_list]
+            if not class_texts:
+                continue
+            prefix = f"{relative}::{class_node.name}::"
+            methods = [node_id for node_id in node_ids if node_id.startswith(prefix)]
+            for text in class_texts:
+                for node_id in methods:
+                    if _strip_params(node_id) in quarantined:
+                        continue
+                    errors.extend(
+                        _mark_text_errors(text, node_id, scope=f"class {class_node.name}")
+                    )
     return errors
 
 
@@ -279,13 +358,18 @@ def validate_slow_lane(config: dict[str, Any], index: dict[str, Any]) -> list[st
     if not isinstance(tests, list):
         errors.append("slow_lane.tests must be a list")
         return errors
+    listed: set[str] = set()
     for node_id in tests:
         if not isinstance(node_id, str) or not resolve_test(node_id, index):
             errors.append(f"slow_lane references missing test {node_id}")
-        else:
-            node = index[_strip_params(node_id)]
-            if not _is_slow_marked(node):
-                errors.append(f"slow_lane test {node_id} is not marked pytest.mark.slow")
+            continue
+        listed.add(_strip_params(node_id))
+        node = index[_strip_params(node_id)]
+        if not _is_slow_marked(node):
+            errors.append(f"slow_lane test {node_id} is not marked pytest.mark.slow")
+    for node_id, node in sorted(index.items()):
+        if _is_slow_marked(node) and _strip_params(node_id) not in listed:
+            errors.append(f"slow-marked test {node_id} is not listed in slow_lane.tests")
     return errors
 
 
@@ -304,6 +388,7 @@ def validate_runtime_config(config: dict[str, Any]) -> list[str]:
         "slow_lane_threshold_seconds",
         "per_test_wall_cap_seconds",
         "soft_test_count_ceiling",
+        "min_pr_lane_tests",
     ):
         value = ratchets.get(key)
         if not isinstance(value, (int, float)) or value <= 0:
@@ -317,12 +402,25 @@ def validate_runtime_config(config: dict[str, Any]) -> list[str]:
     else:
         baseline_tests = baseline.get("backend_full_suite_tests")
         ceiling = ratchets.get("soft_test_count_ceiling")
+        minimum = ratchets.get("min_pr_lane_tests")
         if (
             isinstance(baseline_tests, int)
             and isinstance(ceiling, (int, float))
             and ceiling < baseline_tests
         ):
             errors.append("ratchets.soft_test_count_ceiling is below the measured baseline count")
+        if (
+            isinstance(baseline_tests, int)
+            and isinstance(minimum, (int, float))
+            and minimum > baseline_tests
+        ):
+            errors.append("ratchets.min_pr_lane_tests exceeds the measured baseline count")
+        if (
+            isinstance(minimum, (int, float))
+            and isinstance(ceiling, (int, float))
+            and minimum > ceiling
+        ):
+            errors.append("ratchets.min_pr_lane_tests exceeds soft_test_count_ceiling")
     if ratchets.get("new_test_justification_required") is not True:
         errors.append("ratchets.new_test_justification_required must be true")
     return errors
@@ -483,7 +581,7 @@ def validate_new_tests(
     added = suite_health.changed_lines(
         base_commit,
         root=root,
-        paths=("tests",),
+        paths=_NEW_TEST_PATHS,
         suffixes=(".py",),
         diff_filter="AM",
     )
@@ -519,7 +617,7 @@ def validate_static(
             quarantine, day, resolve_test=lambda node_id: resolve_test(node_id, index)
         )
     )
-    errors.extend(validate_unregistered_skips(index, quarantine))
+    errors.extend(validate_unregistered_skips(index, quarantine, root=root))
     errors.extend(validate_invariants(config, index))
     errors.extend(validate_slow_lane(config, index))
     errors.extend(validate_mutation_floors(config, root, index))

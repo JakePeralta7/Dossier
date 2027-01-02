@@ -4,17 +4,41 @@
   "baseline": {
     "commit": "ed3f79b",
     "date": "2027-01-02",
-    "measurement_note": "Measured in four parallel test-file chunks on isolated *_test databases during severe shared-host CPU contention; JUnit suite wall-time sum is conserved/explicitly contended, while total user CPU was 273.9s. Base-commit cases exclude the 12 uncommitted ratchet tests added in this change.",
+    "measurement_note": "Measured in four parallel test-file chunks on isolated *_test databases during severe shared-host CPU contention. The 13 tests/test_suite_health.py ratchet tests added in this change are excluded from the base-commit inventory. JUnit suite wall-time sum is explicitly contended; total user CPU is the sum of the four chunk logs (86.21+60.24+66.25+66.30=279.0s) including the ratchet tests.",
     "backend_full_suite_junit_wall_seconds_sum_contended": 4044.97,
-    "backend_full_suite_user_cpu_seconds": 273.9,
-    "backend_full_suite_tests": 2858,
-    "backend_full_suite_passed": 2673,
+    "backend_full_suite_user_cpu_seconds": 279.0,
+    "backend_full_suite_tests": 2857,
+    "backend_full_suite_passed": 2671,
     "backend_full_suite_skipped": 185,
-    "backend_full_suite_failed_base": 0,
+    "backend_full_suite_failed_base": 1,
     "slowest_tests": [
       {
         "test": "tests/test_migrations.py::test_show_resource_schema",
         "junit_seconds": 232.75
+      },
+      {
+        "test": "tests/test_setup_auth_state.py::test_router_source_has_no_lock_call_or_removed_globals",
+        "junit_seconds": 189.9
+      },
+      {
+        "test": "tests/test_asr.py::test_split_text_respects_the_cap_and_prefers_sentence_ends",
+        "junit_seconds": 116.4
+      },
+      {
+        "test": "tests/test_settings_store.py::test_first_request_lazy_legacy_import_and_s3_settings_endpoint",
+        "junit_seconds": 94.78
+      },
+      {
+        "test": "tests/test_tracks.py::test_analysis_tasks_are_registered_on_expected_queues",
+        "junit_seconds": 92.59
+      },
+      {
+        "test": "tests/test_api_setup.py::test_trusted_hosts_parsing_defaults_and_persisted_exclusion",
+        "junit_seconds": 89.78
+      },
+      {
+        "test": "tests/test_settings_api.py::test_legacy_settings_get_endpoints_stay_compatible_with_shared_data",
+        "junit_seconds": 89.44
       },
       {
         "test": "tests/test_migrations.py::test_head_tables_extensions_vectors_and_uuid",
@@ -27,24 +51,9 @@
       {
         "test": "tests/test_migrations.py::test_face_track_provenance_shape_0016",
         "junit_seconds": 68.35
-      },
-      {
-        "test": "tests/test_backends.py::test_face_affine_maps_landmarks_onto_the_arcface_template",
-        "junit_seconds": 52.75
-      },
-      {
-        "test": "tests/test_settings_store.py::test_first_request_lazy_legacy_import_and_s3_settings_endpoint",
-        "junit_seconds": 94.78
-      },
-      {
-        "test": "tests/test_setup_auth_state.py::test_router_source_has_no_lock_call_or_removed_globals",
-        "junit_seconds": 189.9
-      },
-      {
-        "test": "tests/test_asr.py::test_split_text_respects_the_cap_and_prefers_sentence_ends",
-        "junit_seconds": 116.4
       }
-    ]
+    ],
+    "backend_full_suite_contended_failure": "tests/test_quoin_devtools_adoption.py::test_conftest_guard_normalizes_and_accepts_disposable_urls (internal 30s subprocess timeout under host CPU starvation)"
   },
   "ratchets": {
     "backend_pr_runtime_budget_seconds": 900,
@@ -53,7 +62,8 @@
     "diff_coverage_min_percent": 80,
     "soft_test_count_ceiling": 3200,
     "new_test_justification_required": true,
-    "flake_budget": "zero new flaky tests; quarantine requires owner, reason and expiry"
+    "flake_budget": "zero new flaky tests; quarantine requires owner, reason and expiry",
+    "min_pr_lane_tests": 2833
   },
   "slow_lane": {
     "marker": "slow",
@@ -74,7 +84,9 @@
       "tests/test_log_redaction.py::test_log_redaction_is_the_only_definition_site",
       "tests/test_quoin_devtools_adoption.py::test_conftest_guard_normalizes_and_accepts_disposable_urls",
       "tests/test_quoin_devtools_adoption.py::test_conftest_guard_rejects_non_postgres_urls_without_echoing_credentials"
-    ]
+    ],
+    "baseline_test_functions": 15,
+    "baseline_collected_cases": 24
   },
   "mutation_policy": "sampled-ast-operators-v1",
   "mutation_floors": {
